@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "Clean Product Photo",
+  "description": "Deterministic studio cleanup: normalize levels, lift exposure slightly, sharpen edges, and strip EXIF metadata.",
+  "strip_metadata": true,
+  "operations": [
+    { "op": "auto_level", "clip_percent": 1.0 },
+    { "op": "exposure", "stops": 0.16 },
+    { "op": "contrast", "amount": 0.10 },
+    { "op": "saturation", "amount": 0.05 },
+    { "op": "sharpen", "amount": 0.45, "radius": 1.1 }
+  ]
+}

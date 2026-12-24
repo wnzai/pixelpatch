@@ -15,7 +15,9 @@ use pixelpatch::export_pack::{
 use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
-use pixelpatch::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes, process_file};
+use pixelpatch::ops::{
+    EncodeOptions, OutputFormat, decode_rgba, process_bytes, process_file_with_target,
+};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -101,16 +103,16 @@ enum Commands {
 
 #[derive(Args, Debug, Clone)]
 struct RecipeFlags {
-    /// Path to a JSON recipe file.
-    #[arg(short, long)]
+    /// Path to a JSON recipe file (mutually exclusive with --preset and --prompt).
+    #[arg(short, long, conflicts_with_all = ["preset", "prompt"])]
     recipe: Option<PathBuf>,
 
-    /// Built-in preset ID (run `pixelpatch presets` to list).
-    #[arg(long)]
+    /// Built-in preset ID (`pixelpatch presets` to list; mutually exclusive with --recipe and --prompt).
+    #[arg(long, conflicts_with_all = ["recipe", "prompt"])]
     preset: Option<String>,
 
-    /// Natural-language intent parsed into a recipe (offline by default).
-    #[arg(long)]
+    /// Natural-language intent parsed into a recipe offline (mutually exclusive with --recipe and --preset).
+    #[arg(long, conflicts_with_all = ["recipe", "preset"])]
     prompt: Option<String>,
 
     /// Exposure adjustment in EV stops (-4.0 to +4.0).
@@ -198,6 +200,10 @@ struct ApplyArgs {
     /// JPEG quality (1-100).
     #[arg(long, default_value_t = 90)]
     quality: u8,
+
+    /// Target maximum output file size in kilobytes (pure-Rust quality search + downscale if needed).
+    #[arg(long)]
+    target_kb: Option<u64>,
 
     /// Allow overwriting an existing output file (including in-place edits).
     #[arg(long)]
@@ -321,6 +327,10 @@ struct BatchArgs {
     /// JPEG quality (1-100).
     #[arg(long, default_value_t = 90)]
     quality: u8,
+
+    /// Target maximum output file size per image in kilobytes (pure-Rust quality search + downscale if needed).
+    #[arg(long)]
+    target_kb: Option<u64>,
 
     /// Optional output PNG path to write a visual contact sheet of repaired images.
     #[arg(long)]
@@ -579,14 +589,25 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
         bail!("input file does not exist: {}", args.input.display());
     }
+    if args.input.is_dir() {
+        bail!(
+            "input path is a directory, not an image file: {} (use `pixelpatch batch` for folders)",
+            args.input.display()
+        );
+    }
     if args.output.exists() && !args.overwrite {
         bail!(
             "output file already exists: {} (pass --overwrite to replace)",
             args.output.display()
         );
     }
+    validate_quality(args.quality)?;
 
-    let recipe = resolve_recipe(&args.flags).await?;
+    let resolved = resolve_recipe_with_hints(&args.flags).await?;
+    for hint in &resolved.unsupported_hints {
+        eprintln!("note: {hint}");
+    }
+    let recipe = resolved.recipe;
     if let Some(save_path) = &args.save_recipe {
         std::fs::write(save_path, recipe.to_json_pretty()?)
             .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
@@ -597,14 +618,17 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         .as_deref()
         .map(OutputFormat::parse)
         .transpose()?;
+    let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let report = process_file(
+    let report = process_file_with_target(
         &args.input,
         &args.output,
         &recipe,
         fmt_override,
         args.quality,
-    )?;
+        target_max_bytes,
+    )
+    .with_context(|| format!("failed to process {}", args.input.display()))?;
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -652,13 +676,19 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
 }
 
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
-    let recipe = resolve_recipe(&args.flags).await?;
+    validate_quality(args.quality)?;
+    let resolved = resolve_recipe_with_hints(&args.flags).await?;
+    for hint in &resolved.unsupported_hints {
+        eprintln!("note: {hint}");
+    }
+    let recipe = resolved.recipe;
     let (policy_id, policy, fail_on) = resolve_audit_flags(&args.audit)?;
     let fmt_override = args
         .format
         .as_deref()
         .map(OutputFormat::parse)
         .transpose()?;
+    let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
     let summary = run_batch_with_audit(
         &BatchOptions {
@@ -668,6 +698,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             overwrite: args.overwrite,
             format_override: fmt_override,
             jpeg_quality: args.quality,
+            target_max_bytes,
             contact_sheet: args.contact_sheet,
         },
         &recipe,
@@ -944,6 +975,18 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
             args.output.display()
         );
     }
+    if !(1..=8).contains(&args.columns) {
+        bail!(
+            "invalid --columns {}; expected an integer in 1..=8",
+            args.columns
+        );
+    }
+    if !(64..=1024).contains(&args.tile_size) {
+        bail!(
+            "invalid --tile-size {}; expected an integer in 64..=1024",
+            args.tile_size
+        );
+    }
 
     let mut entries: Vec<PathBuf> = std::fs::read_dir(&args.input_dir)?
         .filter_map(|e| e.ok())
@@ -963,10 +1006,26 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         .collect();
     entries.sort();
 
+    if entries.is_empty() {
+        bail!(
+            "no supported images found in directory: {}",
+            args.input_dir.display()
+        );
+    }
+    if entries.len() > 32 {
+        eprintln!(
+            "note: found {} images in {}; contact sheet includes the first 32 sorted files",
+            entries.len(),
+            args.input_dir.display()
+        );
+    }
+
     let mut images = Vec::new();
     for path in entries.into_iter().take(32) {
-        let bytes = std::fs::read(&path)?;
-        let (img, _) = decode_rgba(&bytes)?;
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("failed to read image {}", path.display()))?;
+        let (img, _) = decode_rgba(&bytes)
+            .with_context(|| format!("failed to decode image {}", path.display()))?;
         images.push(img);
     }
 
@@ -1050,6 +1109,17 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
             suggestion.confidence * 100.0
         );
         println!("Rationale  : {}", suggestion.rationale);
+        if let Some(kb) = suggestion.suggested_target_kb {
+            let fmt = suggestion
+                .suggested_format
+                .as_deref()
+                .unwrap_or("jpeg")
+                .to_ascii_uppercase();
+            println!("TargetSize : <= {kb} KB (recommended format: {fmt}; pass --target-kb {kb})");
+        }
+        for hint in &suggestion.unsupported_hints {
+            println!("Note       : {hint}");
+        }
         if let Some(fb) = &suggestion.fallback_reason {
             println!("Fallback   : {fb}");
         }
@@ -1077,9 +1147,19 @@ fn cmd_presets(json: bool) -> anyhow::Result<()> {
 }
 
 fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
+    if !input.exists() {
+        bail!("input file does not exist: {}", input.display());
+    }
+    if input.is_dir() {
+        bail!(
+            "input path is a directory, not an image file: {} (use `pixelpatch audit` for folders)",
+            input.display()
+        );
+    }
     let bytes =
         std::fs::read(&input).with_context(|| format!("failed to read {}", input.display()))?;
-    let (img, fmt) = decode_rgba(&bytes)?;
+    let (img, fmt) = decode_rgba(&bytes)
+        .with_context(|| format!("failed to decode image {}", input.display()))?;
     let stats = compute_image_stats(&img, bytes.len());
     if json {
         println!("{}", serde_json::to_string_pretty(&stats)?);
@@ -1120,7 +1200,23 @@ fn cmd_sample(output: PathBuf, width: u32, height: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
+struct ResolvedRecipe {
+    recipe: Recipe,
+    suggested_target_kb: Option<u64>,
+    unsupported_hints: Vec<String>,
+}
+
 async fn resolve_recipe(flags: &RecipeFlags) -> anyhow::Result<Recipe> {
+    let resolved = resolve_recipe_with_hints(flags).await?;
+    for hint in &resolved.unsupported_hints {
+        eprintln!("note: {hint}");
+    }
+    Ok(resolved.recipe)
+}
+
+async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<ResolvedRecipe> {
+    let mut suggested_target_kb = None;
+    let mut unsupported_hints = Vec::new();
     let mut recipe = if let Some(path) = &flags.recipe {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read recipe {}", path.display()))?;
@@ -1134,6 +1230,8 @@ async fn resolve_recipe(flags: &RecipeFlags) -> anyhow::Result<Recipe> {
         preset.recipe
     } else if let Some(prompt) = &flags.prompt {
         let suggestion = suggest_recipe(prompt, None, None).await;
+        suggested_target_kb = suggestion.suggested_target_kb;
+        unsupported_hints = suggestion.unsupported_hints;
         suggestion.recipe
     } else {
         Recipe::default()
@@ -1209,7 +1307,29 @@ async fn resolve_recipe(flags: &RecipeFlags) -> anyhow::Result<Recipe> {
     }
 
     recipe.validate()?;
-    Ok(recipe)
+    Ok(ResolvedRecipe {
+        recipe,
+        suggested_target_kb,
+        unsupported_hints,
+    })
+}
+
+fn validate_quality(quality: u8) -> anyhow::Result<()> {
+    if !(1..=100).contains(&quality) {
+        bail!("invalid --quality {quality}; expected an integer in 1..=100");
+    }
+    Ok(())
+}
+
+fn parse_target_kb(target_kb: Option<u64>) -> anyhow::Result<Option<usize>> {
+    match target_kb {
+        None => Ok(None),
+        Some(0) => bail!("invalid --target-kb 0; expected at least 1 KB"),
+        Some(kb) if kb > 50_000 => {
+            bail!("invalid --target-kb {kb}; expected value in 1..=50000 KB")
+        }
+        Some(kb) => Ok(Some((kb as usize).saturating_mul(1024))),
+    }
 }
 
 fn parse_resize_fit(raw: &str) -> anyhow::Result<ResizeFit> {

@@ -307,6 +307,7 @@ pub fn render_export_pack_with_audit(
             EncodeOptions {
                 format: variant.format,
                 jpeg_quality: variant.jpeg_quality,
+                target_max_bytes: None,
             },
         )?;
 

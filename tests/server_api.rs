@@ -506,3 +506,123 @@ async fn web_v03_audit_profiles_and_quality_gate_endpoints() {
             .contains("unknown audit profile")
     );
 }
+
+#[tokio::test]
+async fn web_target_kb_compression_and_cn_intent_hints() {
+    let app = build_router(AppState::default());
+
+    // 1. /api/suggest returns suggested_target_kb for compression intent
+    let req_compress = serde_json::json!({ "prompt": "提亮，压到 500KB 以内" });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/suggest")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(req_compress.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(body["suggested_target_kb"], 500);
+    assert_eq!(body["suggested_format"], "jpeg");
+
+    // 2. /api/suggest returns honest unsupported_hints for ID photo background color
+    let req_unsup = serde_json::json!({ "prompt": "证件照底色" });
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/suggest")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(req_unsup.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(!body["unsupported_hints"].as_array().unwrap().is_empty());
+    assert!(body["recipe"]["operations"].as_array().unwrap().is_empty());
+
+    // 3. /api/process honors target_kb and compresses under budget
+    let sample_png = generate_sample_png_bytes(600, 400).unwrap();
+    let boundary = "----PixelPatchTargetKbBoundary77";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"big.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(&sample_png);
+    payload.extend_from_slice(b"\r\n");
+    payload.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"format\"\r\n\r\njpeg\r\n")
+            .as_bytes(),
+    );
+    payload.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"target_kb\"\r\n\r\n15\r\n")
+            .as_bytes(),
+    );
+    payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/process")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let proc_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(proc_body["report"]["after"]["bytes"].as_u64().unwrap() <= 15 * 1024);
+
+    // 4. /api/process rejects target_kb=0 with HTTP 400
+    let b_bad = "----PixelPatchTargetKbBad0";
+    let mut bad_payload = Vec::new();
+    bad_payload.extend_from_slice(
+        format!(
+            "--{b_bad}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"big.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    bad_payload.extend_from_slice(&sample_png);
+    bad_payload.extend_from_slice(b"\r\n");
+    bad_payload.extend_from_slice(
+        format!("--{b_bad}\r\nContent-Disposition: form-data; name=\"target_kb\"\r\n\r\n0\r\n")
+            .as_bytes(),
+    );
+    bad_payload.extend_from_slice(format!("--{b_bad}--\r\n").as_bytes());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/process")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_bad}"),
+                )
+                .body(Body::from(bad_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}

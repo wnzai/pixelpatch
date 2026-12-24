@@ -34,7 +34,7 @@ pub enum PixelPatchError {
     #[error("invalid resize target: {0}")]
     InvalidResize(String),
 
-    #[error("unsupported image format: {0}")]
+    #[error("unsupported image format `{0}` (supported encode formats: png, jpeg, webp)")]
     UnsupportedFormat(String),
 
     #[error("batch configuration error: {0}")]

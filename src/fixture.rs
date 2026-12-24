@@ -193,6 +193,7 @@ pub fn generate_sample_png_bytes(width: u32, height: u32) -> Result<Vec<u8>> {
         EncodeOptions {
             format: OutputFormat::Png,
             jpeg_quality: 92,
+            target_max_bytes: None,
         },
     )?;
     Ok(bytes)

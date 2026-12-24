@@ -23,6 +23,7 @@ pub struct BatchOptions {
     pub overwrite: bool,
     pub format_override: Option<OutputFormat>,
     pub jpeg_quality: u8,
+    pub target_max_bytes: Option<usize>,
     pub contact_sheet: Option<PathBuf>,
 }
 
@@ -160,6 +161,7 @@ pub fn run_batch_with_audit(
                     EncodeOptions {
                         format,
                         jpeg_quality: options.jpeg_quality,
+                        target_max_bytes: options.target_max_bytes,
                     },
                 )
             })

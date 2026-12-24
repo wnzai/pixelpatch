@@ -4,10 +4,13 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::audit::{
+    AuditPolicy, AuditSummary, audit_failed_item, audit_processed_item, summarize_audit,
+};
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
-use crate::ops::{OutputFormat, decode_rgba, process_file};
+use crate::ops::{EncodeOptions, OutputFormat, process_bytes};
 use crate::recipe::Recipe;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
@@ -45,10 +48,22 @@ pub struct BatchSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_sheet: Option<String>,
     pub items: Vec<BatchItemResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<AuditSummary>,
 }
 
 pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary> {
+    run_batch_with_audit(options, recipe, "balanced", &AuditPolicy::default())
+}
+
+pub fn run_batch_with_audit(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+) -> Result<BatchSummary> {
     recipe.validate()?;
+    audit_policy.validate()?;
 
     if !options.input_dir.exists() || !options.input_dir.is_dir() {
         return Err(PixelPatchError::BatchConflict(format!(
@@ -81,6 +96,7 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
     files.sort();
 
     let mut items = Vec::with_capacity(files.len());
+    let mut audit_items = Vec::with_capacity(files.len());
     let mut succeeded = 0usize;
     let mut failed = 0usize;
     let mut total_before = 0usize;
@@ -91,6 +107,12 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
         let rel = input_path
             .strip_prefix(&options.input_dir)
             .unwrap_or(&input_path);
+        let rel_display = rel.display().to_string();
+        let fname = input_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image")
+            .to_string();
         let mut output_path = options.output_dir.join(rel);
         if let Some(fmt) = options.format_override {
             output_path.set_extension(fmt.extension());
@@ -98,53 +120,98 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
             // Convert bmp/gif inputs cleanly to PNG unless another format is requested.
             output_path.set_extension("png");
         }
+        let out_fname = output_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&fname)
+            .to_string();
 
         if output_path.exists() && !options.overwrite {
             failed += 1;
+            let msg = "output file already exists (pass --overwrite to replace)".to_string();
+            audit_items.push(audit_failed_item(
+                rel_display,
+                fname,
+                out_fname,
+                msg.clone(),
+            ));
             items.push(BatchItemResult {
                 input: input_path.display().to_string(),
                 output: output_path.display().to_string(),
                 ok: false,
                 report: None,
-                error: Some("output file already exists (pass --overwrite to replace)".into()),
+                error: Some(msg),
             });
             continue;
         }
 
-        match process_file(
-            &input_path,
-            &output_path,
-            recipe,
-            options.format_override,
-            options.jpeg_quality,
-        ) {
-            Ok(report) => {
-                succeeded += 1;
-                total_before += report.before.bytes;
-                total_after += report.after.bytes;
-                if options.contact_sheet.is_some()
-                    && rendered_for_sheet.len() < 24
-                    && let Ok(bytes) = std::fs::read(&output_path)
-                    && let Ok((img, _)) = decode_rgba(&bytes)
+        let format = options
+            .format_override
+            .or_else(|| OutputFormat::from_path(&output_path))
+            .or_else(|| OutputFormat::from_path(&input_path))
+            .unwrap_or(OutputFormat::Png);
+
+        let process_outcome = std::fs::read(&input_path)
+            .map_err(PixelPatchError::from)
+            .and_then(|bytes| {
+                process_bytes(
+                    &bytes,
+                    recipe,
+                    EncodeOptions {
+                        format,
+                        jpeg_quality: options.jpeg_quality,
+                    },
+                )
+            })
+            .and_then(|processed| {
+                if let Some(parent) = output_path.parent()
+                    && !parent.as_os_str().is_empty()
                 {
-                    rendered_for_sheet.push(img);
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&output_path, &processed.encoded)?;
+                Ok(processed)
+            });
+
+        match process_outcome {
+            Ok(processed) => {
+                succeeded += 1;
+                total_before += processed.report.before.bytes;
+                total_after += processed.report.after.bytes;
+                audit_items.push(audit_processed_item(
+                    rel_display,
+                    fname,
+                    out_fname,
+                    &processed.image,
+                    &processed.report,
+                    audit_policy,
+                ));
+                if options.contact_sheet.is_some() && rendered_for_sheet.len() < 24 {
+                    rendered_for_sheet.push(processed.image);
                 }
                 items.push(BatchItemResult {
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
                     ok: true,
-                    report: Some(report),
+                    report: Some(processed.report),
                     error: None,
                 });
             }
             Err(err) => {
                 failed += 1;
+                let msg = err.to_string();
+                audit_items.push(audit_failed_item(
+                    rel_display,
+                    fname,
+                    out_fname,
+                    msg.clone(),
+                ));
                 items.push(BatchItemResult {
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
                     ok: false,
                     report: None,
-                    error: Some(err.to_string()),
+                    error: Some(msg),
                 });
             }
         }
@@ -178,6 +245,7 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
         contact_sheet_written = Some(sheet_path.display().to_string());
     }
 
+    let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Ok(BatchSummary {
@@ -189,6 +257,7 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
         total_duration_ms,
         contact_sheet: contact_sheet_written,
         items,
+        audit: Some(audit),
     })
 }
 

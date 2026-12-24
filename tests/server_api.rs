@@ -348,4 +348,161 @@ async fn web_v02_endpoints_templates_validate_export_pack_and_batch() {
             .unwrap()
             .is_empty()
     );
+    assert_eq!(batch_body["audit"]["total_items"], 2);
+    assert_eq!(batch_body["audit"]["overall_status"], "pass");
+}
+
+#[tokio::test]
+async fn web_v03_audit_profiles_and_quality_gate_endpoints() {
+    let app = build_router(AppState::default());
+
+    // GET /api/audit-profiles
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/audit-profiles")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let profiles: Vec<serde_json::Value> =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(profiles.len(), 4);
+    assert!(profiles.iter().any(|p| p["id"] == "ecommerce"));
+
+    // POST /api/export-pack with audit_profile=strict flags upscale on small source
+    let small_png = generate_sample_png_bytes(160, 100).unwrap();
+    let b1 = "----PixelPatchAuditPackBoundary1";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(
+        format!(
+            "--{b1}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"small.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(&small_png);
+    payload.extend_from_slice(b"\r\n");
+    payload.extend_from_slice(
+        format!(
+            "--{b1}\r\nContent-Disposition: form-data; name=\"template\"\r\n\r\necommerce-pack\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(
+        format!(
+            "--{b1}\r\nContent-Disposition: form-data; name=\"audit_profile\"\r\n\r\nstrict\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(format!("--{b1}--\r\n").as_bytes());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/export-pack")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b1}"),
+                )
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let pack_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(pack_body["audit"]["policy_id"], "strict");
+    assert_eq!(pack_body["audit"]["overall_status"], "fail");
+    assert!(pack_body["audit"]["failed"].as_u64().unwrap() >= 1);
+
+    // POST /api/audit returns clean JSON summary & catches budget violations
+    let b2 = "----PixelPatchAuditStandaloneBoundary2";
+    let mut audit_payload = Vec::new();
+    audit_payload.extend_from_slice(
+        format!(
+            "--{b2}\r\nContent-Disposition: form-data; name=\"images\"; filename=\"small.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    audit_payload.extend_from_slice(&small_png);
+    audit_payload.extend_from_slice(b"\r\n");
+    audit_payload.extend_from_slice(
+        format!("--{b2}\r\nContent-Disposition: form-data; name=\"max_kb\"\r\n\r\n1\r\n")
+            .as_bytes(),
+    );
+    audit_payload.extend_from_slice(format!("--{b2}--\r\n").as_bytes());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/audit")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b2}"),
+                )
+                .body(Body::from(audit_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let audit_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(audit_body["total_items"], 1);
+    assert_eq!(audit_body["overall_status"], "fail");
+    assert_eq!(
+        audit_body["items"][0]["findings"][0]["code"],
+        "size_budget_exceeded"
+    );
+
+    // POST /api/audit rejects invalid audit_profile with HTTP 400 and helpful message
+    let b3 = "----PixelPatchAuditInvalidBoundary3";
+    let mut bad_payload = Vec::new();
+    bad_payload.extend_from_slice(
+        format!(
+            "--{b3}\r\nContent-Disposition: form-data; name=\"images\"; filename=\"small.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    bad_payload.extend_from_slice(&small_png);
+    bad_payload.extend_from_slice(b"\r\n");
+    bad_payload.extend_from_slice(
+        format!(
+            "--{b3}\r\nContent-Disposition: form-data; name=\"audit_profile\"\r\n\r\nbogus\r\n"
+        )
+        .as_bytes(),
+    );
+    bad_payload.extend_from_slice(format!("--{b3}--\r\n").as_bytes());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/audit")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b3}"),
+                )
+                .body(Body::from(bad_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let err_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        err_body["error"]
+            .as_str()
+            .unwrap()
+            .contains("unknown audit profile")
+    );
 }

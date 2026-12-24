@@ -4,21 +4,21 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PixelPatch — AI suggests. Rust applies.</title>
-  <meta name="description" content="Local-first deterministic Rust image repair CLI and zero-upload browser studio with undo/redo recipe history, multi-size export packs, and visual contact sheets." />
+  <meta name="description" content="Local-first deterministic Rust image repair CLI and zero-upload browser studio with undo/redo recipe history, multi-size export packs, deterministic quality audit gates, and visual contact sheets." />
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0B0B0E" media="(prefers-color-scheme: dark)" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="PixelPatch" />
   <meta property="og:title" content="PixelPatch — AI suggests. Rust applies." />
-  <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, non-destructive history, multi-size export packs, and zero pixel uploads." />
+  <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, non-destructive history, multi-size export packs, quality audit gates, and zero pixel uploads." />
   <meta property="og:url" content="https://wnzai.github.io/pixelpatch/" />
   <meta property="og:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="PixelPatch local deterministic Rust image studio showing before/after comparison, offline recipe suggestion review, and non-destructive history." />
+  <meta property="og:image:alt" content="PixelPatch local deterministic Rust image studio showing before/after comparison, offline recipe suggestion review, quality audit gates, and non-destructive history." />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PixelPatch — AI suggests. Rust applies." />
-  <meta name="twitter:description" content="Single ~5.4 MB Rust binary. Zero image uploads. Reproducible JSON recipes. Undo/redo history, export packs &amp; contact sheets." />
+  <meta name="twitter:description" content="Single ~5.6 MB Rust binary. Zero image uploads. Reproducible JSON recipes. Undo/redo history, export packs, quality audit gates &amp; contact sheets." />
   <meta name="twitter:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
   <meta name="twitter:image:alt" content="PixelPatch local deterministic Rust image studio preview" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -41,7 +41,7 @@
           <rect x="17" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" />
         </svg>
         <span class="brand-text">PixelPatch</span>
-        <span class="version-tag">v0.2.1</span>
+        <span class="version-tag">v0.3.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
@@ -79,12 +79,12 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="dot" aria-hidden="true"></span>
-            <span>PURE RUST · ZERO UPLOAD · UNDO/REDO · MULTI-SIZE EXPORT PACKS</span>
+            <span>PURE RUST · ZERO UPLOAD · EXPORT PACKS · QUALITY AUDIT GATES</span>
           </div>
           <h1>AI suggests.<br />Rust applies.</h1>
           <p class="lead">
             The local, deterministic counterpoint to bloated generative photo suites.
-            Draft a recipe in English or 中文, step non-destructively through history, export multi-size product packs with contact sheets, and process every pixel natively in Rust—zero cloud uploads.
+            Draft a recipe in English or 中文, step non-destructively through history, export multi-size product packs with contact sheets, audit deliverables against byte/upscale/EXIF gates, and run every pixel natively in Rust—zero cloud uploads.
           </p>
 
           <div class="hero-install" id="install">
@@ -103,7 +103,7 @@
           </div>
 
           <div class="hero-links">
-            <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.2.1" target="_blank" rel="noopener">Download v0.2.1</a>
+            <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.3.0" target="_blank" rel="noopener">Download v0.3.0</a>
             <a class="btn-outline btn-lg" href="https://github.com/wnzai/pixelpatch#readme" target="_blank" rel="noopener">Read Docs (EN / 中文)</a>
           </div>
         </div>
@@ -117,7 +117,7 @@
             <div class="chrome-right">
               <div class="shot-tabs" role="tablist" aria-label="Studio screenshot views">
                 <button type="button" class="shot-tab active" data-shot="workbench" role="tab" aria-selected="true">Workbench &amp; History</button>
-                <button type="button" class="shot-tab" data-shot="pack" role="tab" aria-selected="false">Export Pack &amp; Sheet</button>
+                <button type="button" class="shot-tab" data-shot="pack" role="tab" aria-selected="false">Export Pack &amp; Audit</button>
               </div>
               <span class="chrome-badge">LOCALHOST ONLY</span>
             </div>
@@ -177,8 +177,8 @@
                 <path d="M5.75 8.1L7.3 9.65L10.35 6.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
               </svg>
             </div>
-            <h3>Zero-Upload Privacy</h3>
-            <p>Runs exclusively on <code>127.0.0.1</code> in Rust memory with EXIF &amp; GPS stripped by default.</p>
+            <h3>Quality Audit Gates</h3>
+            <p>Catch upscaling, byte-budget bloat, alpha flattening, clipping, and retained EXIF in CLI CI &amp; Web Studio.</p>
           </div>
         </div>
       </div>
@@ -255,16 +255,16 @@
             <p>Run <code>pixelpatch export-pack</code> or use the Web Studio Export Pack view to render <code>ecommerce-pack</code>, <code>social-pack</code>, <code>web-responsive</code>, and <code>document-pack</code> variants in one click.</p>
           </article>
           <article class="proof-cell">
+            <h3>Deterministic Quality Audit Gates</h3>
+            <p>Run <code>pixelpatch audit</code> or inline gates on <code>export-pack</code> and <code>batch</code> (<code>balanced</code>, <code>ecommerce</code>, <code>web-delivery</code>, <code>strict</code>) with <code>--fail-on warn|fail</code>, Audit JSON reports, and live Studio review cards.</p>
+          </article>
+          <article class="proof-cell">
             <h3>Deterministic Contact Sheets</h3>
             <p>Generate studio grid PNG contact sheets via <code>pixelpatch contact-sheet</code>, <code>batch --contact-sheet</code>, or live inside the local Web Studio—zero external fonts.</p>
           </article>
           <article class="proof-cell">
             <h3>Offline EN &amp; 中文 Intent Parser</h3>
             <p>Works completely offline with zero credentials. Need an LLM? Point <code>PIXELPATCH_AI_URL</code> at Ollama or an OpenAI-compatible endpoint—text prompts only, never image pixels.</p>
-          </article>
-          <article class="proof-cell">
-            <h3>12 Alpha-Safe RGBA Operations</h3>
-            <p>Linear-light EV exposure, brightness, contrast, saturation, temperature, unsharp-mask sharpen, Rec. 709 grayscale, auto-level, crop, center-crop, resize, and <code>pad_square</code>.</p>
           </article>
         </div>
       </div>
@@ -275,9 +275,9 @@
       <div class="container">
         <div class="section-head">
           <span class="kicker">MEASURED PERFORMANCE</span>
-          <h2>Sub-125ms full-1080p pipelines in a ~5.4 MB binary</h2>
+          <h2>Sub-120ms full-1080p pipelines in a ~5.6 MB binary</h2>
           <p class="section-sub">
-            Measured with <code>./target/release/pixelpatch</code> on Apple Silicon (<code>aarch64-apple-darwin</code>) against deterministic PNGs from <code>pixelpatch sample</code>. Times include decode, pixel pipeline, SSIM+PSNR metrics, and encode.
+            Measured with <code>./target/release/pixelpatch</code> v0.3.0 on Apple Silicon (<code>aarch64-apple-darwin</code>) against deterministic PNGs from <code>pixelpatch sample</code>. Times include decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode.
           </p>
         </div>
 
@@ -297,43 +297,50 @@
                 <td><code>clean-product</code></td>
                 <td>760×500 PNG → 760×500 PNG</td>
                 <td>5 ops</td>
-                <td>131 KB → 148 KB (+12.76%)</td>
-                <td><strong>28.85 ms</strong></td>
+                <td>128 KB → 145 KB (+12.98%)</td>
+                <td><strong>28.48 ms</strong></td>
               </tr>
               <tr>
                 <td><code>clean-product</code></td>
                 <td>1920×1080 PNG → 1920×1080 PNG</td>
                 <td>5 ops</td>
-                <td>411 KB → 443 KB (+7.69%)</td>
-                <td><strong>114.59 ms</strong></td>
+                <td>401 KB → 433 KB (+7.95%)</td>
+                <td><strong>115.62 ms</strong></td>
               </tr>
               <tr>
                 <td><code>marketplace-square</code></td>
                 <td>1920×1080 PNG → 1080×1080 PNG</td>
                 <td>5 ops (white <code>pad_square</code>)</td>
-                <td>411 KB → 207 KB (-49.63%)</td>
-                <td><strong>123.67 ms</strong></td>
+                <td>401 KB → 202 KB (-49.63%)</td>
+                <td><strong>116.44 ms</strong></td>
               </tr>
               <tr>
                 <td><code>document-scan</code></td>
                 <td>1920×1080 PNG → 1920×1080 PNG</td>
                 <td>5 ops (high-contrast mono)</td>
-                <td>411 KB → 424 KB (+3.26%)</td>
-                <td><strong>112.75 ms</strong></td>
+                <td>401 KB → 414 KB (+3.26%)</td>
+                <td><strong>119.47 ms</strong></td>
               </tr>
               <tr>
                 <td><code>social-avatar</code></td>
                 <td>1920×1080 PNG → 512×512 PNG</td>
                 <td>5 ops (1:1 crop + Lanczos3)</td>
-                <td>411 KB → 109 KB (-73.45%)</td>
-                <td><strong>29.53 ms</strong></td>
+                <td>401 KB → 107 KB (-73.36%)</td>
+                <td><strong>29.80 ms</strong></td>
               </tr>
               <tr>
-                <td><code>export-pack</code> (<code>ecommerce-pack</code>)</td>
-                <td>1920×1080 PNG → 3 variants + contact sheet</td>
-                <td><code>clean-product</code> + 3 sizes + sheet</td>
-                <td>106 KB + 210 KB + 48 KB</td>
-                <td><strong>378.95 ms</strong></td>
+                <td><code>export-pack</code> + <code>audit</code></td>
+                <td>1920×1080 PNG → 3 variants + sheet + audit</td>
+                <td><code>ecommerce-pack</code> + <code>ecommerce</code> gate</td>
+                <td>104 KB + 205 KB + 47 KB</td>
+                <td><strong>397.78 ms</strong></td>
+              </tr>
+              <tr>
+                <td><code>audit</code> (standalone)</td>
+                <td>3-file folder → JSON quality report</td>
+                <td>EXIF scan + tone + budget gate</td>
+                <td>Read-only (no re-encode)</td>
+                <td><strong>16.13 ms</strong></td>
               </tr>
             </tbody>
           </table>

@@ -9,7 +9,7 @@
       note: "Downloads x86_64 Windows zip from the latest release, verifies SHA-256, and installs to %LOCALAPPDATA%\\Programs\\PixelPatch\\bin. Unsigned binary; Cargo source fallback also supported.",
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.2.1",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.0",
       note: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
     },
   };
@@ -22,8 +22,8 @@
     },
     pack: {
       src: "assets/studio-batch-screenshot.png",
-      alt: "PixelPatch local browser studio Export Pack and Batch view showing e-commerce 3-size pack variants and pure-Rust contact sheet preview",
-      caption: 'Real localhost capture of <strong>Export Pack &amp; Batch</strong>: one recipe rendered into 3 deterministic <code>ecommerce-pack</code> deliverables plus a pure-Rust PNG contact sheet.',
+      alt: "PixelPatch local browser studio Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gate findings, and pure-Rust contact sheet preview",
+      caption: 'Real localhost capture of <strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 deterministic <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gate checks, downloadable Audit JSON, and a pure-Rust contact sheet.',
     },
   };
 

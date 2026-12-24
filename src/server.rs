@@ -11,10 +11,14 @@ use axum::{
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::audit::{
+    AuditPolicy, AuditProfile, AuditSummary, audit_encoded_bytes, audit_failed_item,
+    audit_processed_item, builtin_audit_profiles, find_audit_profile, summarize_audit,
+};
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::export_pack::{
     ExportPackSummary, ExportTemplate, ExportVariantSummary, builtin_export_templates,
-    find_export_template, render_export_pack,
+    find_export_template, render_export_pack_with_audit,
 };
 use crate::fixture::generate_sample_png_bytes;
 use crate::intent::{AiEndpointConfig, RecipeSuggestion, suggest_recipe};
@@ -45,9 +49,14 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health_handler))
         .route("/api/presets", get(presets_handler))
         .route("/api/export-templates", get(export_templates_handler))
+        .route("/api/audit-profiles", get(audit_profiles_handler))
         .route("/api/recipe/validate", post(validate_recipe_handler))
         .route("/api/sample", get(sample_handler))
         .route("/api/suggest", post(suggest_handler))
+        .route(
+            "/api/audit",
+            post(audit_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES * 2)),
+        )
         .route(
             "/api/process",
             post(process_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
@@ -151,6 +160,10 @@ async fn presets_handler() -> Json<Vec<Preset>> {
 
 async fn export_templates_handler() -> Json<Vec<ExportTemplate>> {
     Json(builtin_export_templates())
+}
+
+async fn audit_profiles_handler() -> Json<Vec<AuditProfile>> {
+    Json(builtin_audit_profiles())
 }
 
 #[derive(Serialize)]
@@ -307,6 +320,7 @@ struct ExportPackVariantPayload {
 #[derive(Serialize)]
 struct ExportPackApiResponse {
     summary: ExportPackSummary,
+    audit: AuditSummary,
     contact_sheet_base64: Option<String>,
     variants: Vec<ExportPackVariantPayload>,
 }
@@ -316,6 +330,7 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
     let mut recipe_raw: Option<String> = None;
     let mut template_id = "ecommerce-pack".to_string();
     let mut filename_stem = "image".to_string();
+    let mut audit_form = AuditFormOverrides::default();
 
     while let Some(field) = match multipart.next_field().await {
         Ok(f) => f,
@@ -362,7 +377,11 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
                     filename_stem = text.trim().to_string();
                 }
             }
-            _ => {}
+            _ => {
+                if let Ok(text) = field.text().await {
+                    audit_form.capture(&name, &text);
+                }
+            }
         }
     }
 
@@ -380,6 +399,11 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
         );
     };
 
+    let (policy_id, policy) = match audit_form.resolve() {
+        Ok(pair) => pair,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
+    };
+
     let recipe = match recipe_raw {
         Some(raw) if !raw.trim().is_empty() => match Recipe::from_json_str(&raw) {
             Ok(r) => r,
@@ -388,8 +412,21 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
         _ => Recipe::default(),
     };
 
-    match render_export_pack(&bytes, &filename_stem, &recipe, &template, true) {
+    match render_export_pack_with_audit(
+        &bytes,
+        &filename_stem,
+        &recipe,
+        &template,
+        true,
+        &policy_id,
+        &policy,
+    ) {
         Ok(rendered) => {
+            let audit = rendered
+                .summary
+                .audit
+                .clone()
+                .unwrap_or_else(|| summarize_audit(&policy_id, &policy, vec![]));
             let variants = rendered
                 .variants
                 .into_iter()
@@ -406,6 +443,7 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
 
             Json(ExportPackApiResponse {
                 summary: rendered.summary,
+                audit,
                 contact_sheet_base64,
                 variants,
             })
@@ -439,6 +477,7 @@ struct WebBatchResponse {
     total_bytes_after: usize,
     total_duration_ms: f64,
     contact_sheet_base64: Option<String>,
+    audit: AuditSummary,
     items: Vec<WebBatchItem>,
 }
 
@@ -448,6 +487,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
     let mut quality: u8 = 90;
+    let mut audit_form = AuditFormOverrides::default();
 
     while let Some(field) = match multipart.next_field().await {
         Ok(f) => f,
@@ -492,7 +532,11 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                     quality = q.clamp(1, 100);
                 }
             }
-            _ => {}
+            _ => {
+                if let Ok(text) = field.text().await {
+                    audit_form.capture(&name, &text);
+                }
+            }
         }
     }
 
@@ -502,6 +546,11 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
             "upload at least one image in the `images` multipart field".into(),
         );
     }
+
+    let (policy_id, policy) = match audit_form.resolve() {
+        Ok(pair) => pair,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
+    };
 
     let recipe = match recipe_raw {
         Some(raw) if !raw.trim().is_empty() => match Recipe::from_json_str(&raw) {
@@ -520,13 +569,14 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
     };
 
     let mut items = Vec::with_capacity(uploads.len());
+    let mut audit_items = Vec::with_capacity(uploads.len());
     let mut sheet_images = Vec::new();
     let mut succeeded = 0usize;
     let mut failed = 0usize;
     let mut total_before = 0usize;
     let mut total_after = 0usize;
 
-    for (fname, bytes) in uploads {
+    for (idx, (fname, bytes)) in uploads.into_iter().enumerate() {
         let stem = std::path::Path::new(&fname)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -537,6 +587,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
             format.extension()
         );
         let before_len = bytes.len();
+        let item_id = format!("batch-{}", idx + 1);
         match process_bytes(
             &bytes,
             &recipe,
@@ -549,6 +600,14 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                 succeeded += 1;
                 total_before += before_len;
                 total_after += processed.encoded.len();
+                audit_items.push(audit_processed_item(
+                    item_id,
+                    &fname,
+                    &output_filename,
+                    &processed.image,
+                    &processed.report,
+                    &policy,
+                ));
                 sheet_images.push(processed.image);
                 items.push(WebBatchItem {
                     filename: fname,
@@ -564,6 +623,13 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
             }
             Err(err) => {
                 failed += 1;
+                let msg = err.to_string();
+                audit_items.push(audit_failed_item(
+                    item_id,
+                    &fname,
+                    &output_filename,
+                    msg.clone(),
+                ));
                 items.push(WebBatchItem {
                     filename: fname,
                     output_filename,
@@ -571,7 +637,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                     mime_type: None,
                     image_base64: None,
                     report: None,
-                    error: Some(err.to_string()),
+                    error: Some(msg),
                 });
             }
         }
@@ -593,6 +659,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
         None
     };
 
+    let audit = summarize_audit(&policy_id, &policy, audit_items);
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Json(WebBatchResponse {
@@ -603,9 +670,170 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
         total_bytes_after: total_after,
         total_duration_ms,
         contact_sheet_base64,
+        audit,
         items,
     })
     .into_response()
+}
+
+async fn audit_handler(mut multipart: Multipart) -> Response {
+    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut audit_form = AuditFormOverrides::default();
+
+    while let Some(field) = match multipart.next_field().await {
+        Ok(f) => f,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")),
+    } {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "images" | "image" => {
+                if uploads.len() >= 24 {
+                    return api_error(
+                        StatusCode::BAD_REQUEST,
+                        "web audit supports up to 24 images per request; use `pixelpatch audit` CLI for large folders"
+                            .into(),
+                    );
+                }
+                let fname = field.file_name().unwrap_or("image.png").to_string();
+                match field.bytes().await {
+                    Ok(data) if !data.is_empty() => uploads.push((fname, data.to_vec())),
+                    Ok(_) => {}
+                    Err(e) => {
+                        return api_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("failed to read uploaded image `{fname}`: {e}"),
+                        );
+                    }
+                }
+            }
+            _ => {
+                if let Ok(text) = field.text().await {
+                    audit_form.capture(&name, &text);
+                }
+            }
+        }
+    }
+
+    if uploads.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "upload at least one image in the `images` or `image` multipart field".into(),
+        );
+    }
+
+    let (policy_id, policy) = match audit_form.resolve() {
+        Ok(pair) => pair,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
+    };
+
+    let items = uploads
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (fname, bytes))| {
+            audit_encoded_bytes(
+                format!("audit-{}", idx + 1),
+                &fname,
+                &fname,
+                &bytes,
+                &policy,
+            )
+        })
+        .collect();
+
+    Json(summarize_audit(&policy_id, &policy, items)).into_response()
+}
+
+#[derive(Default)]
+struct AuditFormOverrides {
+    profile: Option<String>,
+    max_kb: Option<String>,
+    min_width: Option<String>,
+    min_height: Option<String>,
+    max_upscale: Option<String>,
+    require_alpha: bool,
+    allow_metadata: bool,
+}
+
+impl AuditFormOverrides {
+    fn capture(&mut self, name: &str, value: &str) {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        match name {
+            "audit_profile" | "profile" => self.profile = Some(trimmed.to_string()),
+            "max_kb" => self.max_kb = Some(trimmed.to_string()),
+            "min_width" => self.min_width = Some(trimmed.to_string()),
+            "min_height" => self.min_height = Some(trimmed.to_string()),
+            "max_upscale" => self.max_upscale = Some(trimmed.to_string()),
+            "require_alpha" => {
+                self.require_alpha = matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+            }
+            "allow_metadata" => {
+                self.allow_metadata = matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve(&self) -> Result<(String, AuditPolicy), String> {
+        let profile_name = self.profile.as_deref().unwrap_or("balanced");
+        let profile = find_audit_profile(profile_name).ok_or_else(|| {
+            let names = builtin_audit_profiles()
+                .into_iter()
+                .map(|p| p.id)
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("unknown audit profile `{profile_name}`; expected one of: {names}")
+        })?;
+
+        let max_kb = match &self.max_kb {
+            Some(raw) => Some(
+                raw.parse::<u64>()
+                    .map_err(|_| format!("invalid `max_kb` value `{raw}`; expected integer KB"))?,
+            ),
+            None => None,
+        };
+        let min_width = match &self.min_width {
+            Some(raw) => Some(raw.parse::<u32>().map_err(|_| {
+                format!("invalid `min_width` value `{raw}`; expected positive integer px")
+            })?),
+            None => None,
+        };
+        let min_height = match &self.min_height {
+            Some(raw) => Some(raw.parse::<u32>().map_err(|_| {
+                format!("invalid `min_height` value `{raw}`; expected positive integer px")
+            })?),
+            None => None,
+        };
+        let max_upscale = match &self.max_upscale {
+            Some(raw) => Some(raw.parse::<f64>().map_err(|_| {
+                format!("invalid `max_upscale` value `{raw}`; expected number like 1.5")
+            })?),
+            None => None,
+        };
+
+        let mut policy = profile
+            .policy
+            .with_overrides(
+                max_kb,
+                min_width,
+                min_height,
+                max_upscale,
+                self.require_alpha,
+            )
+            .map_err(|e| e.to_string())?;
+        if self.allow_metadata {
+            policy.require_metadata_stripped = false;
+        }
+        Ok((profile.id, policy))
+    }
 }
 
 struct ParsedProcessRequest {

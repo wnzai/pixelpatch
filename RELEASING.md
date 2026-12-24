@@ -9,7 +9,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-targets
 python3 scripts/check_assets.py
-cargo build --release
+cargo build --release --locked
 ```
 
 Verify the compiled binary end to end:
@@ -19,7 +19,8 @@ Verify the compiled binary end to end:
 ./target/release/pixelpatch version --json
 ./target/release/pixelpatch sample --output /tmp/pp-check.png --width 64 --height 48
 ./target/release/pixelpatch apply --input /tmp/pp-check.png --output /tmp/pp-out.png --preset marketplace-square --overwrite
-./target/release/pixelpatch export-pack --input /tmp/pp-check.png --output-dir /tmp/pp-pack --template ecommerce-pack --contact-sheet /tmp/pp-pack/sheet.png --overwrite
+./target/release/pixelpatch export-pack --input /tmp/pp-check.png --output-dir /tmp/pp-pack --template ecommerce-pack --audit-profile balanced --contact-sheet /tmp/pp-pack/sheet.png --overwrite
+./target/release/pixelpatch audit --input /tmp/pp-pack --profile balanced --json
 ./target/release/pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px"
 ```
 
@@ -43,8 +44,8 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 4. Tag and push:
 
 ```sh
-git tag -a v0.2.1 -m "PixelPatch v0.2.1"
-git push origin v0.2.1
+git tag -a v0.3.0 -m "PixelPatch v0.3.0"
+git push origin v0.3.0
 ```
 
-You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.2.1`.
+You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.3.0`.

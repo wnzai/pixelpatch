@@ -3,9 +3,15 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
-use pixelpatch::batch::{BatchOptions, run_batch};
+use pixelpatch::audit::{
+    AuditPolicy, AuditSummary, FailOnThreshold, audit_path, builtin_audit_profiles,
+    find_audit_profile,
+};
+use pixelpatch::batch::{BatchOptions, run_batch_with_audit};
 use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
-use pixelpatch::export_pack::{builtin_export_templates, find_export_template, write_export_pack};
+use pixelpatch::export_pack::{
+    builtin_export_templates, find_export_template, write_export_pack_with_audit,
+};
 use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
@@ -33,6 +39,8 @@ enum Commands {
     ExportPack(ExportPackArgs),
     /// Build a deterministic visual contact sheet PNG from a directory of images.
     ContactSheet(ContactSheetArgs),
+    /// Audit an image file or folder against deterministic delivery & privacy quality gates.
+    Audit(AuditArgs),
     /// List built-in multi-size export templates.
     Templates {
         /// Output templates as JSON.
@@ -204,6 +212,84 @@ struct ApplyArgs {
     json: bool,
 }
 
+#[derive(Args, Debug, Clone)]
+struct AuditFlags {
+    /// Built-in quality audit profile: balanced, ecommerce, web-delivery, or strict.
+    #[arg(long, default_value = "balanced")]
+    audit_profile: String,
+
+    /// Maximum allowed file size per output in kilobytes (KB).
+    #[arg(long)]
+    max_kb: Option<u64>,
+
+    /// Minimum required width in pixels.
+    #[arg(long)]
+    min_width: Option<u32>,
+
+    /// Minimum required height in pixels.
+    #[arg(long)]
+    min_height: Option<u32>,
+
+    /// Maximum allowed upscale factor before warning/failing (e.g. 1.5, or 1.0 to forbid upscaling).
+    #[arg(long)]
+    max_upscale: Option<f64>,
+
+    /// Fail audit if a transparent source has its alpha channel flattened (e.g. to JPEG).
+    #[arg(long)]
+    require_alpha: bool,
+
+    /// Write machine-readable JSON audit report to a file.
+    #[arg(long)]
+    audit_report: Option<PathBuf>,
+
+    /// Exit with a non-zero code if overall audit status reaches `warn` or `fail`.
+    #[arg(long)]
+    fail_on: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct AuditArgs {
+    /// Image file or folder to audit.
+    #[arg(short, long)]
+    input: PathBuf,
+
+    /// Recurse into subdirectories when input is a folder.
+    #[arg(long)]
+    recursive: bool,
+
+    /// Built-in quality audit profile: balanced, ecommerce, web-delivery, or strict.
+    #[arg(long, default_value = "balanced")]
+    profile: String,
+
+    /// Maximum allowed file size per image in kilobytes (KB).
+    #[arg(long)]
+    max_kb: Option<u64>,
+
+    /// Minimum required width in pixels.
+    #[arg(long)]
+    min_width: Option<u32>,
+
+    /// Minimum required height in pixels.
+    #[arg(long)]
+    min_height: Option<u32>,
+
+    /// Fail audit if embedded EXIF/XMP/IPTC/PNG text metadata is detected (enabled by default; pass --allow-metadata to skip).
+    #[arg(long)]
+    allow_metadata: bool,
+
+    /// Write machine-readable JSON audit report to a file.
+    #[arg(short, long)]
+    report: Option<PathBuf>,
+
+    /// Exit with a non-zero code if overall audit status reaches `warn` or `fail`.
+    #[arg(long)]
+    fail_on: Option<String>,
+
+    /// Print full machine-readable JSON audit summary.
+    #[arg(long)]
+    json: bool,
+}
+
 #[derive(Args, Debug)]
 struct BatchArgs {
     /// Source directory containing images.
@@ -216,6 +302,9 @@ struct BatchArgs {
 
     #[command(flatten)]
     flags: RecipeFlags,
+
+    #[command(flatten)]
+    audit: AuditFlags,
 
     /// Recurse into subdirectories.
     #[arg(long)]
@@ -258,6 +347,9 @@ struct ExportPackArgs {
 
     #[command(flatten)]
     flags: RecipeFlags,
+
+    #[command(flatten)]
+    audit: AuditFlags,
 
     /// Optional PNG path to write a contact sheet preview of all exported variants.
     #[arg(long)]
@@ -338,6 +430,7 @@ async fn run() -> anyhow::Result<()> {
         Commands::Batch(args) => cmd_batch(args).await,
         Commands::ExportPack(args) => cmd_export_pack(args).await,
         Commands::ContactSheet(args) => cmd_contact_sheet(args),
+        Commands::Audit(args) => cmd_audit(args),
         Commands::Templates { json } => cmd_templates(json),
         Commands::Suggest(args) => cmd_suggest(args).await,
         Commands::Presets { json } => cmd_presets(json),
@@ -424,6 +517,7 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
         "engine_self_test_ms": engine_ms,
         "engine_self_test_error": engine_error,
         "localhost_bind_ok": localhost_bind_ok,
+        "audit_profiles": builtin_audit_profiles().into_iter().map(|p| p.id).collect::<Vec<_>>(),
         "ai_endpoint_configured": ai_cfg.is_some(),
         "ai_endpoint_url": ai_cfg.as_ref().map(|c| c.base_url.as_str()),
         "ai_endpoint_model": ai_cfg.as_ref().map(|c| c.model.as_str()),
@@ -559,13 +653,14 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
 
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     let recipe = resolve_recipe(&args.flags).await?;
+    let (policy_id, policy, fail_on) = resolve_audit_flags(&args.audit)?;
     let fmt_override = args
         .format
         .as_deref()
         .map(OutputFormat::parse)
         .transpose()?;
 
-    let summary = run_batch(
+    let summary = run_batch_with_audit(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -576,7 +671,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             contact_sheet: args.contact_sheet,
         },
         &recipe,
+        &policy_id,
+        &policy,
     )?;
+
+    if let (Some(report_path), Some(audit)) = (&args.audit.audit_report, &summary.audit) {
+        write_json_file(report_path, audit)?;
+    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -597,10 +698,31 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 eprintln!("  [FAIL] {} -> {err}", item.input);
             }
         }
+        if let Some(audit) = &summary.audit {
+            print_audit_human(audit);
+        }
+        if let Some(report_path) = &args.audit.audit_report {
+            println!("  Audit report : {}", report_path.display());
+        }
     }
 
     if summary.failed > 0 {
         bail!("batch completed with {} failed file(s)", summary.failed);
+    }
+    if let (Some(threshold), Some(audit)) = (fail_on, &summary.audit)
+        && threshold.triggers(audit.overall_status)
+    {
+        bail!(
+            "quality audit gate `{}` triggered --fail-on {}: {} passed, {} warned, {} failed",
+            audit.policy_id,
+            match threshold {
+                FailOnThreshold::Warn => "warn",
+                FailOnThreshold::Fail => "fail",
+            },
+            audit.passed,
+            audit.warned,
+            audit.failed
+        );
     }
     Ok(())
 }
@@ -616,14 +738,21 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
         )
     })?;
     let recipe = resolve_recipe(&args.flags).await?;
-    let summary = write_export_pack(
+    let (policy_id, policy, fail_on) = resolve_audit_flags(&args.audit)?;
+    let summary = write_export_pack_with_audit(
         &args.input,
         &args.output_dir,
         &recipe,
         &template,
         args.contact_sheet.as_deref(),
         args.overwrite,
+        &policy_id,
+        &policy,
     )?;
+
+    if let (Some(report_path), Some(audit)) = (&args.audit.audit_report, &summary.audit) {
+        write_json_file(report_path, audit)?;
+    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -644,7 +773,161 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
         if let Some(sheet) = &summary.contact_sheet_path {
             println!("  Contact sheet: {sheet}");
         }
+        if let Some(audit) = &summary.audit {
+            print_audit_human(audit);
+        }
+        if let Some(report_path) = &args.audit.audit_report {
+            println!("  Audit report : {}", report_path.display());
+        }
     }
+
+    if let (Some(threshold), Some(audit)) = (fail_on, &summary.audit)
+        && threshold.triggers(audit.overall_status)
+    {
+        bail!(
+            "quality audit gate `{}` triggered --fail-on {}: {} passed, {} warned, {} failed",
+            audit.policy_id,
+            match threshold {
+                FailOnThreshold::Warn => "warn",
+                FailOnThreshold::Fail => "fail",
+            },
+            audit.passed,
+            audit.warned,
+            audit.failed
+        );
+    }
+    Ok(())
+}
+
+fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
+    let profile = find_audit_profile(&args.profile).with_context(|| {
+        let names = builtin_audit_profiles()
+            .into_iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "unknown audit profile `{}`; expected one of: {names}",
+            args.profile
+        )
+    })?;
+    let mut policy =
+        profile
+            .policy
+            .with_overrides(args.max_kb, args.min_width, args.min_height, None, false)?;
+    if args.allow_metadata {
+        policy.require_metadata_stripped = false;
+    }
+    let fail_on = args
+        .fail_on
+        .as_deref()
+        .map(FailOnThreshold::parse)
+        .transpose()?;
+
+    let summary = audit_path(&args.input, args.recursive, &profile.id, &policy)?;
+
+    if let Some(report_path) = &args.report {
+        write_json_file(report_path, &summary)?;
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        println!(
+            "Audit target : {} ({} item(s))",
+            args.input.display(),
+            summary.total_items
+        );
+        print_audit_human(&summary);
+        if let Some(report_path) = &args.report {
+            println!("  Audit report : {}", report_path.display());
+        }
+    }
+
+    if let Some(threshold) = fail_on
+        && threshold.triggers(summary.overall_status)
+    {
+        bail!(
+            "quality audit `{}` triggered --fail-on {}: {} passed, {} warned, {} failed",
+            summary.policy_id,
+            match threshold {
+                FailOnThreshold::Warn => "warn",
+                FailOnThreshold::Fail => "fail",
+            },
+            summary.passed,
+            summary.warned,
+            summary.failed
+        );
+    }
+    Ok(())
+}
+
+fn resolve_audit_flags(
+    flags: &AuditFlags,
+) -> anyhow::Result<(String, AuditPolicy, Option<FailOnThreshold>)> {
+    let profile = find_audit_profile(&flags.audit_profile).with_context(|| {
+        let names = builtin_audit_profiles()
+            .into_iter()
+            .map(|p| p.id)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "unknown audit profile `{}`; expected one of: {names}",
+            flags.audit_profile
+        )
+    })?;
+    let policy = profile.policy.with_overrides(
+        flags.max_kb,
+        flags.min_width,
+        flags.min_height,
+        flags.max_upscale,
+        flags.require_alpha,
+    )?;
+    let fail_on = flags
+        .fail_on
+        .as_deref()
+        .map(FailOnThreshold::parse)
+        .transpose()?;
+    Ok((profile.id, policy, fail_on))
+}
+
+fn print_audit_human(audit: &AuditSummary) {
+    println!(
+        "  Quality Audit [{}]: {} ({} pass, {} warn, {} fail)",
+        audit.policy_id,
+        audit.overall_status.as_str().to_uppercase(),
+        audit.passed,
+        audit.warned,
+        audit.failed
+    );
+    for item in &audit.items {
+        if item.findings.is_empty() {
+            println!(
+                "    [PASS] {:<24} {}x{}  {} B",
+                item.filename, item.width, item.height, item.bytes
+            );
+        } else {
+            for finding in &item.findings {
+                println!(
+                    "    [{}] {:<24} {} — {}",
+                    finding.severity.as_str().to_uppercase(),
+                    item.filename,
+                    finding.code,
+                    finding.message
+                );
+            }
+        }
+    }
+}
+
+fn write_json_file<T: serde::Serialize>(path: &std::path::Path, value: &T) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(value)?)
+        .with_context(|| format!("failed to write JSON report to {}", path.display()))?;
     Ok(())
 }
 

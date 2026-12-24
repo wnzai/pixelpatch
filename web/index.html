@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PixelPatch — Local Deterministic Image Studio</title>
-  <meta name="description" content="Local-first deterministic Rust image studio with non-destructive recipe history, multi-size export packs, contact sheets, and zero image uploads." />
+  <meta name="description" content="Local-first deterministic Rust image studio with non-destructive recipe history, multi-size export packs, delivery quality audit gates, contact sheets, and zero image uploads." />
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0B0B0E" media="(prefers-color-scheme: dark)" />
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -27,7 +27,7 @@
           </svg>
           <span class="brand-name">PixelPatch</span>
         </a>
-        <span class="version-pill" id="versionPill">v0.2.1</span>
+        <span class="version-pill" id="versionPill">v0.3.0</span>
         <span class="local-pill" title="All pixels stay on localhost; nothing is uploaded.">
           <i class="status-dot" aria-hidden="true"></i>
           LOCAL · ZERO UPLOAD
@@ -130,15 +130,18 @@
 
     <!-- Main 2-Zone Asymmetric Workbench (Dominant Canvas + Focused Tabbed Inspector) -->
     <main class="workbench">
-      <!-- Left Primary Canvas / Multi-Size & Batch Zone -->
+      <!-- Left Primary Canvas / Multi-Size, Batch & Quality Audit Zone -->
       <section class="stage" id="dropStage" aria-label="Image studio workspace">
         <div class="stage-toolbar">
           <div class="stage-left">
             <div class="mode-switch" role="tablist" aria-label="Workspace mode">
               <button type="button" class="mode-btn active" data-surface="single" role="tab" aria-selected="true" aria-controls="surfaceSingle">Studio Edit</button>
-              <button type="button" class="mode-btn" data-surface="batch" role="tab" aria-selected="false" aria-controls="surfaceBatch">Export Pack &amp; Batch</button>
+              <button type="button" class="mode-btn" data-surface="batch" role="tab" aria-selected="false" aria-controls="surfaceBatch">Export Pack &amp; Audit</button>
             </div>
-            <div class="file-meta" id="fileMeta">No image loaded</div>
+            <div class="stage-status-wrap">
+              <div class="file-meta" id="fileMeta">No image loaded</div>
+              <span class="recipe-pill" id="activeRecipePill">0 ops · EXIF strip</span>
+            </div>
           </div>
 
           <div class="view-modes" id="viewModesBar" role="tablist" aria-label="Comparison view mode">
@@ -172,12 +175,12 @@
                 <div class="empty-eyebrow">LOCALHOST · BIT-IDENTICAL RUST ENGINE</div>
                 <h1 class="empty-title">Drop a photo to repair locally</h1>
                 <p class="empty-copy">
-                  PNG, JPEG, WebP, BMP, or GIF. Every edit is non-destructive, tracked in recipe history, and applied deterministically in Rust—zero pixel uploads.
+                  PNG, JPEG, WebP, BMP, or GIF. Every edit is non-destructive, tracked in recipe history, audited against delivery gates, and executed in Rust—zero pixel uploads.
                 </p>
                 <div class="empty-actions">
                   <button type="button" class="btn-primary" id="emptyOpenBtn">Choose Photo</button>
                   <button type="button" class="btn-secondary" id="emptySampleBtn">Load Studio Sample</button>
-                  <button type="button" class="btn-ghost" id="emptyBatchBtn">Export Pack &amp; Batch →</button>
+                  <button type="button" class="btn-ghost" id="emptyBatchBtn">Export Pack &amp; Audit →</button>
                 </div>
 
                 <div class="empty-pillars" aria-label="Core studio workflows">
@@ -190,12 +193,12 @@
                     <span>Multi-size e-commerce &amp; social sets</span>
                   </div>
                   <div class="empty-pillar">
-                    <strong>Contact Sheets</strong>
-                    <span>Pure-Rust PNG review grids</span>
+                    <strong>Quality Audit Gates</strong>
+                    <span>Upscale, byte budget &amp; EXIF checks</span>
                   </div>
                   <div class="empty-pillar">
                     <strong>Zero Uploads</strong>
-                    <span>127.0.0.1 memory · EXIF stripped</span>
+                    <span>127.0.0.1 memory · Contact sheets</span>
                   </div>
                 </div>
 
@@ -259,25 +262,60 @@
           </footer>
         </div>
 
-        <!-- Surface 2: Multi-Size Export Pack & Multi-File Batch + Contact Sheet -->
+        <!-- Surface 2: Multi-Size Export Pack, Multi-File Batch & Deterministic Quality Audit -->
         <div class="surface-batch hidden" id="surfaceBatch" role="tabpanel">
           <div class="batch-scroll">
+            <!-- Shared Delivery Quality Gate Config -->
+            <section class="batch-card audit-gate-card" aria-label="Delivery quality audit gate settings">
+              <div class="audit-gate-row">
+                <div class="audit-gate-copy">
+                  <div class="card-kicker">DETERMINISTIC DELIVERY GATE</div>
+                  <h2>Quality Audit Policy</h2>
+                  <div class="audit-gate-summary" id="auditProfileSummary"></div>
+                </div>
+                <div class="audit-controls">
+                  <label class="inline-field">
+                    <span>Profile</span>
+                    <select id="auditProfileSelect" aria-label="Quality audit profile"></select>
+                  </label>
+                  <label class="inline-field inline-field-sm">
+                    <span>Max KB</span>
+                    <input type="number" id="auditMaxKbInput" min="1" max="50000" placeholder="Profile" aria-label="Optional max kilobytes budget" />
+                  </label>
+                </div>
+              </div>
+            </section>
+
+            <!-- Card 1: Multi-Size Export Pack + Inline Audit -->
             <section class="batch-card">
               <div class="batch-card-head">
                 <div>
+                  <div class="card-kicker">SINGLE SOURCE → MULTI-SIZE</div>
                   <h2>Multi-Size Export Pack</h2>
-                  <p>Apply your current recipe once, then render all template sizes + a deterministic contact sheet PNG locally.</p>
+                  <p>Apply your current recipe once, render every template variant + a deterministic contact sheet PNG, and audit each deliverable locally.</p>
                 </div>
                 <div class="batch-controls">
                   <select id="exportTemplateSelect" aria-label="Export pack template"></select>
-                  <button type="button" class="btn-primary" id="runExportPackBtn">Generate Pack</button>
+                  <button type="button" class="btn-primary" id="runExportPackBtn">Generate &amp; Audit</button>
                 </div>
               </div>
               <div class="template-summary" id="exportTemplateSummary"></div>
               <div class="pack-results hidden" id="packResults">
-                <div class="pack-meta-bar">
-                  <span id="packMetaText"></span>
-                  <button type="button" class="btn-secondary btn-sm" id="downloadPackSheetBtn">Download Contact Sheet</button>
+                <div class="audit-bar" id="packAuditBar">
+                  <div class="audit-bar-left">
+                    <span class="audit-pill" id="packAuditStatus">PASS</span>
+                    <span class="audit-counts" id="packAuditCounts"></span>
+                    <span class="audit-meta" id="packMetaText"></span>
+                  </div>
+                  <div class="audit-bar-actions">
+                    <div class="filter-pills" role="group" aria-label="Filter export pack variants">
+                      <button type="button" class="filter-btn active" data-pack-filter="all">All</button>
+                      <button type="button" class="filter-btn" data-pack-filter="attention">Attention</button>
+                      <button type="button" class="filter-btn" data-pack-filter="pass">Pass</button>
+                    </div>
+                    <button type="button" class="btn-ghost btn-sm" id="downloadPackAuditBtn">Audit JSON</button>
+                    <button type="button" class="btn-secondary btn-sm" id="downloadPackSheetBtn">Contact Sheet</button>
+                  </div>
                 </div>
                 <div class="sheet-preview-wrap">
                   <img id="packSheetImg" alt="Export pack contact sheet preview" />
@@ -286,28 +324,72 @@
               </div>
             </section>
 
+            <!-- Card 2: Multi-File Batch + Inline Audit -->
             <section class="batch-card">
               <div class="batch-card-head">
                 <div>
+                  <div class="card-kicker">FOLDER / MULTI-FILE</div>
                   <h2>Local Multi-File Batch</h2>
-                  <p>Apply the current recipe to up to 24 local files in one pass, inspect byte savings, and export a contact sheet.</p>
+                  <p>Apply the current recipe to up to 24 local files in one pass, inspect byte savings + quality audit findings, and export a contact sheet.</p>
                 </div>
                 <div class="batch-controls">
                   <input type="file" id="batchFilesInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" multiple hidden />
                   <button type="button" class="btn-secondary" id="pickBatchFilesBtn">Select Files</button>
-                  <button type="button" class="btn-primary" id="runWebBatchBtn" disabled>Run Batch</button>
+                  <button type="button" class="btn-primary" id="runWebBatchBtn" disabled>Run &amp; Audit</button>
                 </div>
               </div>
-              <div class="batch-queue" id="batchQueueInfo">No batch files selected. Tip: for hundreds of files, use <code>pixelpatch batch --input-dir ... --output-dir ... --contact-sheet sheet.png</code>.</div>
+              <div class="batch-queue" id="batchQueueInfo">No batch files selected. Tip: for hundreds of files in CI, use <code>pixelpatch batch --input-dir ... --output-dir ... --audit-profile ecommerce --fail-on fail</code>.</div>
               <div class="batch-results hidden" id="batchResults">
-                <div class="pack-meta-bar">
-                  <span id="batchMetaText"></span>
-                  <button type="button" class="btn-secondary btn-sm" id="downloadBatchSheetBtn">Download Contact Sheet</button>
+                <div class="audit-bar" id="batchAuditBar">
+                  <div class="audit-bar-left">
+                    <span class="audit-pill" id="batchAuditStatus">PASS</span>
+                    <span class="audit-counts" id="batchAuditCounts"></span>
+                    <span class="audit-meta" id="batchMetaText"></span>
+                  </div>
+                  <div class="audit-bar-actions">
+                    <div class="filter-pills" role="group" aria-label="Filter batch items">
+                      <button type="button" class="filter-btn active" data-batch-filter="all">All</button>
+                      <button type="button" class="filter-btn" data-batch-filter="attention">Attention</button>
+                      <button type="button" class="filter-btn" data-batch-filter="pass">Pass</button>
+                    </div>
+                    <button type="button" class="btn-ghost btn-sm" id="downloadBatchAuditBtn">Audit JSON</button>
+                    <button type="button" class="btn-secondary btn-sm" id="downloadBatchSheetBtn">Contact Sheet</button>
+                  </div>
                 </div>
                 <div class="sheet-preview-wrap">
                   <img id="batchSheetImg" alt="Batch contact sheet preview" />
                 </div>
                 <div class="variant-grid" id="batchItemList"></div>
+              </div>
+            </section>
+
+            <!-- Card 3: Standalone File Quality Audit (Read-Only Inspection) -->
+            <section class="batch-card">
+              <div class="batch-card-head">
+                <div>
+                  <div class="card-kicker">READ-ONLY DELIVERY CHECK</div>
+                  <h2>Standalone File Audit</h2>
+                  <p>Inspect existing local PNG/JPEG/WebP files for EXIF/XMP/PNG text metadata, byte-budget limits, minimum dimensions, and clipping—without re-encoding.</p>
+                </div>
+                <div class="batch-controls">
+                  <input type="file" id="auditFilesInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" multiple hidden />
+                  <button type="button" class="btn-secondary" id="pickAuditFilesBtn">Select Files</button>
+                  <button type="button" class="btn-primary" id="runStandaloneAuditBtn" disabled>Audit Files</button>
+                </div>
+              </div>
+              <div class="batch-queue" id="auditQueueInfo">Select up to 24 local files to inspect, or run <code>pixelpatch audit --input ./dist --profile ecommerce --fail-on fail</code> from CLI.</div>
+              <div class="batch-results hidden" id="standaloneAuditResults">
+                <div class="audit-bar">
+                  <div class="audit-bar-left">
+                    <span class="audit-pill" id="standaloneAuditStatus">PASS</span>
+                    <span class="audit-counts" id="standaloneAuditCounts"></span>
+                    <span class="audit-meta" id="standaloneAuditMeta"></span>
+                  </div>
+                  <div class="audit-bar-actions">
+                    <button type="button" class="btn-secondary btn-sm" id="downloadStandaloneAuditBtn">Download Audit JSON</button>
+                  </div>
+                </div>
+                <div class="variant-grid" id="standaloneAuditList"></div>
               </div>
             </section>
           </div>
@@ -512,7 +594,7 @@
               <span class="meta-label">Stateless</span>
             </div>
             <p class="privacy-note">
-              PixelPatch runs on <code>127.0.0.1</code> only. History and recipes live in your browser session; Rust decodes and transforms bytes in memory with zero external image uploads.
+              PixelPatch runs on <code>127.0.0.1</code> only. History and recipes live in your browser session; Rust decodes, transforms, and audits bytes in memory with zero external image uploads.
             </p>
           </section>
 

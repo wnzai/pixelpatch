@@ -4,6 +4,7 @@ use std::time::Instant;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
+use crate::audit::{AuditPolicy, AuditSummary, audit_processed_item, summarize_audit};
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
@@ -57,6 +58,8 @@ pub struct ExportPackSummary {
     pub total_duration_ms: f64,
     pub contact_sheet_path: Option<String>,
     pub variants: Vec<ExportVariantSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit: Option<AuditSummary>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,12 +265,34 @@ pub fn render_export_pack(
     template: &ExportTemplate,
     include_contact_sheet: bool,
 ) -> Result<RenderedExportPack> {
+    render_export_pack_with_audit(
+        input_bytes,
+        stem,
+        base_recipe,
+        template,
+        include_contact_sheet,
+        "balanced",
+        &AuditPolicy::default(),
+    )
+}
+
+pub fn render_export_pack_with_audit(
+    input_bytes: &[u8],
+    stem: &str,
+    base_recipe: &Recipe,
+    template: &ExportTemplate,
+    include_contact_sheet: bool,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+) -> Result<RenderedExportPack> {
     base_recipe.validate()?;
+    audit_policy.validate()?;
     let started = Instant::now();
     let safe_stem = sanitize_stem(stem);
 
     let mut rendered = Vec::with_capacity(template.variants.len());
     let mut summaries = Vec::with_capacity(template.variants.len());
+    let mut audit_items = Vec::with_capacity(template.variants.len());
     let mut sheet_images = Vec::with_capacity(template.variants.len());
     let mut total_out_bytes = 0usize;
 
@@ -291,6 +316,16 @@ pub fn render_export_pack(
             variant.format.extension()
         );
         total_out_bytes += processed.encoded.len();
+
+        let item_audit = audit_processed_item(
+            &variant.id,
+            &variant.label,
+            &filename,
+            &processed.image,
+            &processed.report,
+            audit_policy,
+        );
+        audit_items.push(item_audit);
 
         let summary = ExportVariantSummary {
             id: variant.id.clone(),
@@ -328,6 +363,7 @@ pub fn render_export_pack(
         None
     };
 
+    let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Ok(RenderedExportPack {
@@ -339,6 +375,7 @@ pub fn render_export_pack(
             total_duration_ms,
             contact_sheet_path: None,
             variants: summaries,
+            audit: Some(audit),
         },
         variants: rendered,
         contact_sheet_png,
@@ -353,6 +390,29 @@ pub fn write_export_pack(
     contact_sheet_path: Option<&Path>,
     overwrite: bool,
 ) -> Result<ExportPackSummary> {
+    write_export_pack_with_audit(
+        input_path,
+        output_dir,
+        base_recipe,
+        template,
+        contact_sheet_path,
+        overwrite,
+        "balanced",
+        &AuditPolicy::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_export_pack_with_audit(
+    input_path: &Path,
+    output_dir: &Path,
+    base_recipe: &Recipe,
+    template: &ExportTemplate,
+    contact_sheet_path: Option<&Path>,
+    overwrite: bool,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+) -> Result<ExportPackSummary> {
     let bytes = std::fs::read(input_path)?;
     let stem = input_path
         .file_stem()
@@ -361,12 +421,14 @@ pub fn write_export_pack(
 
     std::fs::create_dir_all(output_dir)?;
 
-    let mut rendered = render_export_pack(
+    let mut rendered = render_export_pack_with_audit(
         &bytes,
         stem,
         base_recipe,
         template,
         contact_sheet_path.is_some(),
+        audit_policy_id,
+        audit_policy,
     )?;
 
     for item in &rendered.variants {

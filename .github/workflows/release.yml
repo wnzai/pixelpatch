@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to build and attach assets for (e.g. v0.1.1)'
+        description: 'Release tag to build and attach assets for (e.g. v0.3.0)'
         required: true
         type: string
 
@@ -72,6 +72,20 @@ jobs:
       - name: Build release binary
         shell: bash
         run: cargo build --release --locked --target "${{ matrix.target }}"
+
+      - name: Verify compiled Unix binary
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          "target/${{ matrix.target }}/release/${{ matrix.bin }}" version --json
+          "target/${{ matrix.target }}/release/${{ matrix.bin }}" doctor --json
+
+      - name: Verify compiled Windows binary
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          & "target\${{ matrix.target }}\release\${{ matrix.bin }}" version --json
+          & "target\${{ matrix.target }}\release\${{ matrix.bin }}" doctor --json
 
       - name: Package Unix archive and SHA-256
         if: matrix.archive == 'tar.gz'

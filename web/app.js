@@ -16,6 +16,7 @@
     sourceHeight: 0,
     presets: [],
     exportTemplates: [],
+    auditProfiles: [],
     activePresetId: null,
     pendingSuggestion: null,
     recipe: initialRecipe(),
@@ -34,9 +35,15 @@
     debounceTimer: null,
     historyCommitTimer: null,
     lastReport: null,
+    lastPackData: null,
+    lastPackFilter: "all",
+    lastBatchData: null,
+    lastBatchFilter: "all",
+    lastStandaloneAudit: null,
     lastPackSheetB64: null,
     lastBatchSheetB64: null,
     batchFiles: [],
+    auditFiles: [],
   };
 
   const els = {
@@ -93,6 +100,7 @@
     saveRecipeFileBtn: document.getElementById("saveRecipeFileBtn"),
     dropStage: document.getElementById("dropStage"),
     fileMeta: document.getElementById("fileMeta"),
+    activeRecipePill: document.getElementById("activeRecipePill"),
     emptyStage: document.getElementById("emptyStage"),
     compareViewport: document.getElementById("compareViewport"),
     beforeImg: document.getElementById("beforeImg"),
@@ -114,24 +122,43 @@
     stepTimings: document.getElementById("stepTimings"),
     activityLog: document.getElementById("activityLog"),
     toast: document.getElementById("toast"),
-    // Batch & Export Pack
+    // Batch, Export Pack & Quality Audit
+    auditProfileSelect: document.getElementById("auditProfileSelect"),
+    auditMaxKbInput: document.getElementById("auditMaxKbInput"),
+    auditProfileSummary: document.getElementById("auditProfileSummary"),
     exportTemplateSelect: document.getElementById("exportTemplateSelect"),
     exportTemplateSummary: document.getElementById("exportTemplateSummary"),
     runExportPackBtn: document.getElementById("runExportPackBtn"),
     packResults: document.getElementById("packResults"),
+    packAuditStatus: document.getElementById("packAuditStatus"),
+    packAuditCounts: document.getElementById("packAuditCounts"),
     packMetaText: document.getElementById("packMetaText"),
     packSheetImg: document.getElementById("packSheetImg"),
     packVariantList: document.getElementById("packVariantList"),
+    downloadPackAuditBtn: document.getElementById("downloadPackAuditBtn"),
     downloadPackSheetBtn: document.getElementById("downloadPackSheetBtn"),
     batchFilesInput: document.getElementById("batchFilesInput"),
     pickBatchFilesBtn: document.getElementById("pickBatchFilesBtn"),
     runWebBatchBtn: document.getElementById("runWebBatchBtn"),
     batchQueueInfo: document.getElementById("batchQueueInfo"),
     batchResults: document.getElementById("batchResults"),
+    batchAuditStatus: document.getElementById("batchAuditStatus"),
+    batchAuditCounts: document.getElementById("batchAuditCounts"),
     batchMetaText: document.getElementById("batchMetaText"),
     batchSheetImg: document.getElementById("batchSheetImg"),
     batchItemList: document.getElementById("batchItemList"),
+    downloadBatchAuditBtn: document.getElementById("downloadBatchAuditBtn"),
     downloadBatchSheetBtn: document.getElementById("downloadBatchSheetBtn"),
+    auditFilesInput: document.getElementById("auditFilesInput"),
+    pickAuditFilesBtn: document.getElementById("pickAuditFilesBtn"),
+    runStandaloneAuditBtn: document.getElementById("runStandaloneAuditBtn"),
+    auditQueueInfo: document.getElementById("auditQueueInfo"),
+    standaloneAuditResults: document.getElementById("standaloneAuditResults"),
+    standaloneAuditStatus: document.getElementById("standaloneAuditStatus"),
+    standaloneAuditCounts: document.getElementById("standaloneAuditCounts"),
+    standaloneAuditMeta: document.getElementById("standaloneAuditMeta"),
+    standaloneAuditList: document.getElementById("standaloneAuditList"),
+    downloadStandaloneAuditBtn: document.getElementById("downloadStandaloneAuditBtn"),
     // Controls
     ctrlExposure: document.getElementById("ctrlExposure"),
     ctrlBrightness: document.getElementById("ctrlBrightness"),
@@ -293,10 +320,11 @@
     applyTheme(savedTheme);
 
     try {
-      const [healthRes, presetsRes, tplRes] = await Promise.all([
+      const [healthRes, presetsRes, tplRes, auditRes] = await Promise.all([
         fetch("/api/health"),
         fetch("/api/presets"),
         fetch("/api/export-templates"),
+        fetch("/api/audit-profiles"),
       ]);
       if (healthRes.ok) {
         const health = await healthRes.json();
@@ -309,6 +337,10 @@
       if (tplRes.ok) {
         state.exportTemplates = await tplRes.json();
         renderExportTemplates();
+      }
+      if (auditRes.ok) {
+        state.auditProfiles = await auditRes.json();
+        renderAuditProfiles();
       }
     } catch {
       showError("Failed to connect to local PixelPatch server.");
@@ -335,6 +367,10 @@
       await requestSuggestion(els.intentInput.value);
       if (params.get("tab")) {
         setInspectorTab(params.get("tab"));
+      }
+      if (params.get("audit_profile")) {
+        els.auditProfileSelect.value = params.get("audit_profile");
+        updateAuditProfileSummary();
       }
       if (params.get("surface") === "batch") {
         setSurface("batch");
@@ -633,13 +669,27 @@
     els.exportFormat.addEventListener("change", () => scheduleProcess(true));
     els.exportBtn.addEventListener("click", exportImage);
 
-    // Multi-Size Export Pack & Web Batch
+    // Multi-Size Export Pack, Web Batch & Quality Audit
+    els.auditProfileSelect.addEventListener("change", updateAuditProfileSummary);
     els.exportTemplateSelect.addEventListener("change", updateTemplateSummary);
     els.runExportPackBtn.addEventListener("click", runExportPack);
     els.downloadPackSheetBtn.addEventListener("click", () => {
       if (state.lastPackSheetB64) {
         downloadBase64(state.lastPackSheetB64, "image/png", `${state.sourceName}-export-pack-sheet.png`);
       }
+    });
+    els.downloadPackAuditBtn.addEventListener("click", () => {
+      if (state.lastPackData?.audit) {
+        downloadJson(state.lastPackData.audit, `${state.sourceName}-export-pack-audit.json`);
+      }
+    });
+
+    document.querySelectorAll("[data-pack-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.lastPackFilter = btn.dataset.packFilter;
+        document.querySelectorAll("[data-pack-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderPackVariants();
+      });
     });
 
     els.pickBatchFilesBtn.addEventListener("click", () => els.batchFilesInput.click());
@@ -652,6 +702,36 @@
     els.downloadBatchSheetBtn.addEventListener("click", () => {
       if (state.lastBatchSheetB64) {
         downloadBase64(state.lastBatchSheetB64, "image/png", "pixelpatch-batch-contact-sheet.png");
+      }
+    });
+    els.downloadBatchAuditBtn.addEventListener("click", () => {
+      if (state.lastBatchData?.audit) {
+        downloadJson(state.lastBatchData.audit, "pixelpatch-batch-audit.json");
+      }
+    });
+
+    document.querySelectorAll("[data-batch-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.lastBatchFilter = btn.dataset.batchFilter;
+        document.querySelectorAll("[data-batch-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        renderBatchItems();
+      });
+    });
+
+    els.pickAuditFilesBtn.addEventListener("click", () => els.auditFilesInput.click());
+    els.auditFilesInput.addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (files.length > 0) {
+        state.auditFiles = files.slice(0, 24);
+        els.auditQueueInfo.textContent = `Selected ${state.auditFiles.length} local file(s) for read-only audit: ${state.auditFiles.map((f) => f.name).join(", ")}`;
+        els.runStandaloneAuditBtn.disabled = false;
+      }
+    });
+    els.runStandaloneAuditBtn.addEventListener("click", runStandaloneAudit);
+    els.downloadStandaloneAuditBtn.addEventListener("click", () => {
+      if (state.lastStandaloneAudit) {
+        downloadJson(state.lastStandaloneAudit, "pixelpatch-audit-report.json");
       }
     });
   }
@@ -699,6 +779,41 @@
     const tpl = state.exportTemplates.find((t) => t.id === id);
     if (!tpl) return;
     els.exportTemplateSummary.textContent = `${tpl.summary} Variants: ${tpl.variants.map((v) => v.label).join(" · ")}`;
+  }
+
+  function renderAuditProfiles() {
+    els.auditProfileSelect.innerHTML = "";
+    state.auditProfiles.forEach((prof) => {
+      const opt = document.createElement("option");
+      opt.value = prof.id;
+      opt.textContent = prof.label;
+      els.auditProfileSelect.appendChild(opt);
+    });
+    updateAuditProfileSummary();
+  }
+
+  function updateAuditProfileSummary() {
+    const id = els.auditProfileSelect.value;
+    const prof = state.auditProfiles.find((p) => p.id === id);
+    if (!prof) return;
+    const pol = prof.policy;
+    const rules = [
+      `max upscale ${pol.max_upscale_ratio.toFixed(2)}×`,
+      pol.max_bytes ? `budget ≤${Math.round(pol.max_bytes / 1024)} KB` : "no byte cap",
+      pol.min_width || pol.min_height ? `min ${pol.min_width ?? 0}×${pol.min_height ?? 0}px` : "any dims",
+      pol.require_metadata_stripped ? "EXIF strip required" : "metadata optional",
+    ];
+    els.auditProfileSummary.textContent = `${prof.summary} Active gates: ${rules.join(" · ")}.`;
+  }
+
+  function appendAuditParams(form) {
+    if (els.auditProfileSelect.value) {
+      form.append("audit_profile", els.auditProfileSelect.value);
+    }
+    const maxKb = els.auditMaxKbInput.value.trim();
+    if (maxKb) {
+      form.append("max_kb", maxKb);
+    }
   }
 
   async function requestSuggestion(prompt) {
@@ -932,6 +1047,8 @@
     els.pipelineList.innerHTML = "";
     const ops = state.recipe.operations || [];
     els.pipelineCountMeta.textContent = `${ops.length} op${ops.length === 1 ? "" : "s"}`;
+    const metaTag = state.recipe.strip_metadata !== false ? "EXIF strip" : "keep EXIF";
+    els.activeRecipePill.textContent = `${ops.length} op${ops.length === 1 ? "" : "s"} · ${metaTag}`;
     if (ops.length === 0) {
       els.pipelineList.innerHTML = `<div class="empty-muted">No pixel operations active${state.recipe.strip_metadata ? " (metadata strip enabled)" : ""}.</div>`;
     } else {
@@ -1112,6 +1229,30 @@
     }
   }
 
+  function applyAuditPill(el, status) {
+    const s = (status || "pass").toLowerCase();
+    el.textContent = s.toUpperCase();
+    el.className = `audit-pill status-${s}`;
+  }
+
+  function formatFindingsHtml(auditItem) {
+    if (!auditItem || !auditItem.findings || auditItem.findings.length === 0) {
+      return '<div class="tile-clean-note">All quality gates passed · EXIF clean</div>';
+    }
+    return `<div class="finding-list">${auditItem.findings
+      .map(
+        (f) =>
+          `<div class="finding-row finding-${escapeHtml(f.severity)}"><span class="finding-code">${escapeHtml(f.code)}</span>${escapeHtml(f.message)}</div>`
+      )
+      .join("")}</div>`;
+  }
+
+  function matchesFilter(status, filter) {
+    if (filter === "attention") return status === "warn" || status === "fail";
+    if (filter === "pass") return status === "pass";
+    return true;
+  }
+
   async function runExportPack() {
     if (!state.sourceBlob) {
       await loadSampleImage();
@@ -1126,43 +1267,72 @@
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("template", els.exportTemplateSelect.value);
       form.append("filename", state.sourceName);
+      appendAuditParams(form);
 
       const res = await fetch("/api/export-pack", { method: "POST", body: form });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Export pack failed");
       clearError();
 
-      els.packMetaText.textContent = `${data.summary.template_label} · ${data.variants.length} variants · ${formatBytes(data.summary.total_output_bytes)} total · ${data.summary.total_duration_ms.toFixed(1)} ms`;
+      state.lastPackData = data;
+      const audit = data.audit;
+      applyAuditPill(els.packAuditStatus, audit.overall_status);
+      els.packAuditCounts.textContent = `${audit.passed} pass · ${audit.warned} warn · ${audit.failed} fail`;
+      els.packMetaText.textContent = `${data.summary.template_label} · ${formatBytes(data.summary.total_output_bytes)} · ${data.summary.total_duration_ms.toFixed(1)} ms`;
       state.lastPackSheetB64 = data.contact_sheet_base64;
       if (data.contact_sheet_base64) {
         els.packSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
       }
 
-      els.packVariantList.innerHTML = "";
-      data.variants.forEach((v) => {
-        const tile = document.createElement("div");
-        tile.className = "variant-tile";
-        tile.innerHTML = `
-          <div class="variant-tile-head">
-            <span>${escapeHtml(v.summary.label)}</span>
-            <span class="meta-label">${v.summary.format.toUpperCase()}</span>
-          </div>
-          <div class="variant-tile-meta">${v.summary.width}×${v.summary.height} · ${formatBytes(v.summary.bytes)}</div>
-          <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">Download ${escapeHtml(v.summary.format.toUpperCase())}</button>
-        `;
-        tile.querySelector("button").addEventListener("click", () => {
-          downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
-        });
-        els.packVariantList.appendChild(tile);
-      });
-
+      renderPackVariants();
       els.packResults.classList.remove("hidden");
-      logActivity(`Generated export pack: ${data.summary.template_id} (${data.variants.length} sizes)`);
+      logActivity(`Export pack ${data.summary.template_id}: ${audit.overall_status.toUpperCase()} (${audit.passed} pass, ${audit.warned} warn, ${audit.failed} fail)`);
     } catch (err) {
       showError(err.message);
     } finally {
       els.runExportPackBtn.disabled = false;
-      els.runExportPackBtn.textContent = "Generate Pack";
+      els.runExportPackBtn.textContent = "Generate & Audit";
+    }
+  }
+
+  function renderPackVariants() {
+    const data = state.lastPackData;
+    if (!data) return;
+    const auditMap = new Map((data.audit?.items || []).map((it) => [it.id, it]));
+    els.packVariantList.innerHTML = "";
+    let shown = 0;
+
+    data.variants.forEach((v) => {
+      const auditItem = auditMap.get(v.summary.id);
+      const status = auditItem?.status || "pass";
+      if (!matchesFilter(status, state.lastPackFilter)) return;
+      shown += 1;
+
+      const upscaleText = auditItem?.upscale_ratio && auditItem.upscale_ratio > 1.01
+        ? ` · ${auditItem.upscale_ratio.toFixed(2)}× scale`
+        : "";
+      const tile = document.createElement("div");
+      tile.className = `variant-tile tile-${status}`;
+      tile.innerHTML = `
+        <div class="variant-tile-head">
+          <span>${escapeHtml(v.summary.label)}</span>
+          <div class="tile-head-right">
+            <span class="meta-label">${escapeHtml(v.summary.format.toUpperCase())}</span>
+            <span class="audit-pill status-${status}">${status.toUpperCase()}</span>
+          </div>
+        </div>
+        <div class="variant-tile-meta">${v.summary.width}×${v.summary.height} · ${formatBytes(v.summary.bytes)}${upscaleText}</div>
+        ${formatFindingsHtml(auditItem)}
+        <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">Download ${escapeHtml(v.summary.format.toUpperCase())}</button>
+      `;
+      tile.querySelector("button").addEventListener("click", () => {
+        downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+      });
+      els.packVariantList.appendChild(tile);
+    });
+
+    if (shown === 0) {
+      els.packVariantList.innerHTML = '<div class="empty-muted">No variants match the active audit filter.</div>';
     }
   }
 
@@ -1182,54 +1352,137 @@
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("format", els.exportFormat.value);
       form.append("quality", "90");
+      appendAuditParams(form);
 
       const res = await fetch("/api/batch", { method: "POST", body: form });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Batch processing failed");
       clearError();
 
-      els.batchMetaText.textContent = `${data.succeeded}/${data.total_files} succeeded · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
+      state.lastBatchData = data;
+      const audit = data.audit;
+      applyAuditPill(els.batchAuditStatus, audit.overall_status);
+      els.batchAuditCounts.textContent = `${audit.passed} pass · ${audit.warned} warn · ${audit.failed} fail`;
+      els.batchMetaText.textContent = `${data.succeeded}/${data.total_files} ok · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
       state.lastBatchSheetB64 = data.contact_sheet_base64;
       if (data.contact_sheet_base64) {
         els.batchSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
       }
 
-      els.batchItemList.innerHTML = "";
-      data.items.forEach((item) => {
-        const tile = document.createElement("div");
-        tile.className = "variant-tile";
-        if (item.ok) {
-          tile.innerHTML = `
-            <div class="variant-tile-head">
-              <span>${escapeHtml(item.filename)}</span>
-              <span class="meta-label">OK</span>
-            </div>
-            <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
-            <button type="button" class="btn-secondary btn-sm">Download</button>
-          `;
-          tile.querySelector("button").addEventListener("click", () => {
-            downloadBase64(item.image_base64, item.mime_type, item.output_filename);
-          });
-        } else {
-          tile.innerHTML = `
-            <div class="variant-tile-head">
-              <span>${escapeHtml(item.filename)}</span>
-              <span class="meta-label">ERROR</span>
-            </div>
-            <div class="variant-tile-meta">${escapeHtml(item.error || "Failed")}</div>
-          `;
-        }
-        els.batchItemList.appendChild(tile);
-      });
-
+      renderBatchItems();
       els.batchResults.classList.remove("hidden");
-      logActivity(`Batch processed ${data.succeeded}/${data.total_files} local files`);
+      logActivity(`Batch ${data.succeeded}/${data.total_files}: audit ${audit.overall_status.toUpperCase()}`);
     } catch (err) {
       showError(err.message);
     } finally {
       els.runWebBatchBtn.disabled = false;
-      els.runWebBatchBtn.textContent = "Run Batch";
+      els.runWebBatchBtn.textContent = "Run & Audit";
     }
+  }
+
+  function renderBatchItems() {
+    const data = state.lastBatchData;
+    if (!data) return;
+    const auditItems = data.audit?.items || [];
+    els.batchItemList.innerHTML = "";
+    let shown = 0;
+
+    data.items.forEach((item, idx) => {
+      const auditItem = auditItems[idx];
+      const status = auditItem?.status || (item.ok ? "pass" : "fail");
+      if (!matchesFilter(status, state.lastBatchFilter)) return;
+      shown += 1;
+
+      const tile = document.createElement("div");
+      tile.className = `variant-tile tile-${status}`;
+      if (item.ok) {
+        tile.innerHTML = `
+          <div class="variant-tile-head">
+            <span>${escapeHtml(item.filename)}</span>
+            <span class="audit-pill status-${status}">${status.toUpperCase()}</span>
+          </div>
+          <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
+          ${formatFindingsHtml(auditItem)}
+          <button type="button" class="btn-secondary btn-sm">Download</button>
+        `;
+        tile.querySelector("button").addEventListener("click", () => {
+          downloadBase64(item.image_base64, item.mime_type, item.output_filename);
+        });
+      } else {
+        tile.innerHTML = `
+          <div class="variant-tile-head">
+            <span>${escapeHtml(item.filename)}</span>
+            <span class="audit-pill status-fail">FAIL</span>
+          </div>
+          ${formatFindingsHtml(auditItem || { findings: [{ code: "error", severity: "fail", message: item.error || "Failed" }] })}
+        `;
+      }
+      els.batchItemList.appendChild(tile);
+    });
+
+    if (shown === 0) {
+      els.batchItemList.innerHTML = '<div class="empty-muted">No batch items match the active audit filter.</div>';
+    }
+  }
+
+  async function runStandaloneAudit() {
+    if (state.auditFiles.length === 0) return;
+    els.runStandaloneAuditBtn.disabled = true;
+    els.runStandaloneAuditBtn.textContent = "Auditing...";
+    try {
+      const form = new FormData();
+      state.auditFiles.forEach((f) => form.append("images", f, f.name));
+      appendAuditParams(form);
+
+      const res = await fetch("/api/audit", { method: "POST", body: form });
+      const audit = await res.json();
+      if (!res.ok) throw new Error(audit.error || "Audit failed");
+      clearError();
+
+      state.lastStandaloneAudit = audit;
+      applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
+      els.standaloneAuditCounts.textContent = `${audit.passed} pass · ${audit.warned} warn · ${audit.failed} fail`;
+      els.standaloneAuditMeta.textContent = `Policy: ${audit.policy_id} · ${formatBytes(audit.total_bytes)} total`;
+
+      els.standaloneAuditList.innerHTML = "";
+      audit.items.forEach((item) => {
+        const tile = document.createElement("div");
+        tile.className = `variant-tile tile-${item.status}`;
+        tile.innerHTML = `
+          <div class="variant-tile-head">
+            <span>${escapeHtml(item.filename)}</span>
+            <div class="tile-head-right">
+              <span class="meta-label">${escapeHtml(item.format.toUpperCase())}</span>
+              <span class="audit-pill status-${item.status}">${item.status.toUpperCase()}</span>
+            </div>
+          </div>
+          <div class="variant-tile-meta">${item.width}×${item.height} · ${formatBytes(item.bytes)} · ${item.metadata_stripped ? "EXIF clean" : "Metadata found"}</div>
+          ${formatFindingsHtml(item)}
+        `;
+        els.standaloneAuditList.appendChild(tile);
+      });
+
+      els.standaloneAuditResults.classList.remove("hidden");
+      logActivity(`Standalone audit (${audit.policy_id}): ${audit.overall_status.toUpperCase()} on ${audit.total_items} file(s)`);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      els.runStandaloneAuditBtn.disabled = false;
+      els.runStandaloneAuditBtn.textContent = "Audit Files";
+    }
+  }
+
+  function downloadJson(obj, filename) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    showToast(`Downloaded ${filename}`);
   }
 
   function downloadBase64(b64, mime, filename) {

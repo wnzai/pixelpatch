@@ -1,8 +1,14 @@
 use std::process::Command;
 
+use pixelpatch::audit::{
+    AuditPolicy, AuditSeverity, audit_encoded_bytes, audit_processed_item, builtin_audit_profiles,
+    detect_embedded_metadata, find_audit_profile,
+};
 use pixelpatch::batch::{BatchOptions, run_batch};
 use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
-use pixelpatch::export_pack::{find_export_template, render_export_pack};
+use pixelpatch::export_pack::{
+    find_export_template, render_export_pack, render_export_pack_with_audit,
+};
 use pixelpatch::fixture::{
     generate_alpha_fixture, generate_sample_photo, generate_sample_png_bytes,
 };
@@ -647,4 +653,215 @@ fn pad_square_marketplace_document_presets_and_export_pack() {
         .expect("run contact-sheet");
     assert!(cs.status.success());
     assert!(cs_out.exists());
+}
+
+#[test]
+fn quality_audit_detects_upscale_budget_alpha_metadata_and_policy_errors() {
+    assert_eq!(builtin_audit_profiles().len(), 4);
+    assert!(find_audit_profile("ecommerce").is_some());
+    assert!(find_audit_profile("unknown").is_none());
+
+    // Policy validation rejects invalid parameters with explicit field names.
+    let bad_budget = AuditPolicy::default().with_overrides(Some(0), None, None, None, false);
+    assert!(bad_budget.is_err());
+    let bad_upscale = AuditPolicy::default().with_overrides(None, None, None, Some(0.05), false);
+    assert!(bad_upscale.is_err());
+
+    // Upscaling a small 200x140 source through ecommerce-pack triggers upscale_risk under balanced
+    // and fails under strict (zero-upscale).
+    let small_src = generate_sample_png_bytes(200, 140).unwrap();
+    let tpl = find_export_template("ecommerce-pack").unwrap();
+    let strict = find_audit_profile("strict").unwrap();
+    let pack_strict = render_export_pack_with_audit(
+        &small_src,
+        "small",
+        &Recipe::default(),
+        &tpl,
+        false,
+        &strict.id,
+        &strict.policy,
+    )
+    .unwrap();
+    let strict_audit = pack_strict.summary.audit.expect("audit summary present");
+    assert_eq!(strict_audit.overall_status, AuditSeverity::Fail);
+    assert!(
+        strict_audit
+            .items
+            .iter()
+            .any(|it| it.findings.iter().any(|f| f.code == "upscale_risk"))
+    );
+
+    // High-res 1920x1080 source passes balanced ecommerce-pack with zero upscale warnings
+    // and PadSquare white margins do not falsely trigger highlight_clipping.
+    let hd_src = generate_sample_png_bytes(1920, 1080).unwrap();
+    let pack_hd = render_export_pack(&hd_src, "hd", &Recipe::default(), &tpl, false).unwrap();
+    let hd_audit = pack_hd.summary.audit.expect("hd audit present");
+    assert_eq!(hd_audit.overall_status, AuditSeverity::Pass);
+    assert_eq!(hd_audit.passed, 3);
+    assert_eq!(hd_audit.warned, 0);
+    assert_eq!(hd_audit.failed, 0);
+
+    // Flattening alpha to JPEG warns by default and fails when require_alpha_preserved=true.
+    let alpha_src = generate_alpha_fixture(64, 64);
+    let (alpha_png, _) = encode_image(&alpha_src, EncodeOptions::default()).unwrap();
+    let jpeg_out = process_bytes(
+        &alpha_png,
+        &Recipe::default(),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+        },
+    )
+    .unwrap();
+    let warn_item = audit_processed_item(
+        "alpha",
+        "Alpha",
+        "alpha.jpg",
+        &jpeg_out.image,
+        &jpeg_out.report,
+        &AuditPolicy::default(),
+    );
+    assert_eq!(warn_item.status, AuditSeverity::Warn);
+    assert!(
+        warn_item
+            .findings
+            .iter()
+            .any(|f| f.code == "alpha_flattened")
+    );
+
+    let require_alpha_policy = AuditPolicy {
+        require_alpha_preserved: true,
+        ..AuditPolicy::default()
+    };
+    let fail_item = audit_processed_item(
+        "alpha",
+        "Alpha",
+        "alpha.jpg",
+        &jpeg_out.image,
+        &jpeg_out.report,
+        &require_alpha_policy,
+    );
+    assert_eq!(fail_item.status, AuditSeverity::Fail);
+
+    // Embedded PNG tEXt chunk is detected by standalone metadata scanner & audit_encoded_bytes.
+    let mut dirty_png = generate_sample_png_bytes(64, 64).unwrap();
+    let iend = dirty_png.split_off(dirty_png.len() - 12);
+    let payload = b"Author\0CameraGPS";
+    let chunk_type = *b"tEXt";
+    let mut crc_input = Vec::new();
+    crc_input.extend_from_slice(&chunk_type);
+    crc_input.extend_from_slice(payload);
+    let crc = crc32_ieee(&crc_input);
+    dirty_png.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    dirty_png.extend_from_slice(&chunk_type);
+    dirty_png.extend_from_slice(payload);
+    dirty_png.extend_from_slice(&crc.to_be_bytes());
+    dirty_png.extend_from_slice(&iend);
+
+    let scan = detect_embedded_metadata(&dirty_png);
+    assert!(scan.has_metadata);
+    assert!(scan.markers.iter().any(|m| m == "PNG:tEXt"));
+
+    let dirty_audit = audit_encoded_bytes(
+        "dirty",
+        "dirty.png",
+        "dirty.png",
+        &dirty_png,
+        &AuditPolicy::default(),
+    );
+    assert_eq!(dirty_audit.status, AuditSeverity::Fail);
+    assert!(
+        dirty_audit
+            .findings
+            .iter()
+            .any(|f| f.code == "metadata_present")
+    );
+}
+
+#[test]
+fn cli_audit_and_export_pack_batch_quality_gates() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let sample_path = tmp.path().join("small.png");
+    let pack_dir = tmp.path().join("pack");
+    let audit_json_path = tmp.path().join("pack-audit.json");
+
+    let small = generate_sample_png_bytes(160, 120).unwrap();
+    std::fs::write(&sample_path, &small).unwrap();
+
+    // export-pack with --audit-profile strict --fail-on fail exits non-zero AND writes JSON report.
+    let ep_fail = Command::new(bin)
+        .args([
+            "export-pack",
+            "--input",
+            sample_path.to_str().unwrap(),
+            "--output-dir",
+            pack_dir.to_str().unwrap(),
+            "--template",
+            "ecommerce-pack",
+            "--audit-profile",
+            "strict",
+            "--audit-report",
+            audit_json_path.to_str().unwrap(),
+            "--fail-on",
+            "fail",
+            "--json",
+        ])
+        .output()
+        .expect("run export-pack strict fail");
+    assert!(!ep_fail.status.success());
+    assert!(audit_json_path.exists());
+    let saved_report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&audit_json_path).unwrap()).unwrap();
+    assert_eq!(saved_report["overall_status"], "fail");
+    assert_eq!(saved_report["policy_id"], "strict");
+
+    // Standalone `pixelpatch audit` inspects the generated pack directory.
+    let audit_ok = Command::new(bin)
+        .args([
+            "audit",
+            "--input",
+            pack_dir.to_str().unwrap(),
+            "--profile",
+            "balanced",
+            "--json",
+            "--fail-on",
+            "fail",
+        ])
+        .output()
+        .expect("run audit dir");
+    assert!(audit_ok.status.success());
+    let audit_val: serde_json::Value = serde_json::from_slice(&audit_ok.stdout).unwrap();
+    assert_eq!(audit_val["total_items"], 3);
+    assert_eq!(audit_val["overall_status"], "pass");
+
+    // Tight byte budget (--max-kb 1) with --fail-on fail cleanly rejects oversized files.
+    let audit_budget_fail = Command::new(bin)
+        .args([
+            "audit",
+            "--input",
+            pack_dir.to_str().unwrap(),
+            "--max-kb",
+            "1",
+            "--fail-on",
+            "fail",
+        ])
+        .output()
+        .expect("run audit budget fail");
+    assert!(!audit_budget_fail.status.success());
+
+    // Invalid audit profile gives clear error message.
+    let bad_prof = Command::new(bin)
+        .args([
+            "audit",
+            "--input",
+            pack_dir.to_str().unwrap(),
+            "--profile",
+            "nonexistent",
+        ])
+        .output()
+        .expect("run audit bad profile");
+    assert!(!bad_prof.status.success());
+    let stderr = String::from_utf8_lossy(&bad_prof.stderr);
+    assert!(stderr.contains("unknown audit profile"));
 }

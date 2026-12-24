@@ -2146,3 +2146,90 @@ fn save_recipe_warns_that_size_budget_is_not_stored() {
     assert!(plain.status.success());
     assert!(!String::from_utf8_lossy(&plain.stderr).contains("size limit"));
 }
+
+#[test]
+fn batch_rerun_counts_existing_outputs_as_skipped_not_failed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input_dir = tmp.path().join("raw");
+    let output_dir = tmp.path().join("dist");
+    std::fs::create_dir_all(&input_dir).unwrap();
+    for name in ["a.png", "b.png", "c.png"] {
+        std::fs::write(
+            input_dir.join(name),
+            generate_sample_png_bytes(48, 32).unwrap(),
+        )
+        .unwrap();
+    }
+    let options = BatchOptions {
+        input_dir: input_dir.clone(),
+        output_dir: output_dir.clone(),
+        recursive: false,
+        overwrite: false,
+        format_override: None,
+        jpeg_quality: 90,
+        target_max_bytes: None,
+        contact_sheet: None,
+    };
+    let recipe = find_preset("clean-product").unwrap().recipe;
+    let first = run_batch(&options, &recipe).unwrap();
+    assert_eq!((first.succeeded, first.skipped, first.failed), (3, 0, 0));
+    assert_eq!(first.counts_line(), "3 written · 0 failed");
+
+    let kept = std::fs::read(output_dir.join("a.png")).unwrap();
+    std::fs::remove_file(output_dir.join("c.png")).unwrap();
+    let second = run_batch(&options, &recipe).unwrap();
+    assert_eq!((second.succeeded, second.skipped, second.failed), (1, 2, 0));
+    assert_eq!(
+        second.counts_line(),
+        "1 written · 2 skipped (already exist, pass --overwrite) · 0 failed"
+    );
+    assert!(second.items.iter().all(|item| item.error.is_none()));
+    assert_eq!(second.audit.as_ref().unwrap().failed, 0);
+    assert_eq!(std::fs::read(output_dir.join("a.png")).unwrap(), kept);
+}
+
+#[test]
+fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let input_dir = tmp.path().join("raw");
+    let output_dir = tmp.path().join("dist");
+    std::fs::create_dir_all(&input_dir).unwrap();
+    std::fs::write(
+        input_dir.join("a.png"),
+        generate_sample_png_bytes(48, 32).unwrap(),
+    )
+    .unwrap();
+    let run = || {
+        Command::new(bin)
+            .args([
+                "batch",
+                "--input-dir",
+                input_dir.to_str().unwrap(),
+                "--output-dir",
+                output_dir.to_str().unwrap(),
+                "--preset",
+                "clean-product",
+            ])
+            .output()
+            .expect("run batch")
+    };
+    assert!(run().status.success());
+
+    let rerun = run();
+    let stdout = String::from_utf8_lossy(&rerun.stdout);
+    assert!(rerun.status.success(), "{stdout}");
+    assert!(
+        stdout.contains("0 written · 1 skipped (already exist, pass --overwrite) · 0 failed"),
+        "{stdout}"
+    );
+
+    std::fs::write(input_dir.join("broken.png"), b"not an image").unwrap();
+    let broken = run();
+    let stdout = String::from_utf8_lossy(&broken.stdout);
+    assert!(!broken.status.success());
+    assert!(stdout.contains("1 skipped"), "{stdout}");
+    assert!(stdout.contains("1 failed"), "{stdout}");
+    let stderr = String::from_utf8_lossy(&broken.stderr);
+    assert!(stderr.contains("broken.png"), "{stderr}");
+}

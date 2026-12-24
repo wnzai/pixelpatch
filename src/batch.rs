@@ -32,6 +32,10 @@ pub struct BatchItemResult {
     pub input: String,
     pub output: String,
     pub ok: bool,
+    /// The output already existed and `--overwrite` was not set, so the file
+    /// was left untouched. Skipped items are neither written nor failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skipped: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<ProcessReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -42,6 +46,9 @@ pub struct BatchItemResult {
 pub struct BatchSummary {
     pub total_files: usize,
     pub succeeded: usize,
+    /// Outputs that already existed and were kept because `--overwrite` was not set.
+    #[serde(default)]
+    pub skipped: usize,
     pub failed: usize,
     pub total_bytes_before: usize,
     pub total_bytes_after: usize,
@@ -147,6 +154,7 @@ pub fn run_batch_with_audit(
     let mut items = Vec::with_capacity(files.len());
     let mut audit_items = Vec::with_capacity(files.len());
     let mut succeeded = 0usize;
+    let mut skipped = 0usize;
     let mut failed = 0usize;
     let mut total_before = 0usize;
     let mut total_after = 0usize;
@@ -169,20 +177,16 @@ pub fn run_batch_with_audit(
             .to_string();
 
         if output_path.exists() && !options.overwrite {
-            failed += 1;
-            let msg = "output file already exists (pass --overwrite to replace)".to_string();
-            audit_items.push(audit_failed_item(
-                rel_display,
-                fname,
-                out_fname,
-                msg.clone(),
-            ));
+            // Rerunning a batch must not report finished outputs as failures.
+            // The existing file is kept and left out of the audit of this run.
+            skipped += 1;
             items.push(BatchItemResult {
                 input: input_path.display().to_string(),
                 output: output_path.display().to_string(),
                 ok: false,
+                skipped: true,
                 report: None,
-                error: Some(msg),
+                error: None,
             });
             continue;
         }
@@ -238,6 +242,7 @@ pub fn run_batch_with_audit(
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
                     ok: true,
+                    skipped: false,
                     report: Some(processed.report),
                     error: None,
                 });
@@ -255,6 +260,7 @@ pub fn run_batch_with_audit(
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
                     ok: false,
+                    skipped: false,
                     report: None,
                     error: Some(msg),
                 });
@@ -298,6 +304,7 @@ pub fn run_batch_with_audit(
     Ok(BatchSummary {
         total_files: items.len(),
         succeeded,
+        skipped,
         failed,
         total_bytes_before: total_before,
         total_bytes_after: total_after,
@@ -306,6 +313,22 @@ pub fn run_batch_with_audit(
         items,
         audit: Some(audit),
     })
+}
+
+impl BatchSummary {
+    /// One-line human summary, e.g.
+    /// `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`.
+    pub fn counts_line(&self) -> String {
+        let mut line = format!("{} written", self.succeeded);
+        if self.skipped > 0 {
+            line.push_str(&format!(
+                " · {} skipped (already exist, pass --overwrite)",
+                self.skipped
+            ));
+        }
+        line.push_str(&format!(" · {} failed", self.failed));
+        line
+    }
 }
 
 pub fn is_supported_image(path: &Path) -> bool {

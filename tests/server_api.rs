@@ -880,7 +880,9 @@ fn serve_cli_port_zero_prints_actual_port_and_busy_port_reports_address() {
             .unwrap();
         let result = (|| -> std::io::Result<String> {
             let mut stdout = String::new();
-            BufReader::new(child.stdout.take().unwrap()).read_line(&mut stdout)?;
+            // Keep the pipe open while the server prints the rest of its startup banner.
+            let mut reader = BufReader::new(child.stdout.take().unwrap());
+            reader.read_line(&mut stdout)?;
             let port: u16 = stdout
                 .trim()
                 .rsplit(':')

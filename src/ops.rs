@@ -1,0 +1,683 @@
+use std::io::Cursor;
+use std::path::Path;
+use std::time::Instant;
+
+use image::{
+    ColorType, DynamicImage, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage,
+    codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
+    imageops::FilterType,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{PixelPatchError, Result};
+use crate::metrics::{ProcessReport, StepTiming, compare_images, compute_image_stats};
+use crate::recipe::{Operation, Recipe, ResizeFit};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputFormat {
+    #[default]
+    Png,
+    Jpeg,
+    Webp,
+}
+
+impl OutputFormat {
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "png" => Ok(Self::Png),
+            "jpg" | "jpeg" => Ok(Self::Jpeg),
+            "webp" => Ok(Self::Webp),
+            other => Err(PixelPatchError::UnsupportedFormat(other.to_string())),
+        }
+    }
+
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?;
+        Self::parse(ext).ok()
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+            Self::Webp => "webp",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Webp => "image/webp",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Webp => "webp",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EncodeOptions {
+    pub format: OutputFormat,
+    pub jpeg_quality: u8,
+}
+
+impl Default for EncodeOptions {
+    fn default() -> Self {
+        Self {
+            format: OutputFormat::Png,
+            jpeg_quality: 90,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ProcessedImage {
+    pub image: RgbaImage,
+    pub encoded: Vec<u8>,
+    pub format: OutputFormat,
+    pub report: ProcessReport,
+}
+
+pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
+    let guessed = image::guess_format(bytes).ok();
+    let dyn_img = image::load_from_memory(bytes)?;
+    Ok((dyn_img.to_rgba8(), guessed))
+}
+
+pub fn encode_image(img: &RgbaImage, options: EncodeOptions) -> Result<(Vec<u8>, bool)> {
+    let mut out = Vec::new();
+    match options.format {
+        OutputFormat::Png => {
+            let encoder = PngEncoder::new(&mut out);
+            encoder.write_image(
+                img.as_raw(),
+                img.width(),
+                img.height(),
+                ColorType::Rgba8.into(),
+            )?;
+            Ok((out, true))
+        }
+        OutputFormat::Webp => {
+            let encoder = WebPEncoder::new_lossless(&mut out);
+            encoder.encode(
+                img.as_raw(),
+                img.width(),
+                img.height(),
+                ColorType::Rgba8.into(),
+            )?;
+            Ok((out, true))
+        }
+        OutputFormat::Jpeg => {
+            let rgb = flatten_alpha_on_white(img);
+            let quality = options.jpeg_quality.clamp(1, 100);
+            let mut cursor = Cursor::new(&mut out);
+            let encoder = JpegEncoder::new_with_quality(&mut cursor, quality);
+            encoder.write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                ColorType::Rgb8.into(),
+            )?;
+            Ok((out, false))
+        }
+    }
+}
+
+pub fn process_bytes(
+    input_bytes: &[u8],
+    recipe: &Recipe,
+    options: EncodeOptions,
+) -> Result<ProcessedImage> {
+    recipe.validate()?;
+    let started = Instant::now();
+    let (before_img, detected_fmt) = decode_rgba(input_bytes)?;
+    let before_stats = compute_image_stats(&before_img, input_bytes.len());
+
+    let (after_img, timings) = apply_recipe(&before_img, recipe)?;
+
+    // If strip_metadata is false, no operations were applied, and output matches detected format,
+    // pass original bytes through unchanged. Otherwise re-encoding produces a clean metadata-free buffer.
+    let same_container = matches!(
+        (detected_fmt, options.format),
+        (Some(ImageFormat::Png), OutputFormat::Png)
+            | (Some(ImageFormat::Jpeg), OutputFormat::Jpeg)
+            | (Some(ImageFormat::WebP), OutputFormat::Webp)
+    );
+
+    let (encoded, alpha_preserved, metadata_stripped) =
+        if !recipe.strip_metadata && recipe.operations.is_empty() && same_container {
+            (
+                input_bytes.to_vec(),
+                options.format != OutputFormat::Jpeg,
+                false,
+            )
+        } else {
+            let (buf, preserved_alpha) = encode_image(&after_img, options)?;
+            (buf, preserved_alpha || !before_stats.has_alpha, true)
+        };
+
+    // Decode-consistent stats on the rendered image (if JPEG flattened alpha, reflect that).
+    let stats_img = if options.format == OutputFormat::Jpeg && before_stats.has_alpha {
+        DynamicImage::ImageRgb8(flatten_alpha_on_white(&after_img)).to_rgba8()
+    } else {
+        after_img.clone()
+    };
+
+    let after_stats = compute_image_stats(&stats_img, encoded.len());
+    let comparison = compare_images(&before_img, input_bytes.len(), &stats_img, encoded.len());
+    let total_duration_ms = round2(started.elapsed().as_secs_f64() * 1000.0);
+
+    let report = ProcessReport {
+        before: before_stats,
+        after: after_stats,
+        comparison,
+        applied_operations: timings,
+        total_duration_ms,
+        metadata_stripped,
+        alpha_preserved,
+        output_format: options.format.as_str().to_string(),
+    };
+
+    Ok(ProcessedImage {
+        image: stats_img,
+        encoded,
+        format: options.format,
+        report,
+    })
+}
+
+pub fn process_file(
+    input_path: &Path,
+    output_path: &Path,
+    recipe: &Recipe,
+    format_override: Option<OutputFormat>,
+    jpeg_quality: u8,
+) -> Result<ProcessReport> {
+    let bytes = std::fs::read(input_path)?;
+    let format = format_override
+        .or_else(|| OutputFormat::from_path(output_path))
+        .or_else(|| OutputFormat::from_path(input_path))
+        .unwrap_or(OutputFormat::Png);
+
+    let result = process_bytes(
+        &bytes,
+        recipe,
+        EncodeOptions {
+            format,
+            jpeg_quality,
+        },
+    )?;
+
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(output_path, &result.encoded)?;
+    Ok(result.report)
+}
+
+pub fn apply_recipe(source: &RgbaImage, recipe: &Recipe) -> Result<(RgbaImage, Vec<StepTiming>)> {
+    recipe.validate()?;
+    let mut current = source.clone();
+    let mut timings = Vec::with_capacity(recipe.operations.len());
+
+    for op in &recipe.operations {
+        let t0 = Instant::now();
+        current = apply_operation(&current, op)?;
+        timings.push(StepTiming {
+            op: op.kind().to_string(),
+            duration_ms: round2(t0.elapsed().as_secs_f64() * 1000.0),
+        });
+    }
+
+    Ok((current, timings))
+}
+
+pub fn apply_operation(img: &RgbaImage, op: &Operation) -> Result<RgbaImage> {
+    op.validate()?;
+    match *op {
+        Operation::Exposure { stops } => Ok(apply_exposure(img, stops)),
+        Operation::Brightness { delta } => Ok(apply_brightness(img, delta)),
+        Operation::Contrast { amount } => Ok(apply_contrast(img, amount)),
+        Operation::Saturation { amount } => Ok(apply_saturation(img, amount)),
+        Operation::Temperature { shift } => Ok(apply_temperature(img, shift)),
+        Operation::Sharpen { amount, radius } => Ok(apply_sharpen(img, amount, radius)),
+        Operation::Grayscale => Ok(apply_grayscale(img)),
+        Operation::AutoLevel { clip_percent } => Ok(apply_auto_level(img, clip_percent)),
+        Operation::Resize { width, height, fit } => apply_resize(img, width, height, fit),
+        Operation::Crop {
+            x,
+            y,
+            width,
+            height,
+        } => apply_crop(img, x, y, width, height),
+        Operation::CenterCrop { aspect_w, aspect_h } => apply_center_crop(img, aspect_w, aspect_h),
+    }
+}
+
+fn apply_exposure(img: &RgbaImage, stops: f32) -> RgbaImage {
+    let gain = 2.0_f32.powf(stops);
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let rl = srgb_to_linear(r) * gain;
+        let gl = srgb_to_linear(g) * gain;
+        let bl = srgb_to_linear(b) * gain;
+        px.0 = [
+            linear_to_srgb(rl),
+            linear_to_srgb(gl),
+            linear_to_srgb(bl),
+            a,
+        ];
+    }
+    out
+}
+
+fn apply_brightness(img: &RgbaImage, delta: f32) -> RgbaImage {
+    let offset = delta * 255.0;
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        px.0 = [
+            clamp_u8(r as f32 + offset),
+            clamp_u8(g as f32 + offset),
+            clamp_u8(b as f32 + offset),
+            a,
+        ];
+    }
+    out
+}
+
+fn apply_contrast(img: &RgbaImage, amount: f32) -> RgbaImage {
+    // Smooth perceptual contrast factor: amount in [-1, 1] -> factor in [0.0, ~3.0].
+    let factor = if amount >= 0.0 {
+        1.0 + amount * 1.5
+    } else {
+        (1.0 + amount).max(0.0)
+    };
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        px.0 = [
+            clamp_u8((r as f32 - 127.5) * factor + 127.5),
+            clamp_u8((g as f32 - 127.5) * factor + 127.5),
+            clamp_u8((b as f32 - 127.5) * factor + 127.5),
+            a,
+        ];
+    }
+    out
+}
+
+fn apply_saturation(img: &RgbaImage, amount: f32) -> RgbaImage {
+    let sat = (1.0 + amount).max(0.0);
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let rf = r as f32;
+        let gf = g as f32;
+        let bf = b as f32;
+        let luma = 0.2126 * rf + 0.7152 * gf + 0.0722 * bf;
+        px.0 = [
+            clamp_u8(luma + (rf - luma) * sat),
+            clamp_u8(luma + (gf - luma) * sat),
+            clamp_u8(luma + (bf - luma) * sat),
+            a,
+        ];
+    }
+    out
+}
+
+fn apply_temperature(img: &RgbaImage, shift: f32) -> RgbaImage {
+    // Warm shifts boost red + gentle green and pull blue; cool does the inverse.
+    let r_gain = 1.0 + shift * 0.18;
+    let g_gain = 1.0 + shift * 0.03;
+    let b_gain = 1.0 - shift * 0.18;
+
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        px.0 = [
+            clamp_u8(r as f32 * r_gain),
+            clamp_u8(g as f32 * g_gain),
+            clamp_u8(b as f32 * b_gain),
+            a,
+        ];
+    }
+    out
+}
+
+fn apply_grayscale(img: &RgbaImage) -> RgbaImage {
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        let y = clamp_u8(0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32);
+        px.0 = [y, y, y, a];
+    }
+    out
+}
+
+fn apply_auto_level(img: &RgbaImage, clip_percent: f32) -> RgbaImage {
+    let mut hist = [[0u64; 256]; 3];
+    let mut visible = 0u64;
+
+    for px in img.pixels() {
+        let [r, g, b, a] = px.0;
+        if a == 0 {
+            continue;
+        }
+        hist[0][r as usize] += 1;
+        hist[1][g as usize] += 1;
+        hist[2][b as usize] += 1;
+        visible += 1;
+    }
+
+    if visible == 0 {
+        return img.clone();
+    }
+
+    let clip_frac = (clip_percent as f64 / 100.0).clamp(0.0, 0.25);
+    let low_thresh = ((visible as f64) * clip_frac).floor() as u64;
+    let high_thresh = ((visible as f64) * (1.0 - clip_frac)).ceil() as u64;
+
+    let mut mins = [0u8; 3];
+    let mut maxs = [255u8; 3];
+
+    for ch in 0..3 {
+        let mut acc = 0u64;
+        for (bin, &count) in hist[ch].iter().enumerate() {
+            acc += count;
+            if acc > low_thresh {
+                mins[ch] = bin as u8;
+                break;
+            }
+        }
+        acc = 0;
+        for (bin, &count) in hist[ch].iter().enumerate() {
+            acc += count;
+            if acc >= high_thresh {
+                maxs[ch] = bin as u8;
+                break;
+            }
+        }
+    }
+
+    let mut out = img.clone();
+    for px in out.pixels_mut() {
+        let [r, g, b, a] = px.0;
+        if a == 0 {
+            continue;
+        }
+        px.0 = [
+            stretch_channel(r, mins[0], maxs[0]),
+            stretch_channel(g, mins[1], maxs[1]),
+            stretch_channel(b, mins[2], maxs[2]),
+            a,
+        ];
+    }
+    out
+}
+
+fn stretch_channel(v: u8, lo: u8, hi: u8) -> u8 {
+    if hi <= lo {
+        return v;
+    }
+    let norm = (v as f32 - lo as f32) / (hi as f32 - lo as f32);
+    clamp_u8(norm * 255.0)
+}
+
+fn apply_sharpen(img: &RgbaImage, amount: f32, radius: f32) -> RgbaImage {
+    if amount <= 1e-4 {
+        return img.clone();
+    }
+    let blurred = gaussian_blur_rgb(img, radius);
+    let mut out = img.clone();
+
+    for (orig, blur) in out.pixels_mut().zip(blurred.pixels()) {
+        let [r, g, b, a] = orig.0;
+        if a == 0 {
+            continue;
+        }
+        let [br, bg, bb, _] = blur.0;
+        orig.0 = [
+            clamp_u8(r as f32 + amount * (r as f32 - br as f32)),
+            clamp_u8(g as f32 + amount * (g as f32 - bg as f32)),
+            clamp_u8(b as f32 + amount * (b as f32 - bb as f32)),
+            a,
+        ];
+    }
+    out
+}
+
+fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return img.clone();
+    }
+
+    let radius = (sigma * 2.5).ceil().max(1.0) as i32;
+    let mut kernel = Vec::with_capacity((radius * 2 + 1) as usize);
+    let denom = 2.0 * sigma * sigma;
+    let mut ksum = 0.0f32;
+    for i in -radius..=radius {
+        let val = (-((i * i) as f32) / denom).exp();
+        kernel.push(val);
+        ksum += val;
+    }
+    for k in &mut kernel {
+        *k /= ksum;
+    }
+
+    // Horizontal pass (alpha-weighted to avoid dark bleeding across transparent edges).
+    let mut horiz = vec![[0.0f32; 4]; (w * h) as usize];
+    for y in 0..h {
+        let row_off = (y * w) as usize;
+        for x in 0..w {
+            let mut r = 0.0;
+            let mut g = 0.0;
+            let mut b = 0.0;
+            let mut wsum = 0.0;
+            for k in -radius..=radius {
+                let sx = (x as i32 + k).clamp(0, w as i32 - 1) as u32;
+                let px = img.get_pixel(sx, y).0;
+                let alpha_w = (px[3] as f32 / 255.0).max(0.001);
+                let wt = kernel[(k + radius) as usize] * alpha_w;
+                r += px[0] as f32 * wt;
+                g += px[1] as f32 * wt;
+                b += px[2] as f32 * wt;
+                wsum += wt;
+            }
+            let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
+            horiz[row_off + x as usize] =
+                [r * inv, g * inv, b * inv, img.get_pixel(x, y).0[3] as f32];
+        }
+    }
+
+    // Vertical pass.
+    let mut out = RgbaImage::new(w, h);
+    for y in 0..h {
+        for x in 0..w {
+            let mut r = 0.0;
+            let mut g = 0.0;
+            let mut b = 0.0;
+            let mut wsum = 0.0;
+            for k in -radius..=radius {
+                let sy = (y as i32 + k).clamp(0, h as i32 - 1) as u32;
+                let hpx = horiz[(sy * w + x) as usize];
+                let alpha_w = (hpx[3] / 255.0).max(0.001);
+                let wt = kernel[(k + radius) as usize] * alpha_w;
+                r += hpx[0] * wt;
+                g += hpx[1] * wt;
+                b += hpx[2] * wt;
+                wsum += wt;
+            }
+            let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
+            let orig_a = img.get_pixel(x, y).0[3];
+            out.put_pixel(
+                x,
+                y,
+                Rgba([
+                    clamp_u8(r * inv),
+                    clamp_u8(g * inv),
+                    clamp_u8(b * inv),
+                    orig_a,
+                ]),
+            );
+        }
+    }
+
+    out
+}
+
+fn apply_resize(
+    img: &RgbaImage,
+    width: Option<u32>,
+    height: Option<u32>,
+    fit: ResizeFit,
+) -> Result<RgbaImage> {
+    let (src_w, src_h) = img.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return Err(PixelPatchError::InvalidResize(
+            "cannot resize empty image".into(),
+        ));
+    }
+
+    let (target_w, target_h, crop_after) = match (width, height, fit) {
+        (Some(w), None, _) => {
+            let h = ((src_h as f64) * (w as f64) / (src_w as f64))
+                .round()
+                .max(1.0) as u32;
+            (w, h, None)
+        }
+        (None, Some(h), _) => {
+            let w = ((src_w as f64) * (h as f64) / (src_h as f64))
+                .round()
+                .max(1.0) as u32;
+            (w, h, None)
+        }
+        (Some(w), Some(h), ResizeFit::Exact) => (w, h, None),
+        (Some(w), Some(h), ResizeFit::Contain) => {
+            let scale = (w as f64 / src_w as f64).min(h as f64 / src_h as f64);
+            let nw = ((src_w as f64 * scale).round() as u32).max(1);
+            let nh = ((src_h as f64 * scale).round() as u32).max(1);
+            (nw, nh, None)
+        }
+        (Some(w), Some(h), ResizeFit::Cover) => {
+            let scale = (w as f64 / src_w as f64).max(h as f64 / src_h as f64);
+            let nw = ((src_w as f64 * scale).ceil() as u32).max(w);
+            let nh = ((src_h as f64 * scale).ceil() as u32).max(h);
+            (nw, nh, Some((w, h)))
+        }
+        (None, None, _) => {
+            return Err(PixelPatchError::InvalidResize(
+                "resize requires width or height".into(),
+            ));
+        }
+    };
+
+    let filter = if target_w < src_w || target_h < src_h {
+        FilterType::Lanczos3
+    } else {
+        FilterType::CatmullRom
+    };
+
+    let resized = image::imageops::resize(img, target_w, target_h, filter);
+    if let Some((cw, ch)) = crop_after {
+        let x = (resized.width().saturating_sub(cw)) / 2;
+        let y = (resized.height().saturating_sub(ch)) / 2;
+        Ok(image::imageops::crop_imm(&resized, x, y, cw, ch).to_image())
+    } else {
+        Ok(resized)
+    }
+}
+
+fn apply_crop(img: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> Result<RgbaImage> {
+    let (img_w, img_h) = img.dimensions();
+    if width == 0
+        || height == 0
+        || x.saturating_add(width) > img_w
+        || y.saturating_add(height) > img_h
+    {
+        return Err(PixelPatchError::InvalidCrop {
+            x,
+            y,
+            width,
+            height,
+            img_width: img_w,
+            img_height: img_h,
+        });
+    }
+    Ok(image::imageops::crop_imm(img, x, y, width, height).to_image())
+}
+
+fn apply_center_crop(img: &RgbaImage, aspect_w: u32, aspect_h: u32) -> Result<RgbaImage> {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "center_crop",
+            reason: "cannot crop empty image".into(),
+        });
+    }
+    let target_ratio = aspect_w as f64 / aspect_h as f64;
+    let current_ratio = w as f64 / h as f64;
+
+    let (crop_w, crop_h) = if current_ratio > target_ratio {
+        let cw = ((h as f64 * target_ratio).round() as u32).clamp(1, w);
+        (cw, h)
+    } else {
+        let ch = ((w as f64 / target_ratio).round() as u32).clamp(1, h);
+        (w, ch)
+    };
+
+    let x = (w - crop_w) / 2;
+    let y = (h - crop_h) / 2;
+    apply_crop(img, x, y, crop_w, crop_h)
+}
+
+fn flatten_alpha_on_white(img: &RgbaImage) -> RgbImage {
+    let mut rgb = RgbImage::new(img.width(), img.height());
+    for (x, y, px) in img.enumerate_pixels() {
+        let [r, g, b, a] = px.0;
+        let af = a as f32 / 255.0;
+        let inv = 1.0 - af;
+        let rr = clamp_u8(r as f32 * af + 255.0 * inv);
+        let gg = clamp_u8(g as f32 * af + 255.0 * inv);
+        let bb = clamp_u8(b as f32 * af + 255.0 * inv);
+        rgb.put_pixel(x, y, Rgb([rr, gg, bb]));
+    }
+    rgb
+}
+
+fn srgb_to_linear(v: u8) -> f32 {
+    let c = v as f32 / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn linear_to_srgb(c: f32) -> u8 {
+    let clamped = c.clamp(0.0, 1.0);
+    let s = if clamped <= 0.0031308 {
+        clamped * 12.92
+    } else {
+        1.055 * clamped.powf(1.0 / 2.4) - 0.055
+    };
+    clamp_u8(s * 255.0)
+}
+
+fn clamp_u8(v: f32) -> u8 {
+    v.round().clamp(0.0, 255.0) as u8
+}
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}

@@ -166,6 +166,8 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - `suggest` 可直接接收文字或使用 `--prompt`，二者选一。`apply`、`batch` 和 `export-pack` 接收文字时仍需 `--prompt`。
 - 小红书 3:4 默认 1080×1440，抖音 9:16 默认 1080×1920。显式指定尺寸优先，例如 `小红书封面 3:4 宽720`。
 - `500k`、`0.5MB`、`1.5 MB` 分别对应 500、512、1536 KB。预算是硬上限，无法满足时会报错。
+- `--save-recipe` 只保存像素操作，不保存 `--target-kb` 或提示词里的体积上限。复用配方时请再传一次 `--target-kb`。
+- 输出先写入临时文件，再重命名到目标路径。磁盘写满、无写权限或按 Ctrl+C 都不会在输出路径留下半成品；`--overwrite` 失败时保留原来的文件。
 - 完全不支持的指令会在执行时失败。`suggest` 仍返回 `unsupported_hints` 供审阅。格式与输出后缀冲突，或图片与配方路径冲突时会报错。批处理写回输入目录须显式传入 `--overwrite`。递归批处理禁止将输出目录设为输入目录的子目录。
 
 **本地 Studio HTTP API（`127.0.0.1`）**：

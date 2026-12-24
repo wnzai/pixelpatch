@@ -213,7 +213,7 @@ pub fn run_batch_with_audit(
                     std::fs::create_dir_all(parent)
                         .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
                 }
-                std::fs::write(&output_path, &processed.encoded)
+                crate::fsutil::write_atomic(&output_path, &processed.encoded)
                     .map_err(|e| PixelPatchError::path_io("write", &output_path, e))?;
                 Ok(processed)
             });
@@ -287,7 +287,7 @@ pub fn run_batch_with_audit(
             std::fs::create_dir_all(parent)
                 .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
         }
-        std::fs::write(sheet_path, &sheet.encoded_png)
+        crate::fsutil::write_atomic(sheet_path, &sheet.encoded_png)
             .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
         contact_sheet_written = Some(sheet_path.display().to_string());
     }

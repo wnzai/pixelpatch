@@ -2030,3 +2030,119 @@ fn parser_prioritizes_explicit_units_and_preserves_no_crop() {
         );
     }
 }
+
+fn dir_entries(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn atomic_write_replaces_whole_file_and_leaves_no_temp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("out.png");
+    pixelpatch::fsutil::write_atomic(&dest, b"first version, longer content").unwrap();
+    pixelpatch::fsutil::write_atomic(&dest, b"second").unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"second");
+    assert_eq!(dir_entries(tmp.path()), vec!["out.png".to_string()]);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_overwrite_keeps_previous_output_intact() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("in.png");
+    std::fs::write(&input, generate_sample_png_bytes(64, 48).unwrap()).unwrap();
+    let out_dir = tmp.path().join("locked");
+    std::fs::create_dir(&out_dir).unwrap();
+    let dest = out_dir.join("out.png");
+    std::fs::write(&dest, b"previous good output").unwrap();
+
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    // Root ignores directory permissions, so the failure cannot be simulated there.
+    let probe = out_dir.join("probe");
+    if std::fs::write(&probe, b"x").is_ok() {
+        std::fs::remove_file(&probe).unwrap();
+        std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+
+    // Output is staged in a sibling temp file, so a directory that refuses new
+    // files (like a full disk) must fail the write without touching `dest`.
+    let lib_err = pixelpatch::fsutil::write_atomic(&dest, b"new");
+    let cli = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            input.to_str().unwrap(),
+            "-o",
+            dest.to_str().unwrap(),
+            "--preset",
+            "clean-product",
+            "--overwrite",
+        ])
+        .output()
+        .expect("run apply");
+    let kept = std::fs::read(&dest).unwrap();
+    let entries = dir_entries(&out_dir);
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(lib_err.is_err());
+    assert!(!cli.status.success());
+    assert!(String::from_utf8_lossy(&cli.stderr).contains("Permission denied"));
+    assert_eq!(kept, b"previous good output");
+    assert_eq!(entries, vec!["out.png".to_string()]);
+}
+
+#[test]
+fn save_recipe_warns_that_size_budget_is_not_stored() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("in.png");
+    std::fs::write(&input, generate_sample_png_bytes(64, 48).unwrap()).unwrap();
+    let recipe_path = tmp.path().join("saved.json");
+    let out = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            input.to_str().unwrap(),
+            "-o",
+            tmp.path().join("out.jpg").to_str().unwrap(),
+            "--prompt",
+            "提亮，压到 300KB",
+            "--save-recipe",
+            recipe_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run apply");
+    assert!(out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("300 KB size limit is not saved"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--target-kb 300"), "{stderr}");
+
+    let plain = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            input.to_str().unwrap(),
+            "-o",
+            tmp.path().join("plain.png").to_str().unwrap(),
+            "--preset",
+            "clean-product",
+            "--save-recipe",
+            tmp.path().join("plain.json").to_str().unwrap(),
+        ])
+        .output()
+        .expect("run apply");
+    assert!(plain.status.success());
+    assert!(!String::from_utf8_lossy(&plain.stderr).contains("size limit"));
+}

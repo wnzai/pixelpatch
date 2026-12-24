@@ -4,6 +4,8 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
 use pixelpatch::batch::{BatchOptions, run_batch};
+use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use pixelpatch::export_pack::{builtin_export_templates, find_export_template, write_export_pack};
 use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
@@ -27,6 +29,16 @@ enum Commands {
     Apply(ApplyArgs),
     /// Process all supported images in a directory using one deterministic recipe.
     Batch(BatchArgs),
+    /// Export multiple sized variants from one image using a built-in export template.
+    ExportPack(ExportPackArgs),
+    /// Build a deterministic visual contact sheet PNG from a directory of images.
+    ContactSheet(ContactSheetArgs),
+    /// List built-in multi-size export templates.
+    Templates {
+        /// Output templates as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Suggest a recipe from natural language (offline by default; never uploads pixels).
     Suggest(SuggestArgs),
     /// List built-in curated presets.
@@ -145,6 +157,14 @@ struct RecipeFlags {
     #[arg(long)]
     center_crop: Option<String>,
 
+    /// Fit image inside a centered white square canvas of SIZE pixels (e.g. 1080).
+    #[arg(long)]
+    pad_square: Option<u32>,
+
+    /// Padding percentage around image for --pad-square (0.0 to 35.0).
+    #[arg(long, default_value_t = 8.0)]
+    pad_percent: f32,
+
     /// Keep metadata when possible (by default EXIF/GPS/container metadata is stripped).
     #[arg(long)]
     keep_metadata: bool,
@@ -213,9 +233,66 @@ struct BatchArgs {
     #[arg(long, default_value_t = 90)]
     quality: u8,
 
+    /// Optional output PNG path to write a visual contact sheet of repaired images.
+    #[arg(long)]
+    contact_sheet: Option<PathBuf>,
+
     /// Print full machine-readable JSON summary.
     #[arg(long)]
     json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ExportPackArgs {
+    /// Input image path.
+    #[arg(short, long)]
+    input: PathBuf,
+
+    /// Output directory for all generated variants.
+    #[arg(short = 'o', long)]
+    output_dir: PathBuf,
+
+    /// Built-in export template ID (`pixelpatch templates` to list).
+    #[arg(short, long, default_value = "ecommerce-pack")]
+    template: String,
+
+    #[command(flatten)]
+    flags: RecipeFlags,
+
+    /// Optional PNG path to write a contact sheet preview of all exported variants.
+    #[arg(long)]
+    contact_sheet: Option<PathBuf>,
+
+    /// Allow overwriting existing files.
+    #[arg(long)]
+    overwrite: bool,
+
+    /// Print full machine-readable JSON summary.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct ContactSheetArgs {
+    /// Source directory containing images.
+    #[arg(short = 'i', long)]
+    input_dir: PathBuf,
+
+    /// Output PNG path for the contact sheet.
+    #[arg(short, long)]
+    output: PathBuf,
+
+    /// Number of columns (1-8).
+    #[arg(long, default_value_t = 4)]
+    columns: u32,
+
+    /// Tile size in pixels (64-1024).
+    #[arg(long, default_value_t = 260)]
+    tile_size: u32,
+
+    /// Allow overwriting existing output file.
+    #[arg(long)]
+    overwrite: bool,
 }
 
 #[derive(Args, Debug)]
@@ -259,6 +336,9 @@ async fn run() -> anyhow::Result<()> {
     match cli.command {
         Commands::Apply(args) => cmd_apply(args).await,
         Commands::Batch(args) => cmd_batch(args).await,
+        Commands::ExportPack(args) => cmd_export_pack(args).await,
+        Commands::ContactSheet(args) => cmd_contact_sheet(args),
+        Commands::Templates { json } => cmd_templates(json),
         Commands::Suggest(args) => cmd_suggest(args).await,
         Commands::Presets { json } => cmd_presets(json),
         Commands::Inspect { input, json } => cmd_inspect(input, json),
@@ -493,6 +573,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             overwrite: args.overwrite,
             format_override: fmt_override,
             jpeg_quality: args.quality,
+            contact_sheet: args.contact_sheet,
         },
         &recipe,
     )?;
@@ -508,6 +589,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             "  Total bytes: {} B -> {} B",
             summary.total_bytes_before, summary.total_bytes_after
         );
+        if let Some(sheet) = &summary.contact_sheet {
+            println!("  Contact sheet: {sheet}");
+        }
         for item in &summary.items {
             if let Some(err) = &item.error {
                 eprintln!("  [FAIL] {} -> {err}", item.input);
@@ -517,6 +601,134 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
 
     if summary.failed > 0 {
         bail!("batch completed with {} failed file(s)", summary.failed);
+    }
+    Ok(())
+}
+
+async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
+    if !args.input.exists() {
+        bail!("input file does not exist: {}", args.input.display());
+    }
+    let template = find_export_template(&args.template).with_context(|| {
+        format!(
+            "unknown export template `{}`; run `pixelpatch templates` to list available templates",
+            args.template
+        )
+    })?;
+    let recipe = resolve_recipe(&args.flags).await?;
+    let summary = write_export_pack(
+        &args.input,
+        &args.output_dir,
+        &recipe,
+        &template,
+        args.contact_sheet.as_deref(),
+        args.overwrite,
+    )?;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        println!(
+            "Export pack `{}` wrote {} variant(s) -> {} ({:.2} ms)",
+            summary.template_id,
+            summary.variants.len(),
+            args.output_dir.display(),
+            summary.total_duration_ms
+        );
+        for v in &summary.variants {
+            println!(
+                "  - {:<24} {}x{}  {} B ({})",
+                v.filename, v.width, v.height, v.bytes, v.format
+            );
+        }
+        if let Some(sheet) = &summary.contact_sheet_path {
+            println!("  Contact sheet: {sheet}");
+        }
+    }
+    Ok(())
+}
+
+fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
+    if !args.input_dir.exists() || !args.input_dir.is_dir() {
+        bail!(
+            "input directory does not exist: {}",
+            args.input_dir.display()
+        );
+    }
+    if args.output.exists() && !args.overwrite {
+        bail!(
+            "output file already exists: {} (pass --overwrite to replace)",
+            args.output.display()
+        );
+    }
+
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(&args.input_dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .map(|ext| {
+                        matches!(
+                            ext.to_ascii_lowercase().as_str(),
+                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
+                        )
+                    })
+                    .unwrap_or(false)
+        })
+        .collect();
+    entries.sort();
+
+    let mut images = Vec::new();
+    for path in entries.into_iter().take(32) {
+        let bytes = std::fs::read(&path)?;
+        let (img, _) = decode_rgba(&bytes)?;
+        images.push(img);
+    }
+
+    let sheet = build_contact_sheet(
+        &images,
+        &ContactSheetOptions {
+            columns: args.columns,
+            tile_size: args.tile_size,
+            ..ContactSheetOptions::default()
+        },
+    )?;
+
+    if let Some(parent) = args.output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&args.output, &sheet.encoded_png)?;
+    println!(
+        "Built contact sheet ({} tiles, {}x{} grid, {}x{} px, {} B) -> {}",
+        sheet.tiles,
+        sheet.columns,
+        sheet.rows,
+        sheet.image.width(),
+        sheet.image.height(),
+        sheet.encoded_png.len(),
+        args.output.display()
+    );
+    Ok(())
+}
+
+fn cmd_templates(json: bool) -> anyhow::Result<()> {
+    let templates = builtin_export_templates();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&templates)?);
+    } else {
+        for t in templates {
+            println!(
+                "{:<16} [{} variants] {} — {}",
+                t.id,
+                t.variants.len(),
+                t.label,
+                t.summary
+            );
+        }
     }
     Ok(())
 }
@@ -703,6 +915,13 @@ async fn resolve_recipe(flags: &RecipeFlags) -> anyhow::Result<Recipe> {
         recipe.operations.push(Operation::Sharpen {
             amount,
             radius: flags.sharpen_radius,
+        });
+    }
+    if let Some(size) = flags.pad_square {
+        recipe.operations.push(Operation::PadSquare {
+            size,
+            padding_percent: flags.pad_percent,
+            background: [255, 255, 255, 255],
         });
     }
 

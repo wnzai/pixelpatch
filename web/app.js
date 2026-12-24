@@ -1,24 +1,42 @@
 (() => {
+  const MAX_HISTORY = 40;
+
+  const initialRecipe = () => ({
+    version: 1,
+    name: "Original",
+    strip_metadata: true,
+    operations: [],
+  });
+
   const state = {
     sourceBlob: null,
     sourceName: "sample",
     sourceUrl: null,
-    afterUrl: null,
     sourceWidth: 0,
     sourceHeight: 0,
     presets: [],
+    exportTemplates: [],
     activePresetId: null,
     pendingSuggestion: null,
-    recipe: {
-      version: 1,
-      name: "Custom Pipeline",
-      strip_metadata: true,
-      operations: [],
-    },
+    recipe: initialRecipe(),
+    history: [
+      {
+        label: "Initial (Original)",
+        timestamp: new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+        recipe: initialRecipe(),
+        presetId: null,
+      },
+    ],
+    historyIndex: 0,
+    surface: "single",
     viewMode: "split",
+    savedViewModeBeforePeek: null,
     debounceTimer: null,
-    processing: false,
+    historyCommitTimer: null,
     lastReport: null,
+    lastPackSheetB64: null,
+    lastBatchSheetB64: null,
+    batchFiles: [],
   };
 
   const els = {
@@ -31,13 +49,29 @@
     aiUrlInput: document.getElementById("aiUrlInput"),
     aiModelInput: document.getElementById("aiModelInput"),
     aiKeyInput: document.getElementById("aiKeyInput"),
+    undoBtn: document.getElementById("undoBtn"),
+    redoBtn: document.getElementById("redoBtn"),
+    panelUndoBtn: document.getElementById("panelUndoBtn"),
+    panelRedoBtn: document.getElementById("panelRedoBtn"),
+    historyCounter: document.getElementById("historyCounter"),
+    historyTabCount: document.getElementById("historyTabCount"),
+    historyStatusMeta: document.getElementById("historyStatusMeta"),
+    historyList: document.getElementById("historyList"),
     fileInput: document.getElementById("fileInput"),
+    recipeFileInput: document.getElementById("recipeFileInput"),
     sampleBtn: document.getElementById("sampleBtn"),
     openFileBtn: document.getElementById("openFileBtn"),
     emptyOpenBtn: document.getElementById("emptyOpenBtn"),
     emptySampleBtn: document.getElementById("emptySampleBtn"),
     exportFormat: document.getElementById("exportFormat"),
     exportBtn: document.getElementById("exportBtn"),
+    studioThemeBtn: document.getElementById("studioThemeBtn"),
+    errorBanner: document.getElementById("errorBanner"),
+    errorBannerText: document.getElementById("errorBannerText"),
+    errorDismissBtn: document.getElementById("errorDismissBtn"),
+    surfaceSingle: document.getElementById("surfaceSingle"),
+    surfaceBatch: document.getElementById("surfaceBatch"),
+    viewModesBar: document.getElementById("viewModesBar"),
     presetList: document.getElementById("presetList"),
     suggestionBox: document.getElementById("suggestionBox"),
     suggestionSource: document.getElementById("suggestionSource"),
@@ -47,12 +81,13 @@
     applySuggestionBtn: document.getElementById("applySuggestionBtn"),
     dismissSuggestionBtn: document.getElementById("dismissSuggestionBtn"),
     pipelineList: document.getElementById("pipelineList"),
-    toggleJsonBtn: document.getElementById("toggleJsonBtn"),
+    pipelineCountMeta: document.getElementById("pipelineCountMeta"),
     resetRecipeBtn: document.getElementById("resetRecipeBtn"),
-    jsonDrawer: document.getElementById("jsonDrawer"),
     recipeJsonArea: document.getElementById("recipeJsonArea"),
     applyJsonBtn: document.getElementById("applyJsonBtn"),
     copyJsonBtn: document.getElementById("copyJsonBtn"),
+    loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
+    saveRecipeFileBtn: document.getElementById("saveRecipeFileBtn"),
     dropStage: document.getElementById("dropStage"),
     fileMeta: document.getElementById("fileMeta"),
     emptyStage: document.getElementById("emptyStage"),
@@ -73,8 +108,27 @@
     applyStateBadge: document.getElementById("applyStateBadge"),
     alphaBadge: document.getElementById("alphaBadge"),
     reportSummary: document.getElementById("reportSummary"),
+    stepTimings: document.getElementById("stepTimings"),
     activityLog: document.getElementById("activityLog"),
     toast: document.getElementById("toast"),
+    // Batch & Export Pack
+    exportTemplateSelect: document.getElementById("exportTemplateSelect"),
+    exportTemplateSummary: document.getElementById("exportTemplateSummary"),
+    runExportPackBtn: document.getElementById("runExportPackBtn"),
+    packResults: document.getElementById("packResults"),
+    packMetaText: document.getElementById("packMetaText"),
+    packSheetImg: document.getElementById("packSheetImg"),
+    packVariantList: document.getElementById("packVariantList"),
+    downloadPackSheetBtn: document.getElementById("downloadPackSheetBtn"),
+    batchFilesInput: document.getElementById("batchFilesInput"),
+    pickBatchFilesBtn: document.getElementById("pickBatchFilesBtn"),
+    runWebBatchBtn: document.getElementById("runWebBatchBtn"),
+    batchQueueInfo: document.getElementById("batchQueueInfo"),
+    batchResults: document.getElementById("batchResults"),
+    batchMetaText: document.getElementById("batchMetaText"),
+    batchSheetImg: document.getElementById("batchSheetImg"),
+    batchItemList: document.getElementById("batchItemList"),
+    downloadBatchSheetBtn: document.getElementById("downloadBatchSheetBtn"),
     // Controls
     ctrlExposure: document.getElementById("ctrlExposure"),
     ctrlBrightness: document.getElementById("ctrlBrightness"),
@@ -89,6 +143,8 @@
     ctrlResizeFit: document.getElementById("ctrlResizeFit"),
     ctrlResizeW: document.getElementById("ctrlResizeW"),
     ctrlResizeH: document.getElementById("ctrlResizeH"),
+    ctrlPadSquare: document.getElementById("ctrlPadSquare"),
+    ctrlPadPercent: document.getElementById("ctrlPadPercent"),
     valExposure: document.getElementById("valExposure"),
     valBrightness: document.getElementById("valBrightness"),
     valContrast: document.getElementById("valContrast"),
@@ -97,6 +153,10 @@
     valSharpen: document.getElementById("valSharpen"),
   };
 
+  function nowTs() {
+    return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
+
   function showToast(msg) {
     els.toast.textContent = msg;
     els.toast.classList.remove("hidden");
@@ -104,12 +164,21 @@
     showToast._t = setTimeout(() => els.toast.classList.add("hidden"), 2400);
   }
 
+  function showError(msg) {
+    els.errorBannerText.textContent = msg;
+    els.errorBanner.classList.remove("hidden");
+  }
+
+  function clearError() {
+    els.errorBanner.classList.add("hidden");
+    els.errorBannerText.textContent = "";
+  }
+
   function logActivity(text) {
     const li = document.createElement("li");
-    const ts = new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-    li.textContent = `[${ts}] ${text}`;
+    li.textContent = `[${nowTs()}] ${text}`;
     els.activityLog.prepend(li);
-    while (els.activityLog.children.length > 20) {
+    while (els.activityLog.children.length > 25) {
       els.activityLog.removeChild(els.activityLog.lastChild);
     }
   }
@@ -120,11 +189,105 @@
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function pushHistory(label, recipe, presetId = null) {
+    const snap = structuredClone(recipe);
+    const current = state.history[state.historyIndex];
+    if (current && JSON.stringify(current.recipe) === JSON.stringify(snap)) {
+      return;
+    }
+    state.history = state.history.slice(0, state.historyIndex + 1);
+    state.history.push({
+      label,
+      timestamp: nowTs(),
+      recipe: snap,
+      presetId,
+    });
+    if (state.history.length > MAX_HISTORY) {
+      state.history.shift();
+    }
+    state.historyIndex = state.history.length - 1;
+    renderHistory();
+  }
+
+  function jumpHistory(index) {
+    if (index < 0 || index >= state.history.length) return;
+    state.historyIndex = index;
+    const entry = state.history[index];
+    state.recipe = structuredClone(entry.recipe);
+    state.activePresetId = entry.presetId;
+    clearError();
+    renderHistory();
+    renderPresets();
+    syncControlsFromRecipe();
+    renderPipeline();
+    logActivity(`History -> Step ${index + 1}/${state.history.length}: ${entry.label}`);
+    scheduleProcess(true);
+  }
+
+  function renderHistory() {
+    const total = state.history.length;
+    const step = state.historyIndex + 1;
+    const canUndo = state.historyIndex > 0;
+    const canRedo = state.historyIndex < total - 1;
+
+    els.undoBtn.disabled = !canUndo;
+    els.redoBtn.disabled = !canRedo;
+    els.panelUndoBtn.disabled = !canUndo;
+    els.panelRedoBtn.disabled = !canRedo;
+    els.historyCounter.textContent = `${step}/${total}`;
+    els.historyTabCount.textContent = String(total);
+    els.historyStatusMeta.textContent = `Step ${step}/${total}${canUndo ? ` · ${state.historyIndex} undoable` : ""}`;
+
+    els.historyList.innerHTML = "";
+    state.history.forEach((entry, idx) => {
+      const li = document.createElement("li");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "history-entry" + (idx === state.historyIndex ? " current" : idx > state.historyIndex ? " future" : "");
+      const opCount = (entry.recipe.operations || []).length;
+      btn.innerHTML = `
+        <span>${idx + 1}. ${escapeHtml(entry.label)}</span>
+        <span class="history-entry-meta">${opCount} ops · ${entry.timestamp}</span>
+      `;
+      btn.addEventListener("click", () => jumpHistory(idx));
+      li.appendChild(btn);
+      els.historyList.appendChild(li);
+    });
+  }
+
+  function setInspectorTab(tabName) {
+    document.querySelectorAll(".itab").forEach((b) => {
+      const active = b.dataset.tab === tabName;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    ["adjust", "presets", "history", "report"].forEach((t) => {
+      document.getElementById(`tab-${t}`).classList.toggle("hidden", t !== tabName);
+    });
+  }
+
+  function setSurface(surface) {
+    state.surface = surface;
+    document.querySelectorAll(".mode-btn").forEach((b) => {
+      const active = b.dataset.surface === surface;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    els.surfaceSingle.classList.toggle("hidden", surface !== "single");
+    els.surfaceBatch.classList.toggle("hidden", surface !== "batch");
+    els.viewModesBar.classList.toggle("hidden", surface !== "single");
+  }
+
   async function init() {
+    // Theme init
+    const savedTheme = localStorage.getItem("pixelpatch_studio_theme") || "light";
+    applyTheme(savedTheme);
+
     try {
-      const [healthRes, presetsRes] = await Promise.all([
+      const [healthRes, presetsRes, tplRes] = await Promise.all([
         fetch("/api/health"),
         fetch("/api/presets"),
+        fetch("/api/export-templates"),
       ]);
       if (healthRes.ok) {
         const health = await healthRes.json();
@@ -134,13 +297,18 @@
         state.presets = await presetsRes.json();
         renderPresets();
       }
-    } catch (err) {
-      showToast("Failed to connect to local PixelPatch server.");
+      if (tplRes.ok) {
+        state.exportTemplates = await tplRes.json();
+        renderExportTemplates();
+      }
+    } catch {
+      showError("Failed to connect to local PixelPatch server.");
     }
 
     bindEvents();
     syncControlsFromRecipe();
     renderPipeline();
+    renderHistory();
 
     const params = new URLSearchParams(window.location.search);
     if (params.get("demo") === "1") {
@@ -149,18 +317,55 @@
       if (prod) {
         state.activePresetId = prod.id;
         state.recipe = structuredClone(prod.recipe);
+        pushHistory(`Preset: ${prod.label}`, state.recipe, prod.id);
         renderPresets();
         syncControlsFromRecipe();
         renderPipeline();
         await runProcess();
-        logActivity(`Applied preset: ${prod.label}`);
       }
-      els.intentInput.value = "social avatar warm slightly sharpen";
+      els.intentInput.value = "清理产品图，提亮，稍微锐化，导出 1200px";
       await requestSuggestion(els.intentInput.value);
+      if (params.get("tab")) {
+        setInspectorTab(params.get("tab"));
+      }
+      if (params.get("surface") === "batch") {
+        setSurface("batch");
+        await runExportPack();
+      }
     }
   }
 
+  function applyTheme(theme) {
+    document.documentElement.setAttribute("data-theme", theme);
+    els.studioThemeBtn.textContent = theme === "dark" ? "Light" : "Dark";
+  }
+
   function bindEvents() {
+    els.studioThemeBtn.addEventListener("click", () => {
+      const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      applyTheme(next);
+      localStorage.setItem("pixelpatch_studio_theme", next);
+    });
+
+    els.errorDismissBtn.addEventListener("click", clearError);
+
+    // Inspector tabs
+    document.querySelectorAll(".itab").forEach((btn) => {
+      btn.addEventListener("click", () => setInspectorTab(btn.dataset.tab));
+    });
+
+    // Surface switcher
+    document.querySelectorAll(".mode-btn").forEach((btn) => {
+      btn.addEventListener("click", () => setSurface(btn.dataset.surface));
+    });
+
+    // Undo / Redo buttons
+    els.undoBtn.addEventListener("click", () => jumpHistory(state.historyIndex - 1));
+    els.redoBtn.addEventListener("click", () => jumpHistory(state.historyIndex + 1));
+    els.panelUndoBtn.addEventListener("click", () => jumpHistory(state.historyIndex - 1));
+    els.panelRedoBtn.addEventListener("click", () => jumpHistory(state.historyIndex + 1));
+
+    // File open & sample
     els.openFileBtn.addEventListener("click", () => els.fileInput.click());
     els.emptyOpenBtn.addEventListener("click", () => els.fileInput.click());
     els.fileInput.addEventListener("change", (e) => {
@@ -186,33 +391,71 @@
       });
     });
     els.dropStage.addEventListener("drop", (e) => {
-      const file = e.dataTransfer?.files?.[0];
-      if (file) loadImageFile(file);
+      const files = Array.from(e.dataTransfer?.files || []);
+      if (files.length > 1) {
+        setSurface("batch");
+        setBatchFiles(files);
+      } else if (files[0]) {
+        loadImageFile(files[0]);
+      }
     });
 
-    // Keyboard shortcut Cmd/Ctrl+K focuses intent bar
+    // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
     window.addEventListener("keydown", (e) => {
+      const tag = (e.target && e.target.tagName) || "";
+      const isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         els.intentInput.focus();
         els.intentInput.select();
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && !isInput && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) {
+          jumpHistory(state.historyIndex + 1);
+        } else {
+          jumpHistory(state.historyIndex - 1);
+        }
+        return;
+      }
+
+      if ((e.metaKey || e.ctrlKey) && !isInput && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        jumpHistory(state.historyIndex + 1);
+        return;
+      }
+
+      if (e.code === "Space" && !isInput && state.sourceBlob && state.surface === "single") {
+        e.preventDefault();
+        if (state.savedViewModeBeforePeek === null) {
+          state.savedViewModeBeforePeek = state.viewMode;
+          state.viewMode = "before";
+          updateComparisonView();
+        }
+      }
+    });
+
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "Space" && state.savedViewModeBeforePeek !== null) {
+        state.viewMode = state.savedViewModeBeforePeek;
+        state.savedViewModeBeforePeek = null;
+        updateComparisonView();
       }
     });
 
     // Optional AI drawer
-    els.aiSettingsBtn.addEventListener("click", () => {
-      els.aiDrawer.classList.toggle("hidden");
-    });
-    els.closeAiDrawerBtn.addEventListener("click", () => {
-      els.aiDrawer.classList.add("hidden");
-    });
+    els.aiSettingsBtn.addEventListener("click", () => els.aiDrawer.classList.toggle("hidden"));
+    els.closeAiDrawerBtn.addEventListener("click", () => els.aiDrawer.classList.add("hidden"));
 
     // Natural-language intent suggestion
     els.intentForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       const prompt = els.intentInput.value.trim();
       if (!prompt) {
-        showToast("Enter a repair intent first (e.g. 'clean product photo').");
+        showToast("Enter a repair intent first (EN or 中文).");
         return;
       }
       await requestSuggestion(prompt);
@@ -222,8 +465,10 @@
       if (!state.pendingSuggestion) return;
       state.recipe = structuredClone(state.pendingSuggestion.recipe);
       state.activePresetId = null;
+      const label = `Suggestion: ${state.pendingSuggestion.prompt.slice(0, 28) || "Recipe"}`;
       els.suggestionBox.classList.add("hidden");
       state.pendingSuggestion = null;
+      pushHistory(label, state.recipe, null);
       renderPresets();
       syncControlsFromRecipe();
       renderPipeline();
@@ -236,24 +481,27 @@
       els.suggestionBox.classList.add("hidden");
     });
 
-    // JSON recipe editor
-    els.toggleJsonBtn.addEventListener("click", () => {
-      els.jsonDrawer.classList.toggle("hidden");
-      els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
-    });
-
-    els.applyJsonBtn.addEventListener("click", () => {
+    // Recipe JSON Validate/Apply + Save/Load file
+    els.applyJsonBtn.addEventListener("click", async () => {
       try {
-        const parsed = JSON.parse(els.recipeJsonArea.value);
-        state.recipe = parsed;
+        const res = await fetch("/api/recipe/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: els.recipeJsonArea.value,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Invalid recipe JSON");
+        clearError();
+        state.recipe = data.recipe;
         state.activePresetId = null;
+        pushHistory("Applied Custom JSON", state.recipe, null);
         renderPresets();
         syncControlsFromRecipe();
         renderPipeline();
         scheduleProcess(true);
-        showToast("Applied custom JSON recipe");
+        showToast("Validated & applied JSON recipe");
       } catch (err) {
-        showToast(`Invalid JSON: ${err.message}`);
+        showError(`Recipe JSON error: ${err.message}`);
       }
     });
 
@@ -266,14 +514,53 @@
       }
     });
 
+    els.saveRecipeFileBtn.addEventListener("click", () => {
+      const json = JSON.stringify(state.recipe, null, 2);
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `${state.sourceName}-recipe.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      logActivity(`Saved recipe JSON (${a.download})`);
+      showToast(`Saved ${a.download}`);
+    });
+
+    els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
+    els.recipeFileInput.addEventListener("change", async (e) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const res = await fetch("/api/recipe/validate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: text,
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Invalid recipe file");
+        clearError();
+        state.recipe = data.recipe;
+        state.activePresetId = null;
+        pushHistory(`Loaded: ${file.name}`, state.recipe, null);
+        renderPresets();
+        syncControlsFromRecipe();
+        renderPipeline();
+        scheduleProcess(true);
+        showToast(`Loaded recipe ${file.name}`);
+      } catch (err) {
+        showError(`Failed to load recipe ${file.name}: ${err.message}`);
+      }
+    });
+
     els.resetRecipeBtn.addEventListener("click", () => {
       state.activePresetId = null;
-      state.recipe = {
-        version: 1,
-        name: "Original",
-        strip_metadata: true,
-        operations: [],
-      };
+      state.recipe = initialRecipe();
+      pushHistory("Reset to Original", state.recipe, null);
       renderPresets();
       syncControlsFromRecipe();
       renderPipeline();
@@ -281,7 +568,7 @@
       scheduleProcess(true);
     });
 
-    // View mode buttons
+    // View modes
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
@@ -308,15 +595,38 @@
       els.ctrlResizeFit,
       els.ctrlResizeW,
       els.ctrlResizeH,
+      els.ctrlPadSquare,
+      els.ctrlPadPercent,
     ];
     controlEls.forEach((ctrl) => {
       ctrl.addEventListener("input", onControlsChanged);
-      ctrl.addEventListener("change", onControlsChanged);
+      ctrl.addEventListener("change", () => commitControlHistory("Adjust parameters"));
     });
 
-    // Export format change re-renders to reflect accurate JPEG/WebP/PNG size metrics
     els.exportFormat.addEventListener("change", () => scheduleProcess(true));
     els.exportBtn.addEventListener("click", exportImage);
+
+    // Multi-Size Export Pack & Web Batch
+    els.exportTemplateSelect.addEventListener("change", updateTemplateSummary);
+    els.runExportPackBtn.addEventListener("click", runExportPack);
+    els.downloadPackSheetBtn.addEventListener("click", () => {
+      if (state.lastPackSheetB64) {
+        downloadBase64(state.lastPackSheetB64, "image/png", `${state.sourceName}-export-pack-sheet.png`);
+      }
+    });
+
+    els.pickBatchFilesBtn.addEventListener("click", () => els.batchFilesInput.click());
+    els.batchFilesInput.addEventListener("change", (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = "";
+      if (files.length > 0) setBatchFiles(files);
+    });
+    els.runWebBatchBtn.addEventListener("click", runWebBatch);
+    els.downloadBatchSheetBtn.addEventListener("click", () => {
+      if (state.lastBatchSheetB64) {
+        downloadBase64(state.lastBatchSheetB64, "image/png", "pixelpatch-batch-contact-sheet.png");
+      }
+    });
   }
 
   function renderPresets() {
@@ -335,14 +645,33 @@
       btn.addEventListener("click", () => {
         state.activePresetId = preset.id;
         state.recipe = structuredClone(preset.recipe);
+        pushHistory(`Preset: ${preset.label}`, state.recipe, preset.id);
         renderPresets();
         syncControlsFromRecipe();
         renderPipeline();
-        logActivity(`Selected preset: ${preset.label}`);
+        logActivity(`Applied preset: ${preset.label}`);
         scheduleProcess(true);
       });
       els.presetList.appendChild(btn);
     });
+  }
+
+  function renderExportTemplates() {
+    els.exportTemplateSelect.innerHTML = "";
+    state.exportTemplates.forEach((tpl) => {
+      const opt = document.createElement("option");
+      opt.value = tpl.id;
+      opt.textContent = `${tpl.label} (${tpl.variants.length} sizes)`;
+      els.exportTemplateSelect.appendChild(opt);
+    });
+    updateTemplateSummary();
+  }
+
+  function updateTemplateSummary() {
+    const id = els.exportTemplateSelect.value;
+    const tpl = state.exportTemplates.find((t) => t.id === id);
+    if (!tpl) return;
+    els.exportTemplateSummary.textContent = `${tpl.summary} Variants: ${tpl.variants.map((v) => v.label).join(" · ")}`;
   }
 
   async function requestSuggestion(prompt) {
@@ -363,6 +692,7 @@
       if (!res.ok) throw new Error("Suggestion request failed");
       const suggestion = await res.json();
       state.pendingSuggestion = suggestion;
+      clearError();
 
       els.suggestionSource.textContent = `${suggestion.source} · ${Math.round(suggestion.confidence * 100)}%`;
       els.suggestionRationale.textContent = suggestion.rationale;
@@ -381,9 +711,9 @@
       }
 
       els.suggestionBox.classList.remove("hidden");
-      logActivity(`Suggested recipe (${suggestion.source}) — awaiting apply`);
+      logActivity(`Suggested recipe (${suggestion.source}) — unapplied`);
     } catch (err) {
-      showToast(err.message || "Failed to suggest recipe");
+      showError(err.message || "Failed to suggest recipe");
     }
   }
 
@@ -392,14 +722,16 @@
       const res = await fetch("/api/sample");
       if (!res.ok) throw new Error("Failed to load sample");
       const blob = await res.blob();
+      clearError();
       await setSourceImage(blob, "pixelpatch-studio-sample.png");
       logActivity("Loaded deterministic studio sample PNG");
     } catch (err) {
-      showToast(err.message);
+      showError(err.message);
     }
   }
 
   async function loadImageFile(file) {
+    clearError();
     await setSourceImage(file, file.name);
     logActivity(`Opened local file: ${file.name} (${formatBytes(file.size)})`);
   }
@@ -410,13 +742,17 @@
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceUrl = URL.createObjectURL(blob);
 
-    await new Promise((resolve) => {
+    await new Promise((resolve, reject) => {
       els.beforeImg.onload = () => {
         state.sourceWidth = els.beforeImg.naturalWidth;
         state.sourceHeight = els.beforeImg.naturalHeight;
         resolve();
       };
+      els.beforeImg.onerror = () => reject(new Error("Unsupported or corrupted image file"));
       els.beforeImg.src = state.sourceUrl;
+    }).catch((err) => {
+      showError(err.message);
+      throw err;
     });
 
     els.afterImg.src = state.sourceUrl;
@@ -434,6 +770,13 @@
     rebuildRecipeFromControls();
     renderPipeline();
     scheduleProcess(false);
+    clearTimeout(state.historyCommitTimer);
+    state.historyCommitTimer = setTimeout(() => commitControlHistory("Adjust parameters"), 550);
+  }
+
+  function commitControlHistory(label) {
+    clearTimeout(state.historyCommitTimer);
+    pushHistory(label, state.recipe, null);
   }
 
   function rebuildRecipeFromControls() {
@@ -489,6 +832,17 @@
     els.valSharpen.textContent = shp.toFixed(2);
     if (shp > 0.001) ops.push({ op: "sharpen", amount: shp, radius: 1.1 });
 
+    const padSz = parseInt(els.ctrlPadSquare.value, 10);
+    const padPct = parseFloat(els.ctrlPadPercent.value);
+    if (Number.isFinite(padSz) && padSz >= 32) {
+      ops.push({
+        op: "pad_square",
+        size: padSz,
+        padding_percent: Number.isFinite(padPct) ? Math.min(35, Math.max(0, padPct)) : 8.0,
+        background: [255, 255, 255, 255],
+      });
+    }
+
     state.recipe = {
       version: 1,
       name: "Custom Pipeline",
@@ -511,6 +865,8 @@
     els.ctrlResizeW.value = "";
     els.ctrlResizeH.value = "";
     els.ctrlResizeFit.value = "contain";
+    els.ctrlPadSquare.value = "";
+    els.ctrlPadPercent.value = 8;
 
     for (const op of state.recipe.operations || []) {
       switch (op.op) {
@@ -530,6 +886,10 @@
           els.ctrlResizeH.value = op.height || "";
           els.ctrlResizeFit.value = op.fit || "contain";
           break;
+        case "pad_square":
+          els.ctrlPadSquare.value = op.size || "";
+          els.ctrlPadPercent.value = op.padding_percent ?? 8;
+          break;
       }
     }
 
@@ -544,6 +904,7 @@
   function renderPipeline() {
     els.pipelineList.innerHTML = "";
     const ops = state.recipe.operations || [];
+    els.pipelineCountMeta.textContent = `${ops.length} op${ops.length === 1 ? "" : "s"}`;
     if (ops.length === 0) {
       els.pipelineList.innerHTML = `<div class="empty-muted">No pixel operations active${state.recipe.strip_metadata ? " (metadata strip enabled)" : ""}.</div>`;
     } else {
@@ -555,7 +916,9 @@
           <button type="button" class="step-remove" title="Remove step">×</button>
         `;
         row.querySelector(".step-remove").addEventListener("click", () => {
+          const removed = formatOpLabel(op);
           state.recipe.operations.splice(idx, 1);
+          pushHistory(`Removed ${removed}`, state.recipe, null);
           syncControlsFromRecipe();
           renderPipeline();
           scheduleProcess(true);
@@ -563,9 +926,7 @@
         els.pipelineList.appendChild(row);
       });
     }
-    if (!els.jsonDrawer.classList.contains("hidden")) {
-      els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
-    }
+    els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
   }
 
   function formatOpLabel(op) {
@@ -581,6 +942,7 @@
       case "center_crop": return `center_crop (${op.aspect_w}:${op.aspect_h})`;
       case "crop": return `crop (${op.width}×${op.height})`;
       case "resize": return `resize (${op.width ?? "auto"}×${op.height ?? "auto"} ${op.fit || "contain"})`;
+      case "pad_square": return `pad_square (${op.size}² · ${op.padding_percent ?? 8}% pad)`;
       default: return op.op;
     }
   }
@@ -605,13 +967,14 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Processing failed");
 
+      clearError();
       els.afterImg.src = `data:${data.mime_type};base64,${data.image_base64}`;
       state.lastReport = data.report;
       renderReport(data.report);
       els.applyStateBadge.textContent = "APPLIED";
     } catch (err) {
       els.applyStateBadge.textContent = "ERROR";
-      showToast(err.message);
+      showError(err.message);
     }
   }
 
@@ -653,6 +1016,14 @@
         <div class="stat-tile-val">${r.applied_operations.length} · ${r.output_format.toUpperCase()}</div>
       </div>
     `;
+
+    els.stepTimings.innerHTML = "";
+    (r.applied_operations || []).forEach((s, i) => {
+      const div = document.createElement("div");
+      div.className = "timing-row";
+      div.innerHTML = `<span>${i + 1}. ${escapeHtml(s.op)}</span><span>${s.duration_ms.toFixed(2)} ms</span>`;
+      els.stepTimings.appendChild(div);
+    });
   }
 
   function updateComparisonView() {
@@ -709,8 +1080,143 @@
       logActivity(`Exported ${a.download} (${formatBytes(blob.size)})`);
       showToast(`Exported ${a.download}`);
     } catch (err) {
-      showToast(err.message);
+      showError(err.message);
     }
+  }
+
+  async function runExportPack() {
+    if (!state.sourceBlob) {
+      await loadSampleImage();
+    }
+    if (!state.sourceBlob) return;
+
+    els.runExportPackBtn.disabled = true;
+    els.runExportPackBtn.textContent = "Generating...";
+    try {
+      const form = new FormData();
+      form.append("image", state.sourceBlob, `${state.sourceName}.png`);
+      form.append("recipe", JSON.stringify(state.recipe));
+      form.append("template", els.exportTemplateSelect.value);
+      form.append("filename", state.sourceName);
+
+      const res = await fetch("/api/export-pack", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Export pack failed");
+      clearError();
+
+      els.packMetaText.textContent = `${data.summary.template_label} · ${data.variants.length} variants · ${formatBytes(data.summary.total_output_bytes)} total · ${data.summary.total_duration_ms.toFixed(1)} ms`;
+      state.lastPackSheetB64 = data.contact_sheet_base64;
+      if (data.contact_sheet_base64) {
+        els.packSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
+      }
+
+      els.packVariantList.innerHTML = "";
+      data.variants.forEach((v) => {
+        const tile = document.createElement("div");
+        tile.className = "variant-tile";
+        tile.innerHTML = `
+          <div class="variant-tile-head">
+            <span>${escapeHtml(v.summary.label)}</span>
+            <span class="meta-label">${v.summary.format.toUpperCase()}</span>
+          </div>
+          <div class="variant-tile-meta">${v.summary.width}×${v.summary.height} · ${formatBytes(v.summary.bytes)}</div>
+          <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">Download ${escapeHtml(v.summary.format.toUpperCase())}</button>
+        `;
+        tile.querySelector("button").addEventListener("click", () => {
+          downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+        });
+        els.packVariantList.appendChild(tile);
+      });
+
+      els.packResults.classList.remove("hidden");
+      logActivity(`Generated export pack: ${data.summary.template_id} (${data.variants.length} sizes)`);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      els.runExportPackBtn.disabled = false;
+      els.runExportPackBtn.textContent = "Generate Pack";
+    }
+  }
+
+  function setBatchFiles(files) {
+    state.batchFiles = files.slice(0, 24);
+    els.batchQueueInfo.textContent = `Queued ${state.batchFiles.length} local file(s): ${state.batchFiles.map((f) => f.name).join(", ")}`;
+    els.runWebBatchBtn.disabled = state.batchFiles.length === 0;
+  }
+
+  async function runWebBatch() {
+    if (state.batchFiles.length === 0) return;
+    els.runWebBatchBtn.disabled = true;
+    els.runWebBatchBtn.textContent = "Running...";
+    try {
+      const form = new FormData();
+      state.batchFiles.forEach((f) => form.append("images", f, f.name));
+      form.append("recipe", JSON.stringify(state.recipe));
+      form.append("format", els.exportFormat.value);
+      form.append("quality", "90");
+
+      const res = await fetch("/api/batch", { method: "POST", body: form });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Batch processing failed");
+      clearError();
+
+      els.batchMetaText.textContent = `${data.succeeded}/${data.total_files} succeeded · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
+      state.lastBatchSheetB64 = data.contact_sheet_base64;
+      if (data.contact_sheet_base64) {
+        els.batchSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
+      }
+
+      els.batchItemList.innerHTML = "";
+      data.items.forEach((item) => {
+        const tile = document.createElement("div");
+        tile.className = "variant-tile";
+        if (item.ok) {
+          tile.innerHTML = `
+            <div class="variant-tile-head">
+              <span>${escapeHtml(item.filename)}</span>
+              <span class="meta-label">OK</span>
+            </div>
+            <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
+            <button type="button" class="btn-secondary btn-sm">Download</button>
+          `;
+          tile.querySelector("button").addEventListener("click", () => {
+            downloadBase64(item.image_base64, item.mime_type, item.output_filename);
+          });
+        } else {
+          tile.innerHTML = `
+            <div class="variant-tile-head">
+              <span>${escapeHtml(item.filename)}</span>
+              <span class="meta-label">ERROR</span>
+            </div>
+            <div class="variant-tile-meta">${escapeHtml(item.error || "Failed")}</div>
+          `;
+        }
+        els.batchItemList.appendChild(tile);
+      });
+
+      els.batchResults.classList.remove("hidden");
+      logActivity(`Batch processed ${data.succeeded}/${data.total_files} local files`);
+    } catch (err) {
+      showError(err.message);
+    } finally {
+      els.runWebBatchBtn.disabled = false;
+      els.runWebBatchBtn.textContent = "Run Batch";
+    }
+  }
+
+  function downloadBase64(b64, mime, filename) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
   }
 
   function escapeHtml(str) {

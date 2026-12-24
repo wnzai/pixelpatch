@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::time::Instant;
 
 use axum::{
     Json, Router,
@@ -10,6 +11,11 @@ use axum::{
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 
+use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use crate::export_pack::{
+    ExportPackSummary, ExportTemplate, ExportVariantSummary, builtin_export_templates,
+    find_export_template, render_export_pack,
+};
 use crate::fixture::generate_sample_png_bytes;
 use crate::intent::{AiEndpointConfig, RecipeSuggestion, suggest_recipe};
 use crate::metrics::ProcessReport;
@@ -34,6 +40,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/assets/app.js", get(js_handler))
         .route("/api/health", get(health_handler))
         .route("/api/presets", get(presets_handler))
+        .route("/api/export-templates", get(export_templates_handler))
+        .route("/api/recipe/validate", post(validate_recipe_handler))
         .route("/api/sample", get(sample_handler))
         .route("/api/suggest", post(suggest_handler))
         .route(
@@ -43,6 +51,14 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/export",
             post(export_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route(
+            "/api/export-pack",
+            post(export_pack_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route(
+            "/api/batch",
+            post(batch_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES * 2)),
         )
         .with_state(state)
 }
@@ -107,6 +123,29 @@ async fn health_handler(State(state): State<AppState>) -> Json<HealthResponse> {
 
 async fn presets_handler() -> Json<Vec<Preset>> {
     Json(builtin_presets())
+}
+
+async fn export_templates_handler() -> Json<Vec<ExportTemplate>> {
+    Json(builtin_export_templates())
+}
+
+#[derive(Serialize)]
+struct ValidateRecipeResponse {
+    valid: bool,
+    operation_count: usize,
+    recipe: Recipe,
+}
+
+async fn validate_recipe_handler(body: String) -> Response {
+    match Recipe::from_json_str(&body) {
+        Ok(recipe) => Json(ValidateRecipeResponse {
+            valid: true,
+            operation_count: recipe.operations.len(),
+            recipe,
+        })
+        .into_response(),
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+    }
 }
 
 async fn sample_handler() -> Response {
@@ -232,6 +271,317 @@ async fn export_handler(multipart: Multipart) -> Response {
         }
         Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
     }
+}
+
+#[derive(Serialize)]
+struct ExportPackVariantPayload {
+    summary: ExportVariantSummary,
+    mime_type: String,
+    image_base64: String,
+}
+
+#[derive(Serialize)]
+struct ExportPackApiResponse {
+    summary: ExportPackSummary,
+    contact_sheet_base64: Option<String>,
+    variants: Vec<ExportPackVariantPayload>,
+}
+
+async fn export_pack_handler(mut multipart: Multipart) -> Response {
+    let mut image_bytes: Option<Vec<u8>> = None;
+    let mut recipe_raw: Option<String> = None;
+    let mut template_id = "ecommerce-pack".to_string();
+    let mut filename_stem = "image".to_string();
+
+    while let Some(field) = match multipart.next_field().await {
+        Ok(f) => f,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")),
+    } {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "image" => {
+                if let Some(fname) = field.file_name() {
+                    let stem = std::path::Path::new(fname)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("image");
+                    if !stem.is_empty() {
+                        filename_stem = stem.to_string();
+                    }
+                }
+                match field.bytes().await {
+                    Ok(data) => image_bytes = Some(data.to_vec()),
+                    Err(e) => {
+                        return api_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("failed to read image: {e}"),
+                        );
+                    }
+                }
+            }
+            "recipe" => {
+                if let Ok(text) = field.text().await {
+                    recipe_raw = Some(text);
+                }
+            }
+            "template" => {
+                if let Ok(text) = field.text().await
+                    && !text.trim().is_empty()
+                {
+                    template_id = text.trim().to_string();
+                }
+            }
+            "filename" => {
+                if let Ok(text) = field.text().await
+                    && !text.trim().is_empty()
+                {
+                    filename_stem = text.trim().to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let Some(bytes) = image_bytes.filter(|b| !b.is_empty()) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "missing `image` upload field".into(),
+        );
+    };
+
+    let Some(template) = find_export_template(&template_id) else {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            format!("unknown export template `{template_id}`"),
+        );
+    };
+
+    let recipe = match recipe_raw {
+        Some(raw) if !raw.trim().is_empty() => match Recipe::from_json_str(&raw) {
+            Ok(r) => r,
+            Err(err) => return api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        _ => Recipe::default(),
+    };
+
+    match render_export_pack(&bytes, &filename_stem, &recipe, &template, true) {
+        Ok(rendered) => {
+            let variants = rendered
+                .variants
+                .into_iter()
+                .map(|v| ExportPackVariantPayload {
+                    summary: v.summary,
+                    mime_type: v.mime_type.to_string(),
+                    image_base64: base64::engine::general_purpose::STANDARD.encode(&v.encoded),
+                })
+                .collect();
+            let contact_sheet_base64 = rendered
+                .contact_sheet_png
+                .as_ref()
+                .map(|b| base64::engine::general_purpose::STANDARD.encode(b));
+
+            Json(ExportPackApiResponse {
+                summary: rendered.summary,
+                contact_sheet_base64,
+                variants,
+            })
+            .into_response()
+        }
+        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+    }
+}
+
+#[derive(Serialize)]
+struct WebBatchItem {
+    filename: String,
+    output_filename: String,
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mime_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    report: Option<ProcessReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct WebBatchResponse {
+    total_files: usize,
+    succeeded: usize,
+    failed: usize,
+    total_bytes_before: usize,
+    total_bytes_after: usize,
+    total_duration_ms: f64,
+    contact_sheet_base64: Option<String>,
+    items: Vec<WebBatchItem>,
+}
+
+async fn batch_handler(mut multipart: Multipart) -> Response {
+    let started = Instant::now();
+    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut recipe_raw: Option<String> = None;
+    let mut format_raw: Option<String> = None;
+    let mut quality: u8 = 90;
+
+    while let Some(field) = match multipart.next_field().await {
+        Ok(f) => f,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")),
+    } {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "images" | "image" => {
+                if uploads.len() >= 24 {
+                    return api_error(
+                        StatusCode::BAD_REQUEST,
+                        "web batch supports up to 24 images per run; use `pixelpatch batch` CLI for large folders"
+                            .into(),
+                    );
+                }
+                let fname = field.file_name().unwrap_or("image.png").to_string();
+                match field.bytes().await {
+                    Ok(data) if !data.is_empty() => uploads.push((fname, data.to_vec())),
+                    Ok(_) => {}
+                    Err(e) => {
+                        return api_error(
+                            StatusCode::BAD_REQUEST,
+                            format!("failed to read uploaded image `{fname}`: {e}"),
+                        );
+                    }
+                }
+            }
+            "recipe" => {
+                if let Ok(text) = field.text().await {
+                    recipe_raw = Some(text);
+                }
+            }
+            "format" => {
+                if let Ok(text) = field.text().await {
+                    format_raw = Some(text);
+                }
+            }
+            "quality" => {
+                if let Ok(text) = field.text().await
+                    && let Ok(q) = text.trim().parse::<u8>()
+                {
+                    quality = q.clamp(1, 100);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if uploads.is_empty() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "upload at least one image in the `images` multipart field".into(),
+        );
+    }
+
+    let recipe = match recipe_raw {
+        Some(raw) if !raw.trim().is_empty() => match Recipe::from_json_str(&raw) {
+            Ok(r) => r,
+            Err(err) => return api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        _ => Recipe::default(),
+    };
+
+    let format = match format_raw.as_deref() {
+        Some(f) if !f.trim().is_empty() => match OutputFormat::parse(f) {
+            Ok(fmt) => fmt,
+            Err(err) => return api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        },
+        _ => OutputFormat::Png,
+    };
+
+    let mut items = Vec::with_capacity(uploads.len());
+    let mut sheet_images = Vec::new();
+    let mut succeeded = 0usize;
+    let mut failed = 0usize;
+    let mut total_before = 0usize;
+    let mut total_after = 0usize;
+
+    for (fname, bytes) in uploads {
+        let stem = std::path::Path::new(&fname)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("image");
+        let output_filename = format!(
+            "{}-pixelpatch.{}",
+            sanitize_filename(stem),
+            format.extension()
+        );
+        let before_len = bytes.len();
+        match process_bytes(
+            &bytes,
+            &recipe,
+            EncodeOptions {
+                format,
+                jpeg_quality: quality,
+            },
+        ) {
+            Ok(processed) => {
+                succeeded += 1;
+                total_before += before_len;
+                total_after += processed.encoded.len();
+                sheet_images.push(processed.image);
+                items.push(WebBatchItem {
+                    filename: fname,
+                    output_filename,
+                    ok: true,
+                    mime_type: Some(format.mime_type().to_string()),
+                    image_base64: Some(
+                        base64::engine::general_purpose::STANDARD.encode(&processed.encoded),
+                    ),
+                    report: Some(processed.report),
+                    error: None,
+                });
+            }
+            Err(err) => {
+                failed += 1;
+                items.push(WebBatchItem {
+                    filename: fname,
+                    output_filename,
+                    ok: false,
+                    mime_type: None,
+                    image_base64: None,
+                    report: None,
+                    error: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    let contact_sheet_base64 = if !sheet_images.is_empty() {
+        build_contact_sheet(
+            &sheet_images,
+            &ContactSheetOptions {
+                columns: sheet_images.len().min(4) as u32,
+                tile_size: 220,
+                padding: 14,
+                ..ContactSheetOptions::default()
+            },
+        )
+        .ok()
+        .map(|s| base64::engine::general_purpose::STANDARD.encode(&s.encoded_png))
+    } else {
+        None
+    };
+
+    let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+
+    Json(WebBatchResponse {
+        total_files: items.len(),
+        succeeded,
+        failed,
+        total_bytes_before: total_before,
+        total_bytes_after: total_after,
+        total_duration_ms,
+        contact_sheet_base64,
+        items,
+    })
+    .into_response()
 }
 
 struct ParsedProcessRequest {

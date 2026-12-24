@@ -370,6 +370,15 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
   text-decoration: underline;
 }
 
+/* Load/Save/Copy JSON are 17px tall text links; give them a finger-sized
+   hit area on touch screens and narrow viewports without changing the look. */
+@media (pointer: coarse), (max-width: 480px) {
+  .link-btn {
+    min-height: 32px;
+    padding: 6px 10px;
+  }
+}
+
 .export-combo {
   display: flex;
   align-items: center;

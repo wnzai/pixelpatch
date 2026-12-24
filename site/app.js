@@ -1,29 +1,302 @@
 (() => {
+  const I18N = {
+    en: {
+      skip: "Skip to content",
+      "nav.compare": "Before / After",
+      "nav.devices": "Studio",
+      "nav.pipeline": "Recipes",
+      "nav.benchmarks": "Benchmarks",
+      "nav.privacy": "Privacy",
+      "nav.releases": "Releases",
+      "hero.eyebrow": "PURE RUST · 5.55 MiB BINARY · ZERO PIXEL UPLOADS",
+      "hero.title": "AI suggests.<br />Rust applies.",
+      "hero.lead":
+        "Turn raw product shots, dim document photos, and wide portraits into delivery-ready assets in milliseconds. Draft recipes offline in English or 中文, audit deliverables against byte/upscale/EXIF gates, and run every pixel locally on 127.0.0.1.",
+      "hero.download": "Download v0.3.1",
+      "hero.tryCompare": "Inspect Real Outputs",
+      "hero.docs": "Docs",
+      "spec.binaryK": "Binary",
+      "spec.binaryD": "CLI + embedded Studio + audit engine",
+      "spec.speedK": "1080p Pipeline",
+      "spec.speedD": "Median wall time · 68.8 MiB peak RSS",
+      "spec.auditK": "Read-Only Audit",
+      "spec.auditD": "EXIF, byte budget & upscale CI gate",
+      "spec.privacyK": "Network",
+      "spec.privacyD": "127.0.0.1 memory · EXIF stripped",
+      "shot.demo": "Live Workflow",
+      "shot.workbench": "Desktop Light",
+      "shot.dark": "Desktop Dark",
+      "shot.pack": "Export & Audit",
+      "compare.kicker": "UNMODIFIED RUST CLI OUTPUTS",
+      "compare.title": "Drag to inspect real before & after pipelines",
+      "compare.sub":
+        "Every “After” image below is produced directly by <code>pixelpatch apply --preset &lt;id&gt;</code> on deterministic studio fixtures—zero manual retouching.",
+      "compare.before": "BEFORE",
+      "compare.after": "AFTER · RUST",
+      "compare.dims": "Dimensions",
+      "compare.size": "Size Delta",
+      "compare.time": "Rust Time",
+      "compare.cliLabel": "Exact CLI Command",
+      "preset.mktDesc": "1080×1080 white padded catalog square without cropping product edges",
+      "preset.cleanDesc": "Auto-level, +0.16 EV lift, crisp micro-contrast & unsharp mask",
+      "preset.docDesc": "High-legibility monochrome scan cleanup for dim paper photos",
+      "preset.avatarDesc": "1:1 center-crop & Lanczos3 512px resize with tonal polish",
+      "devices.kicker": "EMBEDDED ZERO-UPLOAD STUDIO",
+      "devices.title": "Desktop precision, mobile-ready layout",
+      "devices.sub":
+        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Same Rust engine on desktop (1440px light & obsidian dark) and mobile (390px)—zero bundlers, zero external CDNs.",
+      "devices.macLight": "macOS Desktop · Light Studio (1440px)",
+      "devices.macDark": "macOS Desktop · Obsidian Dark (1440px)",
+      "devices.phoneCompare": "390px Mobile · Split Compare & Telemetry",
+      "devices.phoneExport": "390px Mobile · Export Pack & Audit Gate",
+      "pipeline.kicker": "TRANSPARENT CONTRACT",
+      "pipeline.title": "Review the recipe before a single pixel changes",
+      "pipeline.sub":
+        "Suggestions are always marked <code>suggested_not_applied</code>. Pick a real English or Chinese prompt below to inspect the exact offline recipe PixelPatch builds.",
+      "pipeline.step1": "01 · OFFLINE INTENT PARSER",
+      "pipeline.step2": "02 · VERSIONED JSON RECIPE",
+      "pipeline.step3": "03 · DETERMINISTIC RUST EXECUTION",
+      "pipeline.cliLabel": "CLI command",
+      "pipeline.guarantee":
+        "Same input + same recipe = <strong>bit-identical output</strong>. Zero model downloads, alpha preserved for PNG/WebP, EXIF/GPS stripped by default.",
+      "bench.kicker": "MEASURED PERFORMANCE",
+      "bench.title": "Sub-120ms 1080p pipelines in a 5.55 MiB binary",
+      "bench.sub":
+        "Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.3.1 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.",
+      "bench.thWorkload": "Workload",
+      "bench.thIO": "Input → Output",
+      "bench.thSize": "Size Delta",
+      "bench.thTime": "Median Wall Time",
+      "bench.thMem": "Peak RSS",
+      "privacy.kicker": "PRIVACY & SECURITY",
+      "privacy.title": "Your photos never leave localhost",
+      "privacy.p1":
+        "<strong>Zero pixel uploads:</strong> All decoding, pixel transforms, metrics, and encoding run in local Rust memory.",
+      "privacy.p2":
+        "<strong>Metadata stripped by default:</strong> Re-encoding removes EXIF, GPS, camera serials, IPTC, and PNG <code>tEXt</code> chunks unless <code>--keep-metadata</code> is used on pass-through files.",
+      "privacy.p3":
+        "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.",
+      "privacy.p4":
+        "<strong>Checksum-verified installs:</strong> Every GitHub Release publishes per-archive <code>.sha256</code> files and a combined <code>checksums.txt</code>.",
+      "scope.kicker": "HONEST SCOPE & LIMITATIONS",
+      "scope.title": "Clear boundaries, no hype",
+      "scope.s1":
+        "<strong>Not a generative or layer suite:</strong> PixelPatch is a focused deterministic pipeline—no diffusion synthesis, background matting, layer masks, or PSD editing.",
+      "scope.s2":
+        "<strong>Lossless WebP output:</strong> WebP export uses pure-Rust <code>image-webp</code> lossless encoding to stay C-toolchain-free.",
+      "scope.s3":
+        "<strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.",
+      "stars.kicker": "OPEN SOURCE MOMENTUM",
+      "stars.title": "Star History",
+      "stars.cta": "Star on GitHub",
+      "eco.kicker": "RELATED PROJECTS",
+      "eco.title": "Built in the same spirit",
+      "eco.skyphone":
+        "Single-binary Rust CLI & app to control Android by voice over WebRTC with ChatGPT Skydive.",
+      "eco.mu":
+        "Hands 40 kinds of yes/no coding-agent decisions to a small model for fewer wasted tokens.",
+      "eco.magpie":
+        "Ultra-light Rust bidirectional OpenAI ↔ Anthropic local gateway with per-task budgets & loop guard.",
+      "eco.unrattle":
+        "Transpile Anthropic's Rattle (.rt) into standard Rust Cargo projects in browser WASM or offline CLI.",
+      "footer.license": "<strong>PixelPatch</strong> · Dual-licensed under MIT OR Apache-2.0",
+      "footer.contributing": "Contributing",
+    },
+    zh: {
+      skip: "跳到正文",
+      "nav.compare": "前后对比",
+      "nav.devices": "工作台",
+      "nav.pipeline": "配方引擎",
+      "nav.benchmarks": "实测性能",
+      "nav.privacy": "隐私边界",
+      "nav.releases": "版本下载",
+      "hero.eyebrow": "纯 RUST · 5.55 MiB 单二进制 · 图片 100% 零上传",
+      "hero.title": "AI 给配方，<br />Rust 做像素。",
+      "hero.lead":
+        "毫秒级将发灰商品图、暗淡文档拍图和宽幅人像修成可交付素材。中英文离线解析自然语言配方，自带体积/放大/EXIF 交付门禁，所有像素仅在 127.0.0.1 本机内存执行。",
+      "hero.download": "下载 v0.3.1",
+      "hero.tryCompare": "查看真实前后对比",
+      "hero.docs": "中文文档",
+      "spec.binaryK": "单二进制体积",
+      "spec.binaryD": "内嵌 CLI + Web 工作台 + 质检引擎",
+      "spec.speedK": "1080p 管线耗时",
+      "spec.speedD": "5 次中位数 · 峰值内存 68.8 MiB",
+      "spec.auditK": "独立只读审计",
+      "spec.auditD": "EXIF / 体积预算 / 放大风险门禁",
+      "spec.privacyK": "外网像素上传",
+      "spec.privacyD": "127.0.0.1 本地内存 · 默认剥离 EXIF",
+      "shot.demo": "真实操作演示",
+      "shot.workbench": "桌面亮色",
+      "shot.dark": "桌面暗色",
+      "shot.pack": "导出包与审计",
+      "compare.kicker": "纯 RUST CLI 原始输出 · 零 P 图",
+      "compare.title": "拖动滑块，检视真实管线前后效果",
+      "compare.sub":
+        "下方每一张 AFTER 均为 <code>pixelpatch apply --preset &lt;id&gt;</code> 在无版权确定性样图上的原始输出，无任何后期修饰。",
+      "compare.before": "处理前",
+      "compare.after": "处理后 · RUST",
+      "compare.dims": "尺寸变化",
+      "compare.size": "体积变化",
+      "compare.time": "Rust 耗时",
+      "compare.cliLabel": "复现 CLI 命令",
+      "preset.mktDesc": "1080×1080 电商白底留白方图，不裁切商品边缘",
+      "preset.cleanDesc": "自动色阶、+0.16 EV 提亮、微对比与锐化清理",
+      "preset.docDesc": "暗淡纸质文档/发票高对比黑白扫描增强",
+      "preset.avatarDesc": "1:1 居中裁切 + Lanczos3 512px 缩放与色调优化",
+      "devices.kicker": "内嵌零上传本地工作台",
+      "devices.title": "桌面端精密掌控，移动端顺畅可用",
+      "devices.sub":
+        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。桌面端（1440px 亮/暗双色）与移动端（390px）共用同一套纯 Rust 引擎，无前端构建链、无外部 CDN。",
+      "devices.macLight": "macOS 桌面端 · 亮色工作台 (1440px)",
+      "devices.macDark": "macOS 桌面端 · 黑曜石暗色 (1440px)",
+      "devices.phoneCompare": "390px 移动端 · 分屏对比与遥测",
+      "devices.phoneExport": "390px 移动端 · 导出包与质量门禁",
+      "pipeline.kicker": "透明可控的配方协议",
+      "pipeline.title": "改任何一个像素前，先看清完整配方",
+      "pipeline.sub":
+        "所有建议均显式标记 <code>suggested_not_applied</code>。点击下方真实中英文意图，查看离线规则引擎生成的确定性 JSON 配方。",
+      "pipeline.step1": "01 · 离线自然语言意图解析",
+      "pipeline.step2": "02 · 版本化 JSON 配方",
+      "pipeline.step3": "03 · 纯 RUST 确定性像素执行",
+      "pipeline.cliLabel": "对应 CLI 命令",
+      "pipeline.guarantee":
+        "相同输入 + 相同配方 = <strong>比特级一致输出</strong>。无需下载模型权重，PNG/WebP 保留透明通道，默认剥离 EXIF/GPS。",
+      "bench.kicker": "CARGO 实测性能与内存",
+      "bench.title": "5.55 MiB 二进制，1080p 管线 120ms 内完成",
+      "bench.sub":
+        "使用 <code>python3 scripts/benchmark.py</code> 在 Apple Silicon（<code>Darwin arm64</code>、<code>rustc 1.100.1</code>）实测 <code>./target/release/pixelpatch</code> v0.3.1：1 次预热 + 5 次取中位数，峰值内存由 <code>/usr/bin/time -l</code> 测得。",
+      "bench.thWorkload": "测试负载",
+      "bench.thIO": "输入 → 输出",
+      "bench.thSize": "体积变化",
+      "bench.thTime": "中位耗时",
+      "bench.thMem": "峰值内存 (RSS)",
+      "privacy.kicker": "隐私与安全边界",
+      "privacy.title": "你的照片永远停留在 localhost",
+      "privacy.p1":
+        "<strong>零像素上传：</strong>所有解码、像素运算、指标统计与编码均在本机 Rust 内存中完成。",
+      "privacy.p2":
+        "<strong>默认剥离敏感元数据：</strong>重编码自动移除 EXIF、GPS、相机序列号、IPTC 与 PNG <code>tEXt</code> 块（直通未改图时可用 <code>--keep-metadata</code> 保留）。",
+      "privacy.p3":
+        "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。",
+      "privacy.p4":
+        "<strong>SHA-256 校验发布：</strong>每个 GitHub Release 均附带 <code>.sha256</code> 与汇总 <code>checksums.txt</code>。",
+      "scope.kicker": "清晰的能力边界",
+      "scope.title": "不做噱头，诚实说明范围",
+      "scope.s1":
+        "<strong>非生成式 / 非图层软件：</strong>专注确定性像素管线，不包含文生图、AI 抠图、图层蒙版或 PSD 编辑。",
+      "scope.s2":
+        "<strong>WebP 无损输出：</strong>为保持零 C 工具链编译，WebP 导出当前使用纯 Rust <code>image-webp</code> 无损模式。",
+      "scope.s3":
+        "<strong>社区未签名构建：</strong>预编译发布包目前未做代码签名，可通过 SHA-256 校验或使用 <code>cargo install</code> 本地自编译。",
+      "stars.kicker": "开源社区增长",
+      "stars.title": "Star History",
+      "stars.cta": "去 GitHub 点 Star",
+      "eco.kicker": "相关项目互推",
+      "eco.title": "同样克制、本地优先的生态工具",
+      "eco.skyphone":
+        "单二进制 Rust CLI 与桌面/Android 应用，通过 WebRTC + ChatGPT Skydive 语音控制手机。",
+      "eco.mu":
+        "把编程 Agent 的 40 类是非决策交给轻量小模型，显著减少 Token 浪费与无效审批打断。",
+      "eco.magpie":
+        "超轻量 Rust 本地双向 OpenAI ↔ Anthropic 网关，支持单任务预算、死循环熔断与桌面托盘。",
+      "eco.unrattle":
+        "将 Anthropic Rattle（.rt）转译为标准 Rust Cargo 工程，支持浏览器 WASM 与离线 CLI。",
+      "footer.license": "<strong>PixelPatch</strong> · 采用 MIT OR Apache-2.0 双开源协议",
+      "footer.contributing": "参与贡献",
+    },
+  };
+
   const INSTALL_TABS = {
     unix: {
       cmd: "curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | sh",
-      note: "Detects macOS (arm64/x86_64) or Linux (x86_64), verifies SHA-256, and installs to ~/.local/bin. Prebuilt community binaries are unsigned.",
+      note: {
+        en: "Detects macOS (arm64/x86_64) or Linux (x86_64), verifies SHA-256, and installs to ~/.local/bin. Prebuilt community binaries are unsigned.",
+        zh: "自动识别 macOS (arm64/x86_64) 或 Linux (x86_64)，校验 SHA-256 并安装到 ~/.local/bin（社区未签名构建）。",
+      },
     },
     windows: {
       cmd: "irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex",
-      note: "Downloads x86_64 Windows zip from the latest release, verifies SHA-256, and installs to %LOCALAPPDATA%\\Programs\\PixelPatch\\bin. Unsigned binary; Cargo source fallback also supported.",
+      note: {
+        en: "Downloads x86_64 Windows zip from the latest release, verifies SHA-256, and installs to %LOCALAPPDATA%\\Programs\\PixelPatch\\bin.",
+        zh: "从最新 Release 下载 Windows x86_64 压缩包，校验 SHA-256 并安装到 %LOCALAPPDATA%\\Programs\\PixelPatch\\bin。",
+      },
     },
     cargo: {
       cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.1",
-      note: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
+      note: {
+        en: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
+        zh: "直接从源码原生编译（需 Rust 1.85+），零 C 工具链依赖。",
+      },
     },
   };
 
   const HERO_SHOTS = {
+    demo: {
+      src: "assets/studio-demo.webp",
+      alt: "Real PixelPatch v0.3.1 studio workflow recording: drop image, type Chinese intent, review suggestion, apply in Rust, and export",
+      caption: {
+        en: 'Real recording of <code>pixelpatch serve</code>: drop photo → type <code>去灰提亮，做成电商白底方图</code> → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
+        zh: '<code>pixelpatch serve</code> 真实操作录屏：拖入图片 → 输入 <code>去灰提亮，做成电商白底方图</code> → 审阅 <code>SUGGESTED · UNAPPLIED</code> → 纯 Rust 应用 → 分屏对比 → 导出。',
+      },
+    },
     workbench: {
       src: "assets/studio-screenshot.png",
-      alt: "PixelPatch local browser studio showing before/after split comparison, offline suggestion review banner, non-destructive recipe history, and deterministic telemetry bar",
-      caption: 'Real localhost capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review (<code>SUGGESTED · UNAPPLIED</code>), non-destructive Undo/Redo history, and live JSON recipe.',
+      alt: "PixelPatch v0.3.1 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
+      caption: {
+        en: 'Real 1440px light capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review, Undo/Redo history, and live JSON recipe.',
+        zh: '<code>pixelpatch serve</code> 1440px 亮色实拍：前后分屏对比、离线中英文配方审阅、非破坏撤销重做历史与实时 JSON 配方。',
+      },
+    },
+    dark: {
+      src: "assets/mac-studio-dark.png",
+      alt: "PixelPatch v0.3.1 obsidian dark local browser studio inside a macOS window frame",
+      caption: {
+        en: 'Obsidian dark mode (<code>#0B0B0E</code>) capture of <code>pixelpatch serve</code> with crisp silver-white typography and identical Rust telemetry.',
+        zh: '黑曜石暗色模式（<code>#0B0B0E</code>）实拍，银白高对比排版与实时 Rust 像素遥测。',
+      },
     },
     pack: {
       src: "assets/studio-batch-screenshot.png",
-      alt: "PixelPatch local browser studio Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gate findings, and pure-Rust contact sheet preview",
-      caption: 'Real localhost capture of <strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 deterministic <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gate checks, downloadable Audit JSON, and a pure-Rust contact sheet.',
+      alt: "PixelPatch v0.3.1 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
+      caption: {
+        en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, Audit JSON, and a pure-Rust contact sheet.',
+        zh: '<strong>导出包与质量审计</strong>：单图一键生成 3 规格 <code>ecommerce-pack</code>、实时 <code>PASS</code>/<code>WARN</code> 门禁卡片、Audit JSON 与纯 Rust 联系表。',
+      },
+    },
+  };
+
+  const COMPARE_PRESETS = {
+    "marketplace-square": {
+      before: "assets/compare/marketplace-square-before.png",
+      after: "assets/compare/marketplace-square-after.png",
+      dims: "1200×800 → 1080×1080",
+      size: "458.9 KB → 685.9 KB",
+      time: "59.8 ms",
+      cli: "pixelpatch apply -i photo.png -o out.png --preset marketplace-square",
+    },
+    "clean-product": {
+      before: "assets/compare/clean-product-before.png",
+      after: "assets/compare/clean-product-after.png",
+      dims: "1200×800",
+      size: "250.6 KB → 274.8 KB",
+      time: "54.8 ms",
+      cli: "pixelpatch apply -i photo.png -o out.png --preset clean-product",
+    },
+    "document-scan": {
+      before: "assets/compare/document-scan-before.png",
+      after: "assets/compare/document-scan-after.png",
+      dims: "1200×800",
+      size: "505.9 KB → 701.0 KB",
+      time: "51.5 ms",
+      cli: "pixelpatch apply -i photo.png -o out.png --preset document-scan",
+    },
+    "social-avatar": {
+      before: "assets/compare/social-avatar-before.png",
+      after: "assets/compare/social-avatar-after.png",
+      dims: "1200×800 → 512×512",
+      size: "263.5 KB → 166.3 KB (-36.9%)",
+      time: "17.7 ms",
+      cli: "pixelpatch apply -i photo.png -o out.png --preset social-avatar",
     },
   };
 
@@ -31,7 +304,8 @@
     "cn-product": {
       prompt: "清理产品图，提亮，稍微锐化，导出 1200px",
       confidence: "offline_rules · 96%",
-      rationale: "Offline rule match: balanced product cleanup (auto-level, lift, contrast, sharpen); lifted exposure for brighter midtones; unsharp-mask sharpening; resized target to 1200x1200 (Contain).",
+      rationale:
+        "Offline rule match: balanced product cleanup (auto-level, lift, contrast, sharpen); lifted exposure for brighter midtones; unsharp-mask sharpening; resized target to 1200x1200 (Contain).",
       cli: 'pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px"',
       recipe: {
         version: 1,
@@ -55,26 +329,29 @@
       ],
     },
     marketplace: {
-      prompt: "电商白底方图",
-      confidence: "offline_rules · 81%",
-      rationale: "Offline rule match: framed 1080x1080 white padded marketplace square without cropping product edges.",
-      cli: "pixelpatch apply --input product.png --output square.png --preset marketplace-square",
+      prompt: "去灰提亮，做成电商白底方图",
+      confidence: "offline_rules · 91%",
+      rationale:
+        "Offline rule match: framed 1080x1080 white padded marketplace square; lifted exposure for brighter midtones; center-cropped 1:1.",
+      cli: 'pixelpatch suggest --prompt "去灰提亮，做成电商白底方图"',
       recipe: {
         version: 1,
         strip_metadata: true,
         operations: [
+          { op: "center_crop", aspect_w: 1, aspect_h: 1 },
           { op: "auto_level", clip_percent: 1.0 },
-          { op: "exposure", stops: 0.14 },
+          { op: "exposure", stops: 0.45 },
+          { op: "brightness", delta: 0.03 },
           { op: "contrast", amount: 0.1 },
           { op: "sharpen", amount: 0.45, radius: 1.0 },
           { op: "pad_square", size: 1080, padding_percent: 8.0, background: [255, 255, 255, 255] },
         ],
       },
       ops: [
-        "1. auto_level (1.0%) + exposure (+0.14 EV)",
-        "2. contrast (+0.10) + sharpen (0.45)",
-        "3. pad_square (1080×1080 white #FFFFFF, 8% margin)",
-        "4. strip EXIF / GPS / PNG text chunks",
+        "1. center_crop 1:1 + auto_level (1.0%)",
+        "2. exposure (+0.45 EV) + brightness (+0.03)",
+        "3. contrast (+0.10) + sharpen (0.45)",
+        "4. pad_square (1080×1080 white #FFFFFF, 8% margin) + strip EXIF",
       ],
     },
     docscan: {
@@ -125,39 +402,124 @@
     },
   };
 
-  // Theme toggle (supports ?theme=dark|light for deep links & testing)
+  // State
+  const params = new URLSearchParams(window.location.search);
+  let activeInstallTab = "unix";
+  let activeHeroShot = "demo";
+  let activeLang = "en";
+
+  const paramLang = params.get("lang");
+  const savedLang = localStorage.getItem("pixelpatch_lang");
+  if (paramLang === "zh" || paramLang === "en") {
+    activeLang = paramLang;
+  } else if (savedLang === "zh" || savedLang === "en") {
+    activeLang = savedLang;
+  } else if ((navigator.language || "").toLowerCase().startsWith("zh")) {
+    activeLang = "zh";
+  }
+
+  // DOM Elements
+  const langBtn = document.getElementById("langToggle");
+  const langLabel = document.getElementById("langLabel");
   const themeBtn = document.getElementById("themeToggle");
   const themeLabel = document.getElementById("themeLabel");
   const themeIcon = document.getElementById("themeIcon");
-  const params = new URLSearchParams(window.location.search);
+  const starHistoryImg = document.getElementById("starHistoryImg");
+
+  const heroShotImg = document.getElementById("heroShotImg");
+  const heroShotCaption = document.getElementById("heroShotCaption");
+  const installCmd = document.getElementById("installCmd");
+  const installNote = document.getElementById("installNote");
+  const copyBtn = document.getElementById("copyInstallBtn");
+
+  const compareStage = document.getElementById("compareStage");
+  const compareBeforeImg = document.getElementById("compareBeforeImg");
+  const compareAfterImg = document.getElementById("compareAfterImg");
+  const compareBeforeWrap = document.getElementById("compareBeforeWrap");
+  const compareDivider = document.getElementById("compareDivider");
+  const compareRange = document.getElementById("compareRange");
+  const compareDims = document.getElementById("compareDims");
+  const compareSize = document.getElementById("compareSize");
+  const compareTime = document.getElementById("compareTime");
+  const compareCli = document.getElementById("compareCli");
+
+  const flowPrompt = document.getElementById("flowPrompt");
+  const flowConfidence = document.getElementById("flowConfidence");
+  const flowRationale = document.getElementById("flowRationale");
+  const flowCli = document.getElementById("flowCli");
+  const flowJson = document.getElementById("flowJson");
+  const flowOps = document.getElementById("flowOps");
+
+  // Theme handling
   const paramTheme = params.get("theme");
   const savedTheme = localStorage.getItem("pixelpatch_theme");
   const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const initialTheme = paramTheme === "dark" || paramTheme === "light"
-    ? paramTheme
-    : (savedTheme || (prefersDark ? "dark" : "light"));
+  const initialTheme =
+    paramTheme === "dark" || paramTheme === "light"
+      ? paramTheme
+      : savedTheme || (prefersDark ? "dark" : "light");
+
+  function syncThemeLabel(theme) {
+    const isDark = theme === "dark";
+    if (activeLang === "zh") {
+      themeLabel.textContent = isDark ? "亮色" : "暗色";
+    } else {
+      themeLabel.textContent = isDark ? "Light" : "Dark";
+    }
+  }
 
   function applyTheme(theme) {
     const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
-    themeLabel.textContent = isDark ? "Light" : "Dark";
+    syncThemeLabel(theme);
     themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
     themeBtn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
     themeIcon.innerHTML = isDark
       ? '<circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" /><path d="M8 1.75V3.1M8 12.9V14.25M1.75 8H3.1M12.9 8H14.25M3.6 3.6L4.55 4.55M11.45 11.45L12.4 12.4M12.4 3.6L11.45 4.55M4.55 11.45L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />'
       : '<path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />';
+    starHistoryImg.src = isDark
+      ? "https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date&theme=dark"
+      : "https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date";
   }
-  applyTheme(initialTheme);
+
+  // Language switching (persisted in localStorage)
+  function applyLang(lang) {
+    activeLang = lang === "zh" ? "zh" : "en";
+    document.documentElement.lang = activeLang === "zh" ? "zh-CN" : "en";
+    langLabel.textContent = activeLang === "zh" ? "EN" : "中文";
+    copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
+
+    const dict = I18N[activeLang];
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      if (dict[key] !== undefined) {
+        el.innerHTML = dict[key];
+      }
+    });
+
+    const installEntry = INSTALL_TABS[activeInstallTab];
+    installCmd.textContent = installEntry.cmd;
+    installNote.textContent = installEntry.note[activeLang];
+
+    const shot = HERO_SHOTS[activeHeroShot];
+    heroShotCaption.innerHTML = shot.caption[activeLang];
+
+    syncThemeLabel(document.documentElement.getAttribute("data-theme") || initialTheme);
+  }
+
+  langBtn.addEventListener("click", () => {
+    const next = activeLang === "zh" ? "en" : "zh";
+    localStorage.setItem("pixelpatch_lang", next);
+    applyLang(next);
+  });
 
   themeBtn.addEventListener("click", () => {
     const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-    applyTheme(next);
     localStorage.setItem("pixelpatch_theme", next);
+    applyTheme(next);
   });
 
   // Hero screenshot switcher
-  const heroShotImg = document.getElementById("heroShotImg");
-  const heroShotCaption = document.getElementById("heroShotCaption");
   document.querySelectorAll(".shot-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".shot-tab").forEach((b) => {
@@ -166,20 +528,18 @@
       });
       btn.classList.add("active");
       btn.setAttribute("aria-selected", "true");
-      const shot = HERO_SHOTS[btn.dataset.shot];
+      const key = btn.dataset.shot;
+      const shot = HERO_SHOTS[key];
       if (shot) {
+        activeHeroShot = key;
         heroShotImg.src = shot.src;
         heroShotImg.alt = shot.alt;
-        heroShotCaption.innerHTML = shot.caption;
+        heroShotCaption.innerHTML = shot.caption[activeLang];
       }
     });
   });
 
   // Install tabs
-  const installCmd = document.getElementById("installCmd");
-  const installNote = document.getElementById("installNote");
-  const copyBtn = document.getElementById("copyInstallBtn");
-
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".tab-btn").forEach((b) => {
@@ -188,30 +548,63 @@
       });
       btn.classList.add("active");
       btn.setAttribute("aria-selected", "true");
-      const entry = INSTALL_TABS[btn.dataset.tab];
+      activeInstallTab = btn.dataset.tab;
+      const entry = INSTALL_TABS[activeInstallTab];
       installCmd.textContent = entry.cmd;
-      installNote.textContent = entry.note;
+      installNote.textContent = entry.note[activeLang];
     });
   });
 
   copyBtn.addEventListener("click", async () => {
     try {
       await navigator.clipboard.writeText(installCmd.textContent);
-      copyBtn.textContent = "Copied";
-      setTimeout(() => (copyBtn.textContent = "Copy"), 1600);
+      copyBtn.textContent = activeLang === "zh" ? "已复制" : "Copied";
+      setTimeout(() => {
+        copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
+      }, 1500);
     } catch {
-      copyBtn.textContent = "Copy failed";
+      copyBtn.textContent = activeLang === "zh" ? "复制失败" : "Failed";
     }
   });
 
-  // Interactive recipe flow
-  const flowPrompt = document.getElementById("flowPrompt");
-  const flowConfidence = document.getElementById("flowConfidence");
-  const flowRationale = document.getElementById("flowRationale");
-  const flowCli = document.getElementById("flowCli");
-  const flowJson = document.getElementById("flowJson");
-  const flowOps = document.getElementById("flowOps");
+  // Interactive Before/After Slider
+  function setComparePosition(pct) {
+    const clamped = Math.max(0, Math.min(100, Number(pct)));
+    compareBeforeWrap.style.clipPath = `inset(0 ${100 - clamped}% 0 0)`;
+    compareDivider.style.left = `${clamped}%`;
+    compareRange.value = String(clamped);
+  }
 
+  function selectComparePreset(key) {
+    const preset = COMPARE_PRESETS[key];
+    if (!preset) return;
+    compareBeforeImg.src = preset.before;
+    compareAfterImg.src = preset.after;
+    compareDims.textContent = preset.dims;
+    compareSize.textContent = preset.size;
+    compareTime.textContent = preset.time;
+    compareCli.textContent = preset.cli;
+    compareStage.setAttribute("data-preset", key);
+    setComparePosition(50);
+  }
+
+  compareRange.addEventListener("input", (e) => {
+    setComparePosition(e.target.value);
+  });
+
+  document.querySelectorAll(".preset-card").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".preset-card").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
+      selectComparePreset(btn.dataset.compare);
+    });
+  });
+
+  // Interactive recipe flow
   function renderFlow(key) {
     const ex = FLOW_EXAMPLES[key];
     flowPrompt.textContent = `"${ex.prompt}"`;
@@ -239,5 +632,9 @@
     });
   });
 
+  // Boot
+  applyTheme(initialTheme);
+  applyLang(activeLang);
+  selectComparePreset("marketplace-square");
   renderFlow("cn-product");
 })();

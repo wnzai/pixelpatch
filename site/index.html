@@ -18,7 +18,7 @@
   <meta property="og:image:alt" content="PixelPatch local deterministic Rust image studio showing before/after comparison, offline recipe suggestion review, quality audit gates, and non-destructive history." />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PixelPatch — AI suggests. Rust applies." />
-  <meta name="twitter:description" content="Single ~5.6 MB Rust binary. Zero image uploads. Reproducible JSON recipes. Undo/redo history, export packs, quality audit gates &amp; contact sheets." />
+  <meta name="twitter:description" content="Single 5.55 MiB Rust binary. Zero image uploads. Reproducible JSON recipes. Undo/redo history, export packs, quality audit gates &amp; contact sheets." />
   <meta name="twitter:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
   <meta name="twitter:image:alt" content="PixelPatch local deterministic Rust image studio preview" />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -27,7 +27,7 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
-  <a class="skip-link" href="#main">Skip to content</a>
+  <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
 
   <header class="nav">
     <div class="container nav-inner">
@@ -45,14 +45,23 @@
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#pipeline">Pipeline</a>
-        <a href="#proof">Capabilities</a>
-        <a href="#benchmarks">Benchmarks</a>
-        <a href="#install">Install</a>
-        <a href="#privacy">Privacy</a>
+        <a href="#compare" data-i18n="nav.compare">Before / After</a>
+        <a href="#devices" data-i18n="nav.devices">Studio</a>
+        <a href="#pipeline" data-i18n="nav.pipeline">Recipes</a>
+        <a href="#benchmarks" data-i18n="nav.benchmarks">Benchmarks</a>
+        <a href="#privacy" data-i18n="nav.privacy">Privacy</a>
       </nav>
 
       <div class="nav-actions">
+        <button
+          type="button"
+          class="lang-btn"
+          id="langToggle"
+          aria-label="Switch language between English and Simplified Chinese"
+          title="Switch language (EN / 中文)"
+        >
+          <span id="langLabel">中文</span>
+        </button>
         <button
           type="button"
           class="theme-btn"
@@ -66,58 +75,86 @@
           </svg>
           <span id="themeLabel">Dark</span>
         </button>
-        <a class="btn-outline" href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener">Releases</a>
+        <a class="btn-outline" href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener" data-i18n="nav.releases">Releases</a>
         <a class="btn-solid" href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
   </header>
 
   <main id="main">
-    <!-- Hero -->
+    <!-- Asymmetric Editorial Hero -->
     <section class="hero">
       <div class="container">
-        <div class="hero-copy">
-          <div class="eyebrow">
-            <span class="dot" aria-hidden="true"></span>
-            <span>PURE RUST · ZERO UPLOAD · EXPORT PACKS · QUALITY AUDIT GATES</span>
-          </div>
-          <h1>AI suggests.<br />Rust applies.</h1>
-          <p class="lead">
-            The local, deterministic counterpoint to bloated generative photo suites.
-            Draft a recipe in English or 中文, step non-destructively through history, export multi-size product packs with contact sheets, audit deliverables against byte/upscale/EXIF gates, and run every pixel natively in Rust—zero cloud uploads.
-          </p>
-
-          <div class="hero-install" id="install">
-            <div class="install-tabs" role="tablist" aria-label="Installation platform">
-              <button type="button" class="tab-btn active" data-tab="unix" role="tab" aria-selected="true">macOS / Linux</button>
-              <button type="button" class="tab-btn" data-tab="windows" role="tab" aria-selected="false">Windows (PowerShell)</button>
-              <button type="button" class="tab-btn" data-tab="cargo" role="tab" aria-selected="false">Cargo Source</button>
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <div class="eyebrow">
+              <span class="dot" aria-hidden="true"></span>
+              <span data-i18n="hero.eyebrow">PURE RUST · 5.55 MiB BINARY · ZERO PIXEL UPLOADS</span>
             </div>
-            <div class="install-box">
-              <code id="installCmd">curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | sh</code>
-              <button type="button" class="copy-btn" id="copyInstallBtn" aria-label="Copy install command">Copy</button>
-            </div>
-            <p class="install-note" id="installNote">
-              Detects macOS (arm64/x86_64) or Linux (x86_64), verifies SHA-256, and installs to <code>~/.local/bin</code>. Prebuilt community binaries are unsigned.
+            <h1 data-i18n="hero.title">AI suggests.<br />Rust applies.</h1>
+            <p class="lead" data-i18n="hero.lead">
+              Turn raw product shots, dim document photos, and wide portraits into delivery-ready assets in milliseconds. Draft recipes offline in English or 中文, audit deliverables against byte/upscale/EXIF gates, and run every pixel locally on 127.0.0.1.
             </p>
+
+            <div class="hero-install" id="install">
+              <div class="install-tabs" role="tablist" aria-label="Installation platform">
+                <button type="button" class="tab-btn active" data-tab="unix" role="tab" aria-selected="true">macOS / Linux</button>
+                <button type="button" class="tab-btn" data-tab="windows" role="tab" aria-selected="false">Windows</button>
+                <button type="button" class="tab-btn" data-tab="cargo" role="tab" aria-selected="false">Cargo</button>
+              </div>
+              <div class="install-box">
+                <code id="installCmd">curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | sh</code>
+                <button type="button" class="copy-btn" id="copyInstallBtn" aria-label="Copy install command">Copy</button>
+              </div>
+              <p class="install-note" id="installNote">
+                Detects macOS (arm64/x86_64) or Linux (x86_64), verifies SHA-256, and installs to ~/.local/bin. Prebuilt community binaries are unsigned.
+              </p>
+            </div>
+
+            <div class="hero-links">
+              <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.3.1" target="_blank" rel="noopener" data-i18n="hero.download">Download v0.3.1</a>
+              <a class="btn-outline btn-lg" href="#compare" data-i18n="hero.tryCompare">Inspect Real Outputs</a>
+              <a class="btn-outline btn-lg" href="https://github.com/wnzai/pixelpatch#readme" target="_blank" rel="noopener" data-i18n="hero.docs">Docs</a>
+            </div>
           </div>
 
-          <div class="hero-links">
-            <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.3.1" target="_blank" rel="noopener">Download v0.3.1</a>
-            <a class="btn-outline btn-lg" href="https://github.com/wnzai/pixelpatch#readme" target="_blank" rel="noopener">Read Docs (EN / 中文)</a>
-          </div>
+          <aside class="hero-spec" aria-label="Measured highlights">
+            <div class="spec-row">
+              <span class="spec-k" data-i18n="spec.binaryK">Binary</span>
+              <strong class="spec-v">5.55 MiB</strong>
+              <span class="spec-d" data-i18n="spec.binaryD">CLI + embedded Studio + audit engine</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k" data-i18n="spec.speedK">1080p Pipeline</span>
+              <strong class="spec-v">118.8 ms</strong>
+              <span class="spec-d" data-i18n="spec.speedD">Median wall time · 68.8 MiB peak RSS</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k" data-i18n="spec.auditK">Read-Only Audit</span>
+              <strong class="spec-v">8.9 ms</strong>
+              <span class="spec-d" data-i18n="spec.auditD">EXIF, byte budget &amp; upscale CI gate</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-k" data-i18n="spec.privacyK">Network</span>
+              <strong class="spec-v">0 bytes</strong>
+              <span class="spec-d" data-i18n="spec.privacyD">127.0.0.1 memory · EXIF stripped</span>
+            </div>
+          </aside>
         </div>
 
+        <!-- Primary Real Studio Showcase Frame -->
         <figure class="studio-frame">
           <div class="frame-chrome">
             <div class="chrome-left">
-              <span class="chrome-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="chrome-dots" aria-hidden="true"><i class="d-red"></i><i class="d-yel"></i><i class="d-grn"></i></span>
               <span class="chrome-url">http://127.0.0.1:7860 — pixelpatch serve</span>
             </div>
             <div class="chrome-right">
-              <div class="shot-tabs" role="tablist" aria-label="Studio screenshot views">
-                <button type="button" class="shot-tab active" data-shot="workbench" role="tab" aria-selected="true">Workbench &amp; History</button>
-                <button type="button" class="shot-tab" data-shot="pack" role="tab" aria-selected="false">Export Pack &amp; Audit</button>
+              <div class="shot-tabs" role="tablist" aria-label="Studio showcase views">
+                <button type="button" class="shot-tab active" data-shot="demo" role="tab" aria-selected="true" data-i18n="shot.demo">Live Workflow</button>
+                <button type="button" class="shot-tab" data-shot="workbench" role="tab" aria-selected="false" data-i18n="shot.workbench">Desktop Light</button>
+                <button type="button" class="shot-tab" data-shot="dark" role="tab" aria-selected="false" data-i18n="shot.dark">Desktop Dark</button>
+                <button type="button" class="shot-tab" data-shot="pack" role="tab" aria-selected="false" data-i18n="shot.pack">Export &amp; Audit</button>
               </div>
               <span class="chrome-badge">LOCALHOST ONLY</span>
             </div>
@@ -125,60 +162,153 @@
           <div class="frame-media">
             <img
               id="heroShotImg"
-              src="assets/studio-screenshot.png"
-              alt="PixelPatch local browser studio showing before/after split comparison, offline suggestion review banner, non-destructive recipe history, and deterministic telemetry bar"
+              src="assets/studio-demo.webp"
+              alt="Real PixelPatch v0.3.1 studio workflow: drag and drop image, type Chinese intent, review suggestion, apply deterministically in Rust, and export"
               width="1440"
               height="900"
             />
           </div>
           <figcaption class="frame-caption" id="heroShotCaption">
-            Real localhost capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review (<code>SUGGESTED · UNAPPLIED</code>), non-destructive Undo/Redo history, and live JSON recipe.
+            Real recording of <code>pixelpatch serve</code>: drop photo → type <code>去灰提亮，做成电商白底方图</code> → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.
           </figcaption>
         </figure>
+      </div>
+    </section>
 
-        <!-- 4 Real Workflow Highlights -->
-        <div class="pillar-strip" aria-label="Core product pillars">
-          <div class="pillar-item">
-            <div class="pillar-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M5.5 4.5L2.5 7.5L5.5 10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
-                <path d="M3 7.5H9.5C11.7 7.5 13.5 9.1 13.5 11.25V12" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-              </svg>
-            </div>
-            <h3>Non-Destructive History</h3>
-            <p>Full <code>⌘Z</code>/<code>⌘⇧Z</code> undo/redo timeline plus server-validated <code>.json</code> save &amp; reload.</p>
+    <!-- Interactive Real Before / After Comparison Slider -->
+    <section class="section section-tinted" id="compare">
+      <div class="container">
+        <div class="section-head-split">
+          <div>
+            <span class="kicker" data-i18n="compare.kicker">UNMODIFIED RUST CLI OUTPUTS</span>
+            <h2 data-i18n="compare.title">Drag to inspect real before &amp; after pipelines</h2>
           </div>
-          <div class="pillar-item">
-            <div class="pillar-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <rect x="2" y="2" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.35" />
-                <rect x="8.5" y="2" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.35" />
-                <rect x="2" y="8.5" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.35" />
-                <rect x="8.5" y="8.5" width="5.5" height="5.5" rx="1" stroke="currentColor" stroke-width="1.35" />
-              </svg>
+          <p class="section-sub" data-i18n="compare.sub">
+            Every “After” image below is produced directly by <code>pixelpatch apply --preset &lt;id&gt;</code> on deterministic studio fixtures—zero manual retouching.
+          </p>
+        </div>
+
+        <div class="compare-layout">
+          <div class="compare-stage-card">
+            <div class="compare-stage" id="compareStage">
+              <img id="compareAfterImg" class="compare-img" src="assets/compare/marketplace-square-after.png" alt="Processed output after PixelPatch Rust pipeline" />
+              <div class="compare-before-wrap" id="compareBeforeWrap">
+                <img id="compareBeforeImg" class="compare-img" src="assets/compare/marketplace-square-before.png" alt="Original input before PixelPatch" />
+              </div>
+              <div class="compare-divider" id="compareDivider" aria-hidden="true">
+                <div class="compare-knob">↔</div>
+              </div>
+              <span class="compare-tag tag-left" data-i18n="compare.before">BEFORE</span>
+              <span class="compare-tag tag-right" data-i18n="compare.after">AFTER · RUST</span>
+              <input
+                type="range"
+                id="compareRange"
+                class="compare-range"
+                min="0"
+                max="100"
+                value="50"
+                aria-label="Compare before and after pipeline output"
+              />
             </div>
-            <h3>Multi-Size Export Packs</h3>
-            <p>Render <code>ecommerce-pack</code>, <code>social-pack</code>, <code>web-responsive</code>, or <code>document-pack</code> in one run.</p>
           </div>
-          <div class="pillar-item">
-            <div class="pillar-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.35" />
-                <path d="M6 2.5V13.5M10 2.5V13.5M2 8H14" stroke="currentColor" stroke-width="1.2" />
-              </svg>
+
+          <div class="compare-sidebar">
+            <div class="compare-preset-list" role="tablist" aria-label="Built-in preset comparisons">
+              <button type="button" class="preset-card active" data-compare="marketplace-square" role="tab" aria-selected="true">
+                <div class="preset-card-top">
+                  <code>marketplace-square</code>
+                  <span class="preset-ms">59.8 ms</span>
+                </div>
+                <span class="preset-desc" data-i18n="preset.mktDesc">1080×1080 white padded catalog square without cropping product edges</span>
+              </button>
+              <button type="button" class="preset-card" data-compare="clean-product" role="tab" aria-selected="false">
+                <div class="preset-card-top">
+                  <code>clean-product</code>
+                  <span class="preset-ms">54.8 ms</span>
+                </div>
+                <span class="preset-desc" data-i18n="preset.cleanDesc">Auto-level, +0.16 EV lift, crisp micro-contrast &amp; unsharp mask</span>
+              </button>
+              <button type="button" class="preset-card" data-compare="document-scan" role="tab" aria-selected="false">
+                <div class="preset-card-top">
+                  <code>document-scan</code>
+                  <span class="preset-ms">51.5 ms</span>
+                </div>
+                <span class="preset-desc" data-i18n="preset.docDesc">High-legibility monochrome scan cleanup for dim paper photos</span>
+              </button>
+              <button type="button" class="preset-card" data-compare="social-avatar" role="tab" aria-selected="false">
+                <div class="preset-card-top">
+                  <code>social-avatar</code>
+                  <span class="preset-ms">17.7 ms</span>
+                </div>
+                <span class="preset-desc" data-i18n="preset.avatarDesc">1:1 center-crop &amp; Lanczos3 512px resize with tonal polish</span>
+              </button>
             </div>
-            <h3>Visual Contact Sheets</h3>
-            <p>Pure-Rust PNG review sheets for export packs and batch runs—zero external fonts.</p>
+
+            <div class="compare-telemetry">
+              <div class="tel-grid">
+                <div>
+                  <span class="tel-k" data-i18n="compare.dims">Dimensions</span>
+                  <strong class="tel-v" id="compareDims">1200×800 → 1080×1080</strong>
+                </div>
+                <div>
+                  <span class="tel-k" data-i18n="compare.size">Size Delta</span>
+                  <strong class="tel-v" id="compareSize">458.9 KB → 685.9 KB</strong>
+                </div>
+                <div>
+                  <span class="tel-k" data-i18n="compare.time">Rust Time</span>
+                  <strong class="tel-v" id="compareTime">59.8 ms</strong>
+                </div>
+              </div>
+              <div class="tel-cmd">
+                <span class="mono-label" data-i18n="compare.cliLabel">Exact CLI Command</span>
+                <code id="compareCli">pixelpatch apply -i photo.png -o out.png --preset marketplace-square</code>
+              </div>
+            </div>
           </div>
-          <div class="pillar-item">
-            <div class="pillar-icon" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path d="M8 2L13 4.2V7.8C13 10.9 10.9 13.3 8 14.2C5.1 13.3 3 10.9 3 7.8V4.2L8 2Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" />
-                <path d="M5.75 8.1L7.3 9.65L10.35 6.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" />
-              </svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- Device Frame Showcase (Desktop Light/Dark + 390px Mobile Studio) -->
+    <section class="section" id="devices">
+      <div class="container">
+        <div class="section-head-split">
+          <div>
+            <span class="kicker" data-i18n="devices.kicker">EMBEDDED ZERO-UPLOAD STUDIO</span>
+            <h2 data-i18n="devices.title">Desktop precision, mobile-ready layout</h2>
+          </div>
+          <p class="section-sub" data-i18n="devices.sub">
+            Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Same Rust engine on desktop (1440px light &amp; obsidian dark) and mobile (390px)—zero bundlers, zero external CDNs.
+          </p>
+        </div>
+
+        <div class="device-showcase">
+          <div class="device-col-mac">
+            <div class="device-card">
+              <div class="device-card-head">
+                <span class="device-label" data-i18n="devices.macLight">macOS Desktop · Light Studio (1440px)</span>
+                <span class="mono-muted">v0.3.1</span>
+              </div>
+              <img src="assets/mac-studio-light.png" alt="PixelPatch v0.3.1 light desktop studio inside a macOS window frame" loading="lazy" />
             </div>
-            <h3>Quality Audit Gates</h3>
-            <p>Catch upscaling, byte-budget bloat, alpha flattening, clipping, and retained EXIF in CLI CI &amp; Web Studio.</p>
+            <div class="device-card">
+              <div class="device-card-head">
+                <span class="device-label" data-i18n="devices.macDark">macOS Desktop · Obsidian Dark (1440px)</span>
+                <span class="mono-muted">?theme=dark</span>
+              </div>
+              <img src="assets/mac-studio-dark.png" alt="PixelPatch v0.3.1 obsidian dark desktop studio inside a macOS window frame" loading="lazy" />
+            </div>
+          </div>
+
+          <div class="device-col-phones">
+            <figure class="phone-card">
+              <img src="assets/iphone-compare.png" alt="PixelPatch v0.3.1 390px mobile studio showing before and after split comparison inside an iPhone frame" loading="lazy" />
+              <figcaption data-i18n="devices.phoneCompare">390px Mobile · Split Compare &amp; Telemetry</figcaption>
+            </figure>
+            <figure class="phone-card">
+              <img src="assets/iphone-export.png" alt="PixelPatch v0.3.1 390px mobile studio dark mode showing export pack contact sheet and quality audit cards inside an iPhone frame" loading="lazy" />
+              <figcaption data-i18n="devices.phoneExport">390px Mobile · Export Pack &amp; Audit Gate</figcaption>
+            </figure>
           </div>
         </div>
       </div>
@@ -188,23 +318,23 @@
     <section class="section section-tinted" id="pipeline">
       <div class="container">
         <div class="section-head">
-          <span class="kicker">TRANSPARENT CONTRACT</span>
-          <h2>Review the recipe before a single pixel changes</h2>
-          <p class="section-sub">
+          <span class="kicker" data-i18n="pipeline.kicker">TRANSPARENT CONTRACT</span>
+          <h2 data-i18n="pipeline.title">Review the recipe before a single pixel changes</h2>
+          <p class="section-sub" data-i18n="pipeline.sub">
             Suggestions are always marked <code>suggested_not_applied</code>. Pick a real English or Chinese prompt below to inspect the exact offline recipe PixelPatch builds.
           </p>
         </div>
 
         <div class="intent-pills" role="tablist" aria-label="Sample repair intents">
           <button type="button" class="pill-btn active" data-example="cn-product" role="tab" aria-selected="true">清理产品图，提亮，稍微锐化，导出 1200px</button>
-          <button type="button" class="pill-btn" data-example="marketplace" role="tab" aria-selected="false">电商白底方图 (Marketplace Square 1:1)</button>
+          <button type="button" class="pill-btn" data-example="marketplace" role="tab" aria-selected="false">去灰提亮，做成电商白底方图</button>
           <button type="button" class="pill-btn" data-example="docscan" role="tab" aria-selected="false">文档扫描件 (Document Scan Clean)</button>
           <button type="button" class="pill-btn" data-example="avatar" role="tab" aria-selected="false">social avatar 1:1</button>
         </div>
 
         <div class="flow-grid" aria-live="polite">
           <div class="flow-card">
-            <div class="flow-step">01 · OFFLINE INTENT PARSER</div>
+            <div class="flow-step" data-i18n="pipeline.step1">01 · OFFLINE INTENT PARSER</div>
             <div class="flow-prompt" id="flowPrompt"></div>
             <div class="flow-meta">
               <span class="badge-outline">SUGGESTED · UNAPPLIED</span>
@@ -212,20 +342,20 @@
             </div>
             <p class="flow-rationale" id="flowRationale"></p>
             <div class="flow-cli">
-              <span class="mono-label">CLI command</span>
+              <span class="mono-label" data-i18n="pipeline.cliLabel">CLI command</span>
               <code id="flowCli"></code>
             </div>
           </div>
 
           <div class="flow-card">
-            <div class="flow-step">02 · VERSIONED JSON RECIPE</div>
+            <div class="flow-step" data-i18n="pipeline.step2">02 · VERSIONED JSON RECIPE</div>
             <pre class="code-block"><code id="flowJson"></code></pre>
           </div>
 
           <div class="flow-card">
-            <div class="flow-step">03 · DETERMINISTIC RUST EXECUTION</div>
+            <div class="flow-step" data-i18n="pipeline.step3">03 · DETERMINISTIC RUST EXECUTION</div>
             <ul class="check-list" id="flowOps"></ul>
-            <div class="flow-guarantee">
+            <div class="flow-guarantee" data-i18n="pipeline.guarantee">
               Same input + same recipe = <strong>bit-identical output</strong>. Zero model downloads, alpha preserved for PNG/WebP, EXIF/GPS stripped by default.
             </div>
           </div>
@@ -233,51 +363,14 @@
       </div>
     </section>
 
-    <!-- Feature Proof -->
-    <section class="section" id="proof">
-      <div class="container">
-        <div class="section-head">
-          <span class="kicker">BUILT FOR REAL WORKFLOWS</span>
-          <h2>Focused tooling, zero generative bloat</h2>
-        </div>
-
-        <div class="proof-grid">
-          <article class="proof-cell">
-            <h3>Non-Destructive Recipe History</h3>
-            <p>Full browser undo/redo (<code>⌘Z</code> / <code>⌘⇧Z</code>), clickable history timeline rollback, server-validated JSON import/export (<code>Save .json</code> / <code>Load .json</code>), and zero server state.</p>
-          </article>
-          <article class="proof-cell">
-            <h3>Product, Avatar &amp; Scan Presets</h3>
-            <p>10 built-in deterministic presets including <code>clean-product</code>, <code>social-avatar</code>, <code>marketplace-square</code> (1080² crisp white padded frame), and <code>document-scan</code>.</p>
-          </article>
-          <article class="proof-cell">
-            <h3>Multi-Size Export Packs</h3>
-            <p>Run <code>pixelpatch export-pack</code> or use the Web Studio Export Pack view to render <code>ecommerce-pack</code>, <code>social-pack</code>, <code>web-responsive</code>, and <code>document-pack</code> variants in one click.</p>
-          </article>
-          <article class="proof-cell">
-            <h3>Deterministic Quality Audit Gates</h3>
-            <p>Run <code>pixelpatch audit</code> or inline gates on <code>export-pack</code> and <code>batch</code> (<code>balanced</code>, <code>ecommerce</code>, <code>web-delivery</code>, <code>strict</code>) with <code>--fail-on warn|fail</code>, Audit JSON reports, and live Studio review cards.</p>
-          </article>
-          <article class="proof-cell">
-            <h3>Deterministic Contact Sheets</h3>
-            <p>Generate studio grid PNG contact sheets via <code>pixelpatch contact-sheet</code>, <code>batch --contact-sheet</code>, or live inside the local Web Studio—zero external fonts.</p>
-          </article>
-          <article class="proof-cell">
-            <h3>Offline EN &amp; 中文 Intent Parser</h3>
-            <p>Works completely offline with zero credentials. Need an LLM? Point <code>PIXELPATCH_AI_URL</code> at Ollama or an OpenAI-compatible endpoint—text prompts only, never image pixels.</p>
-          </article>
-        </div>
-      </div>
-    </section>
-
     <!-- Measured Performance -->
-    <section class="section section-tinted" id="benchmarks">
+    <section class="section" id="benchmarks">
       <div class="container">
         <div class="section-head">
-          <span class="kicker">MEASURED PERFORMANCE</span>
-          <h2>Sub-120ms full-1080p pipelines in a ~5.6 MB binary</h2>
-          <p class="section-sub">
-            Measured with <code>./target/release/pixelpatch</code> v0.3.1 on Apple Silicon (<code>aarch64-apple-darwin</code>) against deterministic PNGs from <code>pixelpatch sample</code>. Times include decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode.
+          <span class="kicker" data-i18n="bench.kicker">MEASURED PERFORMANCE</span>
+          <h2 data-i18n="bench.title">Sub-120ms 1080p pipelines in a 5.55 MiB binary</h2>
+          <p class="section-sub" data-i18n="bench.sub">
+            Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.3.1 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.
           </p>
         </div>
 
@@ -285,62 +378,62 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th>Workload</th>
-                <th>Input → Output</th>
-                <th>Steps</th>
-                <th>Size Delta</th>
-                <th>Wall Time</th>
+                <th data-i18n="bench.thWorkload">Workload</th>
+                <th data-i18n="bench.thIO">Input → Output</th>
+                <th data-i18n="bench.thSize">Size Delta</th>
+                <th data-i18n="bench.thTime">Median Wall Time</th>
+                <th data-i18n="bench.thMem">Peak RSS</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td><code>clean-product</code></td>
-                <td>760×500 PNG → 760×500 PNG</td>
-                <td>5 ops</td>
-                <td>128 KB → 145 KB (+12.98%)</td>
-                <td><strong>28.48 ms</strong></td>
+                <td>760×500 → 760×500 PNG</td>
+                <td>128.0 KB → 144.6 KB</td>
+                <td><strong>25.9 ms</strong></td>
+                <td>18.5 MiB</td>
               </tr>
               <tr>
                 <td><code>clean-product</code></td>
-                <td>1920×1080 PNG → 1920×1080 PNG</td>
-                <td>5 ops</td>
-                <td>401 KB → 433 KB (+7.95%)</td>
-                <td><strong>115.62 ms</strong></td>
+                <td>1920×1080 → 1920×1080 PNG</td>
+                <td>401.1 KB → 433.0 KB</td>
+                <td><strong>118.8 ms</strong></td>
+                <td>68.8 MiB</td>
               </tr>
               <tr>
                 <td><code>marketplace-square</code></td>
-                <td>1920×1080 PNG → 1080×1080 PNG</td>
-                <td>5 ops (white <code>pad_square</code>)</td>
-                <td>401 KB → 202 KB (-49.63%)</td>
-                <td><strong>116.44 ms</strong></td>
+                <td>1920×1080 → 1080×1080 white PNG</td>
+                <td>401.1 KB → 202.0 KB (-49.6%)</td>
+                <td><strong>119.3 ms</strong></td>
+                <td>88.5 MiB</td>
               </tr>
               <tr>
                 <td><code>document-scan</code></td>
-                <td>1920×1080 PNG → 1920×1080 PNG</td>
-                <td>5 ops (high-contrast mono)</td>
-                <td>401 KB → 414 KB (+3.26%)</td>
-                <td><strong>119.47 ms</strong></td>
+                <td>1920×1080 → 1920×1080 mono PNG</td>
+                <td>401.1 KB → 414.2 KB</td>
+                <td><strong>116.7 ms</strong></td>
+                <td>68.8 MiB</td>
               </tr>
               <tr>
                 <td><code>social-avatar</code></td>
-                <td>1920×1080 PNG → 512×512 PNG</td>
-                <td>5 ops (1:1 crop + Lanczos3)</td>
-                <td>401 KB → 107 KB (-73.36%)</td>
-                <td><strong>29.80 ms</strong></td>
+                <td>1920×1080 → 512×512 PNG</td>
+                <td>401.1 KB → 106.9 KB (-73.3%)</td>
+                <td><strong>33.2 ms</strong></td>
+                <td>36.6 MiB</td>
               </tr>
               <tr>
                 <td><code>export-pack</code> + <code>audit</code></td>
-                <td>1920×1080 PNG → 3 variants + sheet + audit</td>
-                <td><code>ecommerce-pack</code> + <code>ecommerce</code> gate</td>
-                <td>104 KB + 205 KB + 47 KB</td>
-                <td><strong>397.78 ms</strong></td>
+                <td>1920×1080 → 3 sizes + sheet + JSON</td>
+                <td><code>ecommerce-pack</code> + <code>ecommerce</code></td>
+                <td><strong>388.4 ms</strong></td>
+                <td>118.0 MiB</td>
               </tr>
               <tr>
                 <td><code>audit</code> (standalone)</td>
-                <td>3-file folder → JSON quality report</td>
-                <td>EXIF scan + tone + budget gate</td>
+                <td>3-file folder → quality JSON</td>
                 <td>Read-only (no re-encode)</td>
-                <td><strong>16.13 ms</strong></td>
+                <td><strong>8.9 ms</strong></td>
+                <td>13.3 MiB</td>
               </tr>
             </tbody>
           </table>
@@ -349,28 +442,75 @@
     </section>
 
     <!-- Privacy & Honest Limitations -->
-    <section class="section" id="privacy">
+    <section class="section section-tinted" id="privacy">
       <div class="container">
         <div class="privacy-grid">
           <div class="privacy-card">
-            <span class="kicker">PRIVACY &amp; SECURITY</span>
-            <h2>Your photos never leave localhost</h2>
+            <span class="kicker" data-i18n="privacy.kicker">PRIVACY &amp; SECURITY</span>
+            <h2 data-i18n="privacy.title">Your photos never leave localhost</h2>
             <ul class="plain-list">
-              <li><strong>Zero pixel uploads:</strong> All decoding, pixel transforms, metrics, and encoding run in local Rust memory.</li>
-              <li><strong>Metadata stripped by default:</strong> Re-encoding removes EXIF, GPS, camera serials, IPTC, and PNG <code>tEXt</code> chunks unless <code>--keep-metadata</code> is used on pass-through files.</li>
-              <li><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.</li>
-              <li><strong>Checksum-verified installs:</strong> Every GitHub Release publishes per-archive <code>.sha256</code> files and a combined <code>checksums.txt</code>.</li>
+              <li data-i18n="privacy.p1"><strong>Zero pixel uploads:</strong> All decoding, pixel transforms, metrics, and encoding run in local Rust memory.</li>
+              <li data-i18n="privacy.p2"><strong>Metadata stripped by default:</strong> Re-encoding removes EXIF, GPS, camera serials, IPTC, and PNG <code>tEXt</code> chunks unless <code>--keep-metadata</code> is used on pass-through files.</li>
+              <li data-i18n="privacy.p3"><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.</li>
+              <li data-i18n="privacy.p4"><strong>Checksum-verified installs:</strong> Every GitHub Release publishes per-archive <code>.sha256</code> files and a combined <code>checksums.txt</code>.</li>
             </ul>
           </div>
           <div class="privacy-card">
-            <span class="kicker">HONEST SCOPE &amp; LIMITATIONS</span>
-            <h2>Clear boundaries, no hype</h2>
+            <span class="kicker" data-i18n="scope.kicker">HONEST SCOPE &amp; LIMITATIONS</span>
+            <h2 data-i18n="scope.title">Clear boundaries, no hype</h2>
             <ul class="plain-list">
-              <li><strong>Not a generative or layer suite:</strong> PixelPatch is a focused deterministic pipeline—no diffusion synthesis, background matting, layer masks, or PSD editing.</li>
-              <li><strong>Lossless WebP output:</strong> WebP export uses pure-Rust <code>image-webp</code> lossless encoding to stay C-toolchain-free (lossy WebP is on the roadmap).</li>
-              <li><strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.</li>
+              <li data-i18n="scope.s1"><strong>Not a generative or layer suite:</strong> PixelPatch is a focused deterministic pipeline—no diffusion synthesis, background matting, layer masks, or PSD editing.</li>
+              <li data-i18n="scope.s2"><strong>Lossless WebP output:</strong> WebP export uses pure-Rust <code>image-webp</code> lossless encoding to stay C-toolchain-free.</li>
+              <li data-i18n="scope.s3"><strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.</li>
             </ul>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Star History & Ecosystem -->
+    <section class="section" id="stars">
+      <div class="container">
+        <div class="stars-grid">
+          <div class="stars-main">
+            <div class="section-head-inline">
+              <div>
+                <span class="kicker" data-i18n="stars.kicker">OPEN SOURCE MOMENTUM</span>
+                <h2 data-i18n="stars.title">Star History</h2>
+              </div>
+              <a class="btn-solid" href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener" data-i18n="stars.cta">Star on GitHub</a>
+            </div>
+            <a class="star-chart-card" href="https://www.star-history.com/#wnzai/pixelpatch&Date" target="_blank" rel="noopener" aria-label="View wnzai/pixelpatch Star History chart">
+              <img
+                id="starHistoryImg"
+                src="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date"
+                alt="Star History chart for wnzai/pixelpatch"
+              />
+            </a>
+          </div>
+
+          <aside class="ecosystem-col">
+            <span class="kicker" data-i18n="eco.kicker">RELATED PROJECTS</span>
+            <h3 data-i18n="eco.title">Built in the same spirit</h3>
+            <div class="eco-list">
+              <a class="eco-item" href="https://github.com/qybaihe/skyphone" target="_blank" rel="noopener">
+                <div class="eco-head"><strong>qybaihe/skyphone</strong><span>skyphone.dev ↗</span></div>
+                <p data-i18n="eco.skyphone">Single-binary Rust CLI &amp; app to control Android by voice over WebRTC with ChatGPT Skydive.</p>
+              </a>
+              <a class="eco-item" href="https://github.com/qybaihe/mu" target="_blank" rel="noopener">
+                <div class="eco-head"><strong>qybaihe/mu</strong><span>usemu.dev ↗</span></div>
+                <p data-i18n="eco.mu">Hands 40 kinds of yes/no coding-agent decisions to a small model for fewer wasted tokens.</p>
+              </a>
+              <a class="eco-item" href="https://github.com/wnzai/magpie-rust" target="_blank" rel="noopener">
+                <div class="eco-head"><strong>wnzai/magpie-rust</strong><span>GitHub ↗</span></div>
+                <p data-i18n="eco.magpie">Ultra-light Rust bidirectional OpenAI ↔ Anthropic local gateway with per-task budgets &amp; loop guard.</p>
+              </a>
+              <a class="eco-item" href="https://github.com/wnzai/unrattle" target="_blank" rel="noopener">
+                <div class="eco-head"><strong>wnzai/unrattle</strong><span>unrattle.online ↗</span></div>
+                <p data-i18n="eco.unrattle">Transpile Anthropic's Rattle (.rt) into standard Rust Cargo projects in browser WASM or offline CLI.</p>
+              </a>
+            </div>
+          </aside>
         </div>
       </div>
     </section>
@@ -387,13 +527,13 @@
           <rect x="6" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" fill-opacity="0.42" />
           <rect x="17" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" />
         </svg>
-        <span><strong>PixelPatch</strong> · Dual-licensed under MIT OR Apache-2.0</span>
+        <span data-i18n="footer.license"><strong>PixelPatch</strong> · Dual-licensed under MIT OR Apache-2.0</span>
       </div>
       <div class="footer-links">
         <a href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener">GitHub</a>
-        <a href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener">Releases</a>
-        <a href="https://github.com/wnzai/pixelpatch#contributing" target="_blank" rel="noopener">Contributing</a>
-        <a href="https://github.com/wnzai/pixelpatch/blob/main/RELEASING.md" target="_blank" rel="noopener">Releasing</a>
+        <a href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener" data-i18n="nav.releases">Releases</a>
+        <a href="https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md" target="_blank" rel="noopener">中文 README</a>
+        <a href="https://github.com/wnzai/pixelpatch#contributing" target="_blank" rel="noopener" data-i18n="footer.contributing">Contributing</a>
       </div>
     </div>
   </footer>

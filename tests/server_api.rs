@@ -904,3 +904,91 @@ fn serve_cli_port_zero_prints_actual_port_and_busy_port_reports_address() {
         assert!(result.unwrap().starts_with(&format!("HTTP/1.1 {expected}")));
     }
 }
+
+fn tiny_process_request(origin: Option<&str>, fetch_site: Option<&str>) -> Request<Body> {
+    let png = generate_sample_png_bytes(32, 24).unwrap();
+    let b = "----CsrfBnd";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(
+        format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(&png);
+    payload.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+    let mut req = Request::builder()
+        .method("POST")
+        .uri("/api/process")
+        .header(header::HOST, "127.0.0.1:7860")
+        .header(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={b}"),
+        );
+    if let Some(origin) = origin {
+        req = req.header(header::ORIGIN, origin);
+    }
+    if let Some(site) = fetch_site {
+        req = req.header("sec-fetch-site", site);
+    }
+    req.body(Body::from(payload)).unwrap()
+}
+
+#[tokio::test]
+async fn web_rejects_cross_origin_posts_but_allows_studio_and_scripts() {
+    let app = build_router(AppState::default());
+
+    // A page on another local port can send a no-cors multipart POST; it must
+    // be refused before any pixels are processed.
+    for (origin, site) in [
+        (Some("http://localhost:8765"), None),
+        (Some("http://127.0.0.1:9999"), Some("same-site")),
+        (Some("https://evil.example"), Some("cross-site")),
+        (Some("null"), None),
+        (None, Some("cross-site")),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(tiny_process_request(origin, site))
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::FORBIDDEN,
+            "origin {origin:?} site {site:?}"
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(json["error"].as_str().unwrap().contains("not"), "{json}");
+    }
+
+    // The Studio page itself (same origin) and non-browser clients without an
+    // Origin header keep working.
+    for (origin, site) in [
+        (Some("http://127.0.0.1:7860"), Some("same-origin")),
+        (None, None),
+        (None, Some("none")),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(tiny_process_request(origin, site))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "origin {origin:?}");
+    }
+
+    // Read-only GETs are unaffected.
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .header(header::HOST, "127.0.0.1:7860")
+                .header(header::ORIGIN, "http://elsewhere.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+}

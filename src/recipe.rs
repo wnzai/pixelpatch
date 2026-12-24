@@ -36,7 +36,7 @@ pub enum ResizeFit {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
     /// Exposure adjustment in photographic stops (-4.0 to +4.0).
     Exposure { stops: f32 },
@@ -55,7 +55,7 @@ pub enum Operation {
         radius: f32,
     },
     /// Convert RGB to Rec. 709 grayscale while preserving alpha.
-    Grayscale,
+    Grayscale {},
     /// Histogram percentile stretch (clip_percent 0.0..=10.0).
     AutoLevel {
         #[serde(default = "default_clip_percent")]
@@ -98,7 +98,7 @@ impl Operation {
             Self::Saturation { .. } => "saturation",
             Self::Temperature { .. } => "temperature",
             Self::Sharpen { .. } => "sharpen",
-            Self::Grayscale => "grayscale",
+            Self::Grayscale {} => "grayscale",
             Self::AutoLevel { .. } => "auto_level",
             Self::Resize { .. } => "resize",
             Self::Crop { .. } => "crop",
@@ -118,7 +118,7 @@ impl Operation {
                 check_range("sharpen.amount", amount, 0.0, 3.0)?;
                 check_range("sharpen.radius", radius, 0.5, 5.0)
             }
-            Self::Grayscale => Ok(()),
+            Self::Grayscale {} => Ok(()),
             Self::AutoLevel { clip_percent } => {
                 check_range("auto_level.clip_percent", clip_percent, 0.0, 10.0)
             }
@@ -186,6 +186,7 @@ fn check_range(name: &'static str, value: f32, min: f32, max: f32) -> Result<()>
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Recipe {
     #[serde(default = "default_version")]
     pub version: u32,
@@ -223,6 +224,14 @@ impl Recipe {
     }
 
     pub fn from_json_str(raw: &str) -> Result<Self> {
+        // serde accepts a JSON array as a positional struct, which would turn
+        // `[]` into an empty recipe; a recipe file must be an object.
+        if !raw.trim_start().starts_with('{') {
+            return Err(PixelPatchError::InvalidRecipe(
+                "recipe must be a JSON object such as {\"version\": 1, \"operations\": [...]}"
+                    .into(),
+            ));
+        }
         let recipe: Self = serde_json::from_str(raw)?;
         recipe.validate()?;
         Ok(recipe)
@@ -366,7 +375,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 strip_metadata: true,
                 operations: vec![
                     Operation::AutoLevel { clip_percent: 2.5 },
-                    Operation::Grayscale,
+                    Operation::Grayscale {},
                     Operation::Exposure { stops: 0.18 },
                     Operation::Contrast { amount: 0.36 },
                     Operation::Sharpen {
@@ -406,7 +415,7 @@ pub fn builtin_presets() -> Vec<Preset> {
                 strip_metadata: true,
                 operations: vec![
                     Operation::AutoLevel { clip_percent: 1.2 },
-                    Operation::Grayscale,
+                    Operation::Grayscale {},
                     Operation::Contrast { amount: 0.22 },
                     Operation::Sharpen {
                         amount: 0.40,

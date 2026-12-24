@@ -61,7 +61,7 @@ fn alpha_channel_is_preserved_across_pixel_transforms() {
             radius: 1.0,
         },
         Operation::AutoLevel { clip_percent: 1.0 },
-        Operation::Grayscale,
+        Operation::Grayscale {},
     ];
 
     for op in ops {
@@ -95,7 +95,7 @@ fn deterministic_transforms_produce_expected_tonal_and_geometry_changes() {
     assert!(bright.report.after.mean_luminance > bright.report.before.mean_luminance);
 
     // Grayscale drives saturation to zero.
-    let gray_recipe = Recipe::new("Gray", vec![Operation::Grayscale]);
+    let gray_recipe = Recipe::new("Gray", vec![Operation::Grayscale {}]);
     let gray = process_bytes(&png_bytes, &gray_recipe, EncodeOptions::default()).unwrap();
     assert!(gray.report.after.mean_saturation < 0.001);
 
@@ -209,7 +209,7 @@ fn offline_intent_parser_handles_common_intents() {
         s3.recipe
             .operations
             .iter()
-            .any(|op| matches!(op, Operation::Grayscale))
+            .any(|op| matches!(op, Operation::Grayscale {}))
     );
     assert!(
         s3.recipe
@@ -294,7 +294,7 @@ fn offline_intent_parser_handles_chinese_keywords_and_mixed_prompts() {
         mono.recipe
             .operations
             .iter()
-            .any(|op| matches!(op, Operation::Grayscale))
+            .any(|op| matches!(op, Operation::Grayscale {}))
     );
 
     // 清理元数据 must not falsely trigger clean_product_photo.
@@ -579,7 +579,7 @@ fn pad_square_marketplace_document_presets_and_export_pack() {
             .recipe
             .operations
             .iter()
-            .any(|op| matches!(op, Operation::Grayscale))
+            .any(|op| matches!(op, Operation::Grayscale {}))
     );
 
     // Transparent pad_square preserves alpha.
@@ -1478,7 +1478,7 @@ fn intent_parser_platform_defaults_units_negations_conflicts_and_dedup_rationale
             .recipe
             .operations
             .iter()
-            .any(|op| matches!(op, Operation::Grayscale))
+            .any(|op| matches!(op, Operation::Grayscale {}))
     );
     let no_strip = suggest_recipe_offline("提亮，不要去元数据");
     assert!(!no_strip.recipe.strip_metadata);
@@ -2515,4 +2515,139 @@ fn ai_endpoint_garbage_or_unreachable_falls_back_with_clear_reason() {
     assert_eq!(refused["source"], "offline_rules");
     let reason = refused["fallback_reason"].as_str().unwrap();
     assert!(reason.contains("could not connect"), "{reason}");
+}
+
+#[test]
+fn recipe_rejects_misspelled_fields_and_non_object_json() {
+    // A typo used to be silently ignored and produced an unedited image.
+    for (raw, needle) in [
+        (
+            r#"{"version":1,"operation":[{"op":"grayscale"}]}"#,
+            "unknown field `operation`",
+        ),
+        (
+            r#"{"version":1,"operations":[{"op":"sharpen","amount":1,"radus":2}]}"#,
+            "unknown field `radus`",
+        ),
+        (
+            r#"{"version":1,"operations":[{"op":"exposure","stops":0.1,"stop":2}]}"#,
+            "unknown field `stop`",
+        ),
+        (
+            r#"{"version":1,"operations":[{"op":"grayscale","amount":1}]}"#,
+            "unknown field `amount`",
+        ),
+        ("[]", "must be a JSON object"),
+        ("  [1, null]", "must be a JSON object"),
+    ] {
+        let err = Recipe::from_json_str(raw).expect_err(raw).to_string();
+        assert!(err.contains(needle), "{raw} -> {err}");
+    }
+
+    // Every shipped example and built-in preset still parses.
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/examples")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "json") {
+            let raw = std::fs::read_to_string(&path).unwrap();
+            Recipe::from_json_str(&raw).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+    for preset in pixelpatch::recipe::builtin_presets() {
+        let json = preset.recipe.to_json_pretty().unwrap();
+        assert_eq!(Recipe::from_json_str(&json).unwrap(), preset.recipe);
+    }
+}
+
+#[test]
+fn cli_recipe_errors_are_printed_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("in.png");
+    std::fs::write(&input, generate_sample_png_bytes(64, 48).unwrap()).unwrap();
+    let recipe = dir.path().join("bad.json");
+    std::fs::write(&recipe, r#"{"version":1,"operations":[{"op":"exposure"}]}"#).unwrap();
+
+    let out = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .args(["apply", "-i"])
+        .arg(&input)
+        .arg("-o")
+        .arg(dir.path().join("out.png"))
+        .arg("-r")
+        .arg(&recipe)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        stderr.matches("missing field `stops`").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!dir.path().join("out.png").exists());
+}
+
+#[test]
+fn contact_sheet_paths_must_be_png() {
+    let dir = tempfile::tempdir().unwrap();
+    let input_dir = dir.path().join("in");
+    std::fs::create_dir(&input_dir).unwrap();
+    let input = input_dir.join("a.png");
+    std::fs::write(&input, generate_sample_png_bytes(96, 64).unwrap()).unwrap();
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let run = |args: &[&std::ffi::OsStr]| Command::new(bin).args(args).output().unwrap();
+    let os = |s: &str| std::ffi::OsString::from(s);
+
+    let sheet_jpg = dir.path().join("sheet.jpg");
+    let out = run(&[
+        &os("contact-sheet"),
+        &os("-i"),
+        input_dir.as_os_str(),
+        &os("-o"),
+        sheet_jpg.as_os_str(),
+    ]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("use a `.png` path"));
+    assert!(!sheet_jpg.exists());
+
+    let pack_dir = dir.path().join("pack");
+    let sheet_webp = pack_dir.join("sheet.webp");
+    let out = run(&[
+        &os("export-pack"),
+        &os("-i"),
+        input.as_os_str(),
+        &os("-o"),
+        pack_dir.as_os_str(),
+        &os("--contact-sheet"),
+        sheet_webp.as_os_str(),
+    ]);
+    assert!(!out.status.success());
+    // Rejected before any variant is written.
+    assert!(!pack_dir.exists());
+
+    let batch_out = dir.path().join("dist");
+    let out = run(&[
+        &os("batch"),
+        &os("-i"),
+        input_dir.as_os_str(),
+        &os("-o"),
+        batch_out.as_os_str(),
+        &os("--contact-sheet"),
+        dir.path().join("b.JPG").as_os_str(),
+    ]);
+    assert!(!out.status.success());
+    assert!(!batch_out.exists());
+
+    let sheet_png = dir.path().join("Sheet.PNG");
+    let out = run(&[
+        &os("contact-sheet"),
+        &os("-i"),
+        input_dir.as_os_str(),
+        &os("-o"),
+        sheet_png.as_os_str(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(std::fs::read(&sheet_png).unwrap().starts_with(b"\x89PNG"));
 }

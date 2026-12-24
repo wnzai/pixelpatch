@@ -87,7 +87,7 @@
       "privacy.p3":
         "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.",
       "privacy.p4":
-        "<strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding. Binding to a non-loopback address prints a network exposure warning.",
+        "<strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.",
       "scope.kicker": "HONEST SCOPE & LIMITATIONS",
       "scope.title": "Clear boundaries, no hype",
       "scope.s1":
@@ -200,7 +200,7 @@
       "privacy.p3":
         "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。",
       "privacy.p4":
-        "<strong>工作台访问</strong> — <code>serve --port 0</code> 打印实际端口。回环监听拒绝外部 Host，防止 DNS 重绑定。显式绑定非回环地址会提示网络可达。",
+        "<strong>工作台访问</strong> — <code>serve --port 0</code> 打印实际端口。回环监听拒绝外部 Host，防止 DNS 重绑定；来自其他来源（包括本机其他端口）的 API 写请求会被拒绝。显式绑定非回环地址会提示网络可达。",
       "scope.kicker": "清晰的能力边界",
       "scope.title": "不吹牛，诚实说明范围",
       "scope.s1":

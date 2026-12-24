@@ -414,6 +414,9 @@ pub fn write_export_pack_with_audit(
     audit_policy_id: &str,
     audit_policy: &AuditPolicy,
 ) -> Result<ExportPackSummary> {
+    if let Some(sheet) = contact_sheet_path {
+        crate::contact_sheet::check_contact_sheet_path(sheet)?;
+    }
     let bytes =
         std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let stem = input_path

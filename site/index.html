@@ -513,7 +513,7 @@
               <li data-i18n="privacy.p1"><strong>Zero pixel uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in local Rust memory.</li>
               <li data-i18n="privacy.p2"><strong>Metadata and animation</strong> — <code>--keep-metadata</code> preserves metadata on unchanged same-format files. Re-encoding strips it and warns when this option is set. Animated inputs yield the first frame with a warning when re-encoded.</li>
               <li data-i18n="privacy.p3"><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.</li>
-              <li data-i18n="privacy.p4"><strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding. Binding to a non-loopback address prints a network exposure warning.</li>
+              <li data-i18n="privacy.p4"><strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.</li>
             </ul>
           </div>
           <div class="privacy-card">

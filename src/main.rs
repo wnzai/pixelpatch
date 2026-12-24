@@ -280,7 +280,7 @@ struct AuditArgs {
     #[arg(long)]
     min_height: Option<u32>,
 
-    /// Fail audit if embedded EXIF/XMP/IPTC/PNG text metadata is detected (enabled by default; pass --allow-metadata to skip).
+    /// Do not fail images that still contain EXIF/XMP/IPTC/PNG text metadata (by default the audit fails them).
     #[arg(long)]
     allow_metadata: bool,
 
@@ -1136,6 +1136,7 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
             args.output.display()
         );
     }
+    pixelpatch::contact_sheet::check_contact_sheet_path(&args.output)?;
     if !(1..=8).contains(&args.columns) {
         bail!(
             "invalid --columns {}; expected an integer in 1..=8",
@@ -1506,7 +1507,7 @@ async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<Resolv
         recipe.operations.push(Operation::Brightness { delta });
     }
     if flags.grayscale {
-        recipe.operations.push(Operation::Grayscale);
+        recipe.operations.push(Operation::Grayscale {});
     }
     if let Some(amount) = flags.contrast {
         recipe.operations.push(Operation::Contrast { amount });

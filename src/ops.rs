@@ -589,7 +589,7 @@ pub fn apply_operation(img: &RgbaImage, op: &Operation) -> Result<RgbaImage> {
         Operation::Saturation { amount } => Ok(apply_saturation(img, amount)),
         Operation::Temperature { shift } => Ok(apply_temperature(img, shift)),
         Operation::Sharpen { amount, radius } => Ok(apply_sharpen(img, amount, radius)),
-        Operation::Grayscale => Ok(apply_grayscale(img)),
+        Operation::Grayscale {} => Ok(apply_grayscale(img)),
         Operation::AutoLevel { clip_percent } => Ok(apply_auto_level(img, clip_percent)),
         Operation::Resize { width, height, fit } => apply_resize(img, width, height, fit),
         Operation::Crop {

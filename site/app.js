@@ -247,8 +247,8 @@
     cargo: {
       cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.4",
       note: {
-        en: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
-        zh: "直接从源码原生编译（需 Rust 1.85+），零 C 工具链依赖。",
+        en: "Builds natively from audited Rust source (requires Rust 1.88+). Zero C toolchain needed.",
+        zh: "直接从源码原生编译（需 Rust 1.88+），零 C 工具链依赖。",
       },
     },
   };

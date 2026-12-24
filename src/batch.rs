@@ -61,6 +61,21 @@ pub struct BatchSummary {
     pub audit: Option<AuditSummary>,
 }
 
+/// Key used to detect two batch jobs that would write the same file.
+///
+/// The default filesystems on macOS (APFS) and Windows (NTFS) ignore case, so
+/// `Photo.png` and `photo.jpg` both land on one `photo.jpg`. Comparing raw
+/// paths there would let the second job overwrite or skip the first job's
+/// output, and an in-place batch would overwrite a different original.
+fn collision_key(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        raw.to_lowercase()
+    } else {
+        raw.into_owned()
+    }
+}
+
 pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary> {
     run_batch_with_audit(options, recipe, "balanced", &AuditPolicy::default())
 }
@@ -133,7 +148,7 @@ pub fn run_batch_with_audit(
     let mut jobs = Vec::with_capacity(files.len());
     let source_paths: std::collections::HashSet<_> = files
         .iter()
-        .map(|p| p.strip_prefix(&options.input_dir).unwrap_or(p))
+        .map(|p| collision_key(p.strip_prefix(&options.input_dir).unwrap_or(p)))
         .collect();
     for input in &files {
         let rel = input.strip_prefix(&options.input_dir).unwrap_or(input);
@@ -144,8 +159,11 @@ pub fn run_batch_with_audit(
             output.set_extension("png");
         }
         let dest = output.strip_prefix(&options.output_dir).unwrap_or(&output);
-        if !destinations.insert(output.clone())
-            || (canon_in == canon_out && rel != dest && source_paths.contains(dest))
+        let dest_key = collision_key(dest);
+        if !destinations.insert(collision_key(&output))
+            || (canon_in == canon_out
+                && collision_key(rel) != dest_key
+                && source_paths.contains(&dest_key))
         {
             return Err(PixelPatchError::BatchConflict(format!(
                 "multiple files would overwrite {} during batch conversion",

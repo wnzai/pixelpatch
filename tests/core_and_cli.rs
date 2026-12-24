@@ -2651,3 +2651,93 @@ fn contact_sheet_paths_must_be_png() {
     );
     assert!(std::fs::read(&sheet_png).unwrap().starts_with(b"\x89PNG"));
 }
+
+fn png_chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = (data.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc_input = kind.to_vec();
+    crc_input.extend_from_slice(data);
+    out.extend_from_slice(&crc32_ieee(&crc_input).to_be_bytes());
+    out
+}
+
+/// A PNG header that declares `width`x`height` RGB pixels and carries no pixel data.
+fn png_header_only(width: u32, height: u32) -> Vec<u8> {
+    let mut ihdr = width.to_be_bytes().to_vec();
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    png.extend(png_chunk(b"IHDR", &ihdr));
+    png.extend(png_chunk(b"IDAT", &[]));
+    png.extend(png_chunk(b"IEND", &[]));
+    png
+}
+
+#[test]
+fn decode_rejects_images_over_the_pixel_cap_before_allocating() {
+    // 400 MP declared in under 100 bytes. Without the cap a valid file like
+    // this (1.1 MB of zeros once compressed) drove the CLI to 5 GB RSS and
+    // two Studio batch uploads to 8.9 GB.
+    let err = decode_rgba(&png_header_only(20_000, 20_000))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("20000x20000"), "{err}");
+    assert!(err.contains("at most 200 MP"), "{err}");
+
+    // A wide panorama under the pixel cap still reaches the pixel decoder,
+    // which reports the missing data instead of the size cap.
+    let err = decode_rgba(&png_header_only(30_000, 2_000))
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains("at most 200 MP"), "{err}");
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn batch_detects_outputs_that_differ_only_in_case() {
+    // APFS and NTFS ignore case: `Photo.png` -> `Photo.jpg` and `photo.jpg`
+    // are one file. Before the fix the second job was "skipped" against the
+    // first job's output, and an in-place --overwrite run replaced the
+    // unrelated original `photo.jpg`.
+    let tmp = tempfile::tempdir().unwrap();
+    let in_dir = tmp.path().join("in");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    std::fs::write(
+        in_dir.join("Photo.png"),
+        generate_sample_png_bytes(96, 72).unwrap(),
+    )
+    .unwrap();
+    let jpeg = encode_image(
+        &generate_sample_photo(120, 80),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap()
+    .0;
+    std::fs::write(in_dir.join("photo.jpg"), &jpeg).unwrap();
+    let recipe = find_preset("clean-product").unwrap().recipe;
+
+    for (output_dir, overwrite) in [(tmp.path().join("out"), false), (in_dir.clone(), true)] {
+        let err = run_batch(
+            &BatchOptions {
+                input_dir: in_dir.clone(),
+                output_dir,
+                recursive: false,
+                overwrite,
+                format_override: Some(OutputFormat::Jpeg),
+                jpeg_quality: 90,
+                target_max_bytes: None,
+                contact_sheet: None,
+            },
+            &recipe,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("multiple files would overwrite"), "{err}");
+    }
+    assert_eq!(std::fs::read(in_dir.join("photo.jpg")).unwrap(), jpeg);
+}

@@ -17,7 +17,7 @@
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0A0A0A.svg)](#开源协议)
-[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-0A0A0A.svg)](https://www.rust-lang.org/)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-0A0A0A.svg)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-0A0A0A.svg)](#支持平台与已知边界)
 [![Zero Upload](https://img.shields.io/badge/pixels-100%25%20localhost-0A0A0A.svg)](#隐私与安全边界)
 
@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | 
 irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 ```
 
-**源码编译（Rust 1.85+，无需 C 工具链）**：
+**源码编译（Rust 1.88+，无需 C 工具链）**：
 
 ```sh
 cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.4
@@ -229,7 +229,7 @@ python3 scripts/benchmark.py
 ## 支持平台与已知边界
 
 - **预编译目标**：`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`（社区未签名二进制，通过 SHA-256 校验；也支持 `cargo install` 从源码编译）。
-- **输入格式**：PNG、JPEG、WebP、BMP、GIF。不解码 HEIC/HEIF 与 AVIF（iPhone 默认格式），会报错并提示先转成 JPEG；`batch` 会把它们计为失败，不会悄悄忽略。
+- **输入格式**：PNG、JPEG、WebP、BMP、GIF。不解码 HEIC/HEIF 与 AVIF（iPhone 默认格式），会报错并提示先转成 JPEG；`batch` 会把它们计为失败，不会悄悄忽略。超过 2 亿像素（例如 20000×20000）的图片会在解码前被拒绝，并提示先缩小，避免体积很小但高度压缩的文件耗尽内存。
 - **WebP 无损模式**：为保持零 C 依赖编译，当前 WebP 编码使用纯 Rust `image-webp` 无损模式。 动图重新编码时只处理首帧并提示。
 - **浏览器批处理上限**：Web 端 `/api/batch` 与 `/api/audit` 单次上限 24 张；海量目录请使用 `pixelpatch batch` 或 `pixelpatch audit` CLI。
 - **不吹牛的诚实能力边界（`unsupported_hints`）**：不包含 AI 人像抠图、证件照换底色、文生图/重绘、图层蒙版或 PSD 编辑。当用户输入 `证件照换蓝底` 等超出确定性引擎范围的需求时，PixelPatch 会直接给出 `unsupported_hints` 诚实提示并禁用应用按钮，绝不胡改像素：

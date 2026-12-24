@@ -165,6 +165,40 @@ async function check(page, url) {
   assert.match(heicMsg, /Convert it to JPEG/);
 }
 
+// Studio follows the system light/dark setting until the user picks one,
+// then remembers that choice across reloads.
+async function checkTheme(browser, url) {
+  const theme = page => page.evaluate(() => document.documentElement.dataset.theme);
+  const context = await browser.newContext({colorScheme: "dark"});
+  const page = await context.newPage();
+  await page.goto(url);
+  assert.equal(await theme(page), "dark");
+  assert.equal(await page.locator("#studioThemeLabel").innerText(), "Light");
+  await page.emulateMedia({colorScheme: "light"});
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await page.emulateMedia({colorScheme: "dark"});
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
+
+  await page.locator("#studioThemeBtn").click();
+  assert.equal(await theme(page), "light");
+  await page.reload();
+  assert.equal(await theme(page), "light");
+  await page.emulateMedia({colorScheme: "light"});
+  await page.emulateMedia({colorScheme: "dark"});
+  assert.equal(await theme(page), "light");
+  assert.equal(await page.locator("#studioThemeLabel").innerText(), "Dark");
+  await page.goto(url + "?theme=dark");
+  assert.equal(await theme(page), "dark");
+  await context.close();
+
+  const light = await browser.newContext({colorScheme: "light"});
+  const lightPage = await light.newPage();
+  await lightPage.goto(url);
+  assert.equal(await theme(lightPage), "light");
+  await light.close();
+  console.log("theme follows system and remembers manual choice");
+}
+
 async function main() {
   const server = spawn(process.argv[2] || "target/release/pixelpatch", ["serve", "--port", "0"]);
   let browser;
@@ -173,6 +207,7 @@ async function main() {
     const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     browser = await chromium.launch({headless: true});
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
+    await checkTheme(browser, url);
   } finally {
     await browser?.close();
     server.kill();

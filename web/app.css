@@ -1368,6 +1368,17 @@ kbd {
   color: var(--ink-secondary);
 }
 
+.suggestion-hints {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--warn-ink);
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  border-radius: var(--radius-sm);
+  padding: 7px 8px;
+  margin-bottom: 8px;
+}
+
 .suggestion-fallback {
   font-size: 11px;
   color: var(--ink-secondary);

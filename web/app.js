@@ -11,6 +11,7 @@
   const state = {
     sourceBlob: null,
     sourceName: "sample",
+    sourceFilename: "sample.png",
     sourceUrl: null,
     sourceWidth: 0,
     sourceHeight: 0,
@@ -34,6 +35,8 @@
     savedViewModeBeforePeek: null,
     debounceTimer: null,
     historyCommitTimer: null,
+    processAbortController: null,
+    processSeq: 0,
     lastReport: null,
     lastPackData: null,
     lastPackFilter: "all",
@@ -87,6 +90,7 @@
     suggestionSource: document.getElementById("suggestionSource"),
     suggestionRationale: document.getElementById("suggestionRationale"),
     suggestionTags: document.getElementById("suggestionTags"),
+    suggestionHints: document.getElementById("suggestionHints"),
     suggestionFallback: document.getElementById("suggestionFallback"),
     applySuggestionBtn: document.getElementById("applySuggestionBtn"),
     dismissSuggestionBtn: document.getElementById("dismissSuggestionBtn"),
@@ -175,6 +179,8 @@
     ctrlResizeH: document.getElementById("ctrlResizeH"),
     ctrlPadSquare: document.getElementById("ctrlPadSquare"),
     ctrlPadPercent: document.getElementById("ctrlPadPercent"),
+    ctrlTargetKb: document.getElementById("ctrlTargetKb"),
+    ctrlJpegQuality: document.getElementById("ctrlJpegQuality"),
     valExposure: document.getElementById("valExposure"),
     valBrightness: document.getElementById("valBrightness"),
     valContrast: document.getElementById("valContrast"),
@@ -449,8 +455,42 @@
         setSurface("batch");
         setBatchFiles(files);
       } else if (files[0]) {
+        if (state.surface !== "single") {
+          setSurface("single");
+        }
         loadImageFile(files[0]);
       }
+    });
+
+    // Global clipboard image paste (Cmd/Ctrl+V)
+    window.addEventListener("paste", (e) => {
+      const dt = e.clipboardData;
+      if (!dt) return;
+      let imageFile = null;
+      if (dt.items && dt.items.length > 0) {
+        for (const item of dt.items) {
+          if (item.kind === "file" && item.type && item.type.startsWith("image/")) {
+            imageFile = item.getAsFile();
+            if (imageFile) break;
+          }
+        }
+      }
+      if (!imageFile && dt.files && dt.files.length > 0) {
+        for (const f of dt.files) {
+          if (f.type && f.type.startsWith("image/")) {
+            imageFile = f;
+            break;
+          }
+        }
+      }
+      if (!imageFile) return;
+      e.preventDefault();
+      if (state.surface !== "single") {
+        setSurface("single");
+      }
+      const ext = (imageFile.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      const name = imageFile.name && imageFile.name.trim() ? imageFile.name : `pasted-image.${ext}`;
+      loadImageFile(imageFile, name, "Pasted image from clipboard");
     });
 
     // Global keyboard shortcuts: Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
@@ -522,16 +562,27 @@
 
     els.applySuggestionBtn.addEventListener("click", () => {
       if (!state.pendingSuggestion) return;
-      state.recipe = structuredClone(state.pendingSuggestion.recipe);
+      const suggestion = state.pendingSuggestion;
+      state.recipe = structuredClone(suggestion.recipe);
       state.activePresetId = null;
-      const label = `Suggestion: ${state.pendingSuggestion.prompt.slice(0, 28) || "Recipe"}`;
+      if (suggestion.suggested_target_kb) {
+        els.ctrlTargetKb.value = String(suggestion.suggested_target_kb);
+      }
+      if (suggestion.suggested_format && ["png", "jpeg", "webp"].includes(suggestion.suggested_format)) {
+        els.exportFormat.value = suggestion.suggested_format;
+      }
+      const label = `Suggestion: ${suggestion.prompt.slice(0, 28) || "Recipe"}`;
       els.suggestionBox.classList.add("hidden");
       state.pendingSuggestion = null;
       pushHistory(label, state.recipe, null);
       renderPresets();
       syncControlsFromRecipe();
       renderPipeline();
-      logActivity("Applied suggested recipe");
+      logActivity(
+        suggestion.suggested_target_kb
+          ? `Applied suggested recipe (target <= ${suggestion.suggested_target_kb} KB)`
+          : "Applied suggested recipe"
+      );
       scheduleProcess(true);
     });
 
@@ -667,6 +718,10 @@
     });
 
     els.exportFormat.addEventListener("change", () => scheduleProcess(true));
+    els.ctrlTargetKb.addEventListener("input", () => scheduleProcess(false));
+    els.ctrlTargetKb.addEventListener("change", () => scheduleProcess(true));
+    els.ctrlJpegQuality.addEventListener("input", () => scheduleProcess(false));
+    els.ctrlJpegQuality.addEventListener("change", () => scheduleProcess(true));
     els.exportBtn.addEventListener("click", exportImage);
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
@@ -723,8 +778,14 @@
       const files = Array.from(e.target.files || []);
       e.target.value = "";
       if (files.length > 0) {
+        const truncated = files.length > 24;
         state.auditFiles = files.slice(0, 24);
-        els.auditQueueInfo.textContent = `Selected ${state.auditFiles.length} local file(s) for read-only audit: ${state.auditFiles.map((f) => f.name).join(", ")}`;
+        els.auditQueueInfo.textContent = truncated
+          ? `Selected first 24 of ${files.length} files for read-only audit (web limit: 24; use CLI for larger folders): ${state.auditFiles.map((f) => f.name).join(", ")}`
+          : `Selected ${state.auditFiles.length} local file(s) for read-only audit: ${state.auditFiles.map((f) => f.name).join(", ")}`;
+        if (truncated) {
+          showToast(`Selected first 24 of ${files.length} files (web limit: 24)`);
+        }
         els.runStandaloneAuditBtn.disabled = false;
       }
     });
@@ -810,10 +871,29 @@
     if (els.auditProfileSelect.value) {
       form.append("audit_profile", els.auditProfileSelect.value);
     }
-    const maxKb = els.auditMaxKbInput.value.trim();
-    if (maxKb) {
-      form.append("max_kb", maxKb);
+    const maxKbRaw = els.auditMaxKbInput.value.trim();
+    if (maxKbRaw) {
+      const parsed = parseInt(maxKbRaw, 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 50000) {
+        throw new Error("Audit Max KB must be an integer between 1 and 50000.");
+      }
+      form.append("max_kb", String(parsed));
     }
+  }
+
+  function getValidatedCompressionParams() {
+    const qRaw = parseInt(els.ctrlJpegQuality.value, 10);
+    const quality = Number.isFinite(qRaw) ? Math.min(100, Math.max(1, qRaw)) : 90;
+    const kbRaw = els.ctrlTargetKb.value.trim();
+    let targetKb = null;
+    if (kbRaw !== "") {
+      const parsed = parseInt(kbRaw, 10);
+      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 50000) {
+        throw new Error("Target Max Size (KB) must be an integer between 1 and 50000.");
+      }
+      targetKb = parsed;
+    }
+    return { quality, targetKb };
   }
 
   async function requestSuggestion(prompt) {
@@ -845,6 +925,31 @@
         span.textContent = formatOpLabel(op);
         els.suggestionTags.appendChild(span);
       });
+      if (suggestion.suggested_target_kb) {
+        const span = document.createElement("span");
+        span.className = "tag";
+        const fmt = (suggestion.suggested_format || "jpeg").toUpperCase();
+        span.textContent = `target <= ${suggestion.suggested_target_kb} KB (${fmt})`;
+        els.suggestionTags.appendChild(span);
+      }
+
+      const hints = suggestion.unsupported_hints || [];
+      if (hints.length > 0) {
+        els.suggestionHints.textContent = hints.join(" ");
+        els.suggestionHints.classList.remove("hidden");
+      } else {
+        els.suggestionHints.textContent = "";
+        els.suggestionHints.classList.add("hidden");
+      }
+
+      const nothingApplicable =
+        (suggestion.recipe.operations || []).length === 0 &&
+        !suggestion.suggested_target_kb &&
+        (suggestion.matched_intents || []).length === 0 &&
+        hints.length > 0;
+      els.applySuggestionBtn.disabled = nothingApplicable;
+      els.applySuggestionBtn.textContent = nothingApplicable ? "Unsupported" : "Apply Suggestion";
+
       if (suggestion.fallback_reason) {
         els.suggestionFallback.textContent = suggestion.fallback_reason;
         els.suggestionFallback.classList.remove("hidden");
@@ -865,38 +970,58 @@
       if (!res.ok) throw new Error("Failed to load sample");
       const blob = await res.blob();
       clearError();
-      await setSourceImage(blob, "pixelpatch-studio-sample.png");
-      logActivity("Loaded deterministic studio sample PNG");
+      const ok = await setSourceImage(blob, "pixelpatch-studio-sample.png");
+      if (ok) {
+        logActivity("Loaded deterministic studio sample PNG");
+      }
     } catch (err) {
       showError(err.message);
     }
   }
 
-  async function loadImageFile(file) {
-    clearError();
-    await setSourceImage(file, file.name);
-    logActivity(`Opened local file: ${file.name} (${formatBytes(file.size)})`);
+  async function loadImageFile(file, displayName = null, toastMessage = null) {
+    const filename = displayName || file.name || "image.png";
+    const ok = await setSourceImage(file, filename);
+    if (ok) {
+      clearError();
+      logActivity(`Opened local file: ${filename} (${formatBytes(file.size)})`);
+      if (toastMessage) {
+        showToast(toastMessage);
+      }
+    }
   }
 
   async function setSourceImage(blob, filename) {
-    state.sourceBlob = blob;
-    state.sourceName = filename.replace(/\.[^.]+$/, "") || "image";
+    const tempUrl = URL.createObjectURL(blob);
+    let dims;
+    try {
+      dims = await new Promise((resolve, reject) => {
+        const probe = new Image();
+        probe.onload = () => {
+          if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
+            resolve({ width: probe.naturalWidth, height: probe.naturalHeight });
+          } else {
+            reject(new Error(`Unsupported or corrupted image file: ${filename}`));
+          }
+        };
+        probe.onerror = () => reject(new Error(`Unsupported or corrupted image file: ${filename}`));
+        probe.src = tempUrl;
+      });
+    } catch (err) {
+      URL.revokeObjectURL(tempUrl);
+      showError(err.message || "Unsupported or corrupted image file");
+      return false;
+    }
+
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
-    state.sourceUrl = URL.createObjectURL(blob);
+    state.sourceBlob = blob;
+    state.sourceFilename = filename;
+    state.sourceName = filename.replace(/\.[^.]+$/, "") || "image";
+    state.sourceUrl = tempUrl;
+    state.sourceWidth = dims.width;
+    state.sourceHeight = dims.height;
 
-    await new Promise((resolve, reject) => {
-      els.beforeImg.onload = () => {
-        state.sourceWidth = els.beforeImg.naturalWidth;
-        state.sourceHeight = els.beforeImg.naturalHeight;
-        resolve();
-      };
-      els.beforeImg.onerror = () => reject(new Error("Unsupported or corrupted image file"));
-      els.beforeImg.src = state.sourceUrl;
-    }).catch((err) => {
-      showError(err.message);
-      throw err;
-    });
-
+    els.beforeImg.src = state.sourceUrl;
     els.afterImg.src = state.sourceUrl;
     els.emptyStage.classList.add("hidden");
     els.compareViewport.classList.remove("hidden");
@@ -904,6 +1029,7 @@
     els.fileMeta.textContent = `${filename} · ${state.sourceWidth}×${state.sourceHeight} · ${formatBytes(blob.size)}`;
     updateComparisonView();
     scheduleProcess(true);
+    return true;
   }
 
   function onControlsChanged() {
@@ -922,7 +1048,15 @@
   }
 
   function rebuildRecipeFromControls() {
+    const prevOps = state.recipe.operations || [];
+    const prevCrops = prevOps.filter((o) => o.op === "crop");
+    const prevAutoLevel = prevOps.find((o) => o.op === "auto_level");
+    const prevSharpen = prevOps.find((o) => o.op === "sharpen");
+    const prevPad = prevOps.find((o) => o.op === "pad_square");
+
     const ops = [];
+    prevCrops.forEach((c) => ops.push(structuredClone(c)));
+
     const aspect = els.ctrlAspect.value;
     if (aspect) {
       const [aw, ah] = aspect.split(":").map(Number);
@@ -943,7 +1077,7 @@
     }
 
     if (els.ctrlAutoLevel.checked) {
-      ops.push({ op: "auto_level", clip_percent: 1.0 });
+      ops.push({ op: "auto_level", clip_percent: prevAutoLevel?.clip_percent ?? 1.0 });
     }
 
     const exp = parseFloat(els.ctrlExposure.value);
@@ -972,7 +1106,7 @@
 
     const shp = parseFloat(els.ctrlSharpen.value);
     els.valSharpen.textContent = shp.toFixed(2);
-    if (shp > 0.001) ops.push({ op: "sharpen", amount: shp, radius: 1.1 });
+    if (shp > 0.001) ops.push({ op: "sharpen", amount: shp, radius: prevSharpen?.radius ?? 1.1 });
 
     const padSz = parseInt(els.ctrlPadSquare.value, 10);
     const padPct = parseFloat(els.ctrlPadPercent.value);
@@ -981,7 +1115,7 @@
         op: "pad_square",
         size: padSz,
         padding_percent: Number.isFinite(padPct) ? Math.min(35, Math.max(0, padPct)) : 8.0,
-        background: [255, 255, 255, 255],
+        background: prevPad?.background ? [...prevPad.background] : [255, 255, 255, 255],
       });
     }
 
@@ -1020,9 +1154,17 @@
         case "sharpen": els.ctrlSharpen.value = op.amount; break;
         case "auto_level": els.ctrlAutoLevel.checked = true; break;
         case "grayscale": els.ctrlGrayscale.checked = true; break;
-        case "center_crop":
-          els.ctrlAspect.value = `${op.aspect_w}:${op.aspect_h}`;
+        case "center_crop": {
+          const val = `${op.aspect_w}:${op.aspect_h}`;
+          if (!Array.from(els.ctrlAspect.options).some((opt) => opt.value === val)) {
+            const customOpt = document.createElement("option");
+            customOpt.value = val;
+            customOpt.textContent = `${val} Custom`;
+            els.ctrlAspect.appendChild(customOpt);
+          }
+          els.ctrlAspect.value = val;
           break;
+        }
         case "resize":
           els.ctrlResizeW.value = op.width || "";
           els.ctrlResizeH.value = op.height || "";
@@ -1095,21 +1237,39 @@
   function scheduleProcess(immediate) {
     if (!state.sourceBlob) return;
     clearTimeout(state.debounceTimer);
-    state.debounceTimer = setTimeout(runProcess, immediate ? 10 : 120);
+    const largeImage = Math.max(state.sourceWidth, state.sourceHeight) >= 2400;
+    const delay = immediate ? 10 : largeImage ? 260 : 120;
+    state.debounceTimer = setTimeout(runProcess, delay);
   }
 
   async function runProcess() {
     if (!state.sourceBlob) return;
+    if (state.processAbortController) {
+      state.processAbortController.abort();
+    }
+    const controller = new AbortController();
+    state.processAbortController = controller;
+    const seq = ++state.processSeq;
+
     els.applyStateBadge.textContent = "RUNNING";
     try {
+      const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
-      form.append("image", state.sourceBlob, `${state.sourceName}.png`);
+      form.append("image", state.sourceBlob, state.sourceFilename || `${state.sourceName}.png`);
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("format", els.exportFormat.value);
-      form.append("quality", "90");
+      form.append("quality", String(quality));
+      if (targetKb !== null) {
+        form.append("target_kb", String(targetKb));
+      }
 
-      const res = await fetch("/api/process", { method: "POST", body: form });
+      const res = await fetch("/api/process", {
+        method: "POST",
+        body: form,
+        signal: controller.signal,
+      });
       const data = await res.json();
+      if (seq !== state.processSeq) return;
       if (!res.ok) throw new Error(data.error || "Processing failed");
 
       clearError();
@@ -1118,8 +1278,14 @@
       renderReport(data.report);
       els.applyStateBadge.textContent = "APPLIED";
     } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (seq !== state.processSeq) return;
       els.applyStateBadge.textContent = "ERROR";
       showError(err.message);
+    } finally {
+      if (state.processAbortController === controller) {
+        state.processAbortController = null;
+      }
     }
   }
 
@@ -1200,11 +1366,15 @@
   async function exportImage() {
     if (!state.sourceBlob) return;
     try {
+      const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
-      form.append("image", state.sourceBlob, `${state.sourceName}.png`);
+      form.append("image", state.sourceBlob, state.sourceFilename || `${state.sourceName}.png`);
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("format", els.exportFormat.value);
-      form.append("quality", "92");
+      form.append("quality", String(quality));
+      if (targetKb !== null) {
+        form.append("target_kb", String(targetKb));
+      }
       form.append("filename", state.sourceName);
 
       const res = await fetch("/api/export", { method: "POST", body: form });
@@ -1223,7 +1393,7 @@
       a.remove();
       URL.revokeObjectURL(url);
       logActivity(`Exported ${a.download} (${formatBytes(blob.size)})`);
-      showToast(`Exported ${a.download}`);
+      showToast(`Exported ${a.download} (${formatBytes(blob.size)})`);
     } catch (err) {
       showError(err.message);
     }
@@ -1337,8 +1507,14 @@
   }
 
   function setBatchFiles(files) {
+    const truncated = files.length > 24;
     state.batchFiles = files.slice(0, 24);
-    els.batchQueueInfo.textContent = `Queued ${state.batchFiles.length} local file(s): ${state.batchFiles.map((f) => f.name).join(", ")}`;
+    els.batchQueueInfo.textContent = truncated
+      ? `Queued first 24 of ${files.length} files (web limit: 24; use CLI for larger folders): ${state.batchFiles.map((f) => f.name).join(", ")}`
+      : `Queued ${state.batchFiles.length} local file(s): ${state.batchFiles.map((f) => f.name).join(", ")}`;
+    if (truncated) {
+      showToast(`Queued first 24 of ${files.length} files (web limit: 24)`);
+    }
     els.runWebBatchBtn.disabled = state.batchFiles.length === 0;
   }
 
@@ -1347,11 +1523,15 @@
     els.runWebBatchBtn.disabled = true;
     els.runWebBatchBtn.textContent = "Running...";
     try {
+      const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
       state.batchFiles.forEach((f) => form.append("images", f, f.name));
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("format", els.exportFormat.value);
-      form.append("quality", "90");
+      form.append("quality", String(quality));
+      if (targetKb !== null) {
+        form.append("target_kb", String(targetKb));
+      }
       appendAuditParams(form);
 
       const res = await fetch("/api/batch", { method: "POST", body: form });

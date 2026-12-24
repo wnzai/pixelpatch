@@ -186,8 +186,8 @@ async fn validate_recipe_handler(body: String) -> Response {
 }
 
 async fn sample_handler() -> Response {
-    match generate_sample_png_bytes(760, 500) {
-        Ok(bytes) => (
+    match tokio::task::spawn_blocking(|| generate_sample_png_bytes(760, 500)).await {
+        Ok(Ok(bytes)) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
                 (header::CACHE_CONTROL, "no-store"),
@@ -195,7 +195,11 @@ async fn sample_handler() -> Response {
             bytes,
         )
             .into_response(),
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Ok(Err(err)) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("background task failed: {err}"),
+        ),
     }
 }
 
@@ -262,20 +266,32 @@ async fn process_handler(multipart: Multipart) -> Response {
     let options = EncodeOptions {
         format: parsed.format,
         jpeg_quality: parsed.quality,
+        target_max_bytes: parsed.target_max_bytes,
     };
 
-    match process_bytes(&parsed.image_bytes, &parsed.recipe, options) {
-        Ok(processed) => {
+    let image_bytes = parsed.image_bytes;
+    let recipe = parsed.recipe;
+    let recipe_for_resp = recipe.clone();
+
+    let result =
+        tokio::task::spawn_blocking(move || process_bytes(&image_bytes, &recipe, options)).await;
+
+    match result {
+        Ok(Ok(processed)) => {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&processed.encoded);
             Json(ProcessResponse {
                 image_base64: b64,
                 mime_type: processed.format.mime_type().to_string(),
                 report: processed.report,
-                recipe: parsed.recipe,
+                recipe: recipe_for_resp,
             })
             .into_response()
         }
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Ok(Err(err)) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("processing worker failed: {err}"),
+        ),
     }
 }
 
@@ -288,11 +304,19 @@ async fn export_handler(multipart: Multipart) -> Response {
     let options = EncodeOptions {
         format: parsed.format,
         jpeg_quality: parsed.quality,
+        target_max_bytes: parsed.target_max_bytes,
     };
 
-    match process_bytes(&parsed.image_bytes, &parsed.recipe, options) {
-        Ok(processed) => {
-            let stem = sanitize_filename(&parsed.filename_stem);
+    let image_bytes = parsed.image_bytes;
+    let recipe = parsed.recipe;
+    let filename_stem = parsed.filename_stem;
+
+    let result =
+        tokio::task::spawn_blocking(move || process_bytes(&image_bytes, &recipe, options)).await;
+
+    match result {
+        Ok(Ok(processed)) => {
+            let stem = sanitize_filename(&filename_stem);
             let filename = format!("{stem}-pixelpatch.{}", processed.format.extension());
             let mut resp = Response::new(axum::body::Body::from(processed.encoded));
             let headers = resp.headers_mut();
@@ -306,7 +330,11 @@ async fn export_handler(multipart: Multipart) -> Response {
             }
             resp
         }
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Ok(Err(err)) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("export worker failed: {err}"),
+        ),
     }
 }
 
@@ -412,16 +440,23 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
         _ => Recipe::default(),
     };
 
-    match render_export_pack_with_audit(
-        &bytes,
-        &filename_stem,
-        &recipe,
-        &template,
-        true,
-        &policy_id,
-        &policy,
-    ) {
-        Ok(rendered) => {
+    let policy_id_clone = policy_id.clone();
+    let policy_clone = policy.clone();
+    let pack_result = tokio::task::spawn_blocking(move || {
+        render_export_pack_with_audit(
+            &bytes,
+            &filename_stem,
+            &recipe,
+            &template,
+            true,
+            &policy_id_clone,
+            &policy_clone,
+        )
+    })
+    .await;
+
+    match pack_result {
+        Ok(Ok(rendered)) => {
             let audit = rendered
                 .summary
                 .audit
@@ -449,7 +484,11 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
             })
             .into_response()
         }
-        Err(err) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Ok(Err(err)) => api_error(StatusCode::BAD_REQUEST, err.to_string()),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("export pack worker failed: {err}"),
+        ),
     }
 }
 
@@ -487,6 +526,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
     let mut quality: u8 = 90;
+    let mut target_kb_raw: Option<String> = None;
     let mut audit_form = AuditFormOverrides::default();
 
     while let Some(field) = match multipart.next_field().await {
@@ -532,6 +572,13 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                     quality = q.clamp(1, 100);
                 }
             }
+            "target_kb" => {
+                if let Ok(text) = field.text().await
+                    && !text.trim().is_empty()
+                {
+                    target_kb_raw = Some(text.trim().to_string());
+                }
+            }
             _ => {
                 if let Ok(text) = field.text().await {
                     audit_form.capture(&name, &text);
@@ -546,6 +593,11 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
             "upload at least one image in the `images` multipart field".into(),
         );
     }
+
+    let target_max_bytes = match parse_target_kb_str(target_kb_raw.as_deref()) {
+        Ok(v) => v,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
+    };
 
     let (policy_id, policy) = match audit_form.resolve() {
         Ok(pair) => pair,
@@ -568,112 +620,123 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
         _ => OutputFormat::Png,
     };
 
-    let mut items = Vec::with_capacity(uploads.len());
-    let mut audit_items = Vec::with_capacity(uploads.len());
-    let mut sheet_images = Vec::new();
-    let mut succeeded = 0usize;
-    let mut failed = 0usize;
-    let mut total_before = 0usize;
-    let mut total_after = 0usize;
+    let batch_res = tokio::task::spawn_blocking(move || {
+        let mut items = Vec::with_capacity(uploads.len());
+        let mut audit_items = Vec::with_capacity(uploads.len());
+        let mut sheet_images = Vec::new();
+        let mut succeeded = 0usize;
+        let mut failed = 0usize;
+        let mut total_before = 0usize;
+        let mut total_after = 0usize;
 
-    for (idx, (fname, bytes)) in uploads.into_iter().enumerate() {
-        let stem = std::path::Path::new(&fname)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("image");
-        let output_filename = format!(
-            "{}-pixelpatch.{}",
-            sanitize_filename(stem),
-            format.extension()
-        );
-        let before_len = bytes.len();
-        let item_id = format!("batch-{}", idx + 1);
-        match process_bytes(
-            &bytes,
-            &recipe,
-            EncodeOptions {
-                format,
-                jpeg_quality: quality,
-            },
-        ) {
-            Ok(processed) => {
-                succeeded += 1;
-                total_before += before_len;
-                total_after += processed.encoded.len();
-                audit_items.push(audit_processed_item(
-                    item_id,
-                    &fname,
-                    &output_filename,
-                    &processed.image,
-                    &processed.report,
-                    &policy,
-                ));
-                sheet_images.push(processed.image);
-                items.push(WebBatchItem {
-                    filename: fname,
-                    output_filename,
-                    ok: true,
-                    mime_type: Some(format.mime_type().to_string()),
-                    image_base64: Some(
-                        base64::engine::general_purpose::STANDARD.encode(&processed.encoded),
-                    ),
-                    report: Some(processed.report),
-                    error: None,
-                });
-            }
-            Err(err) => {
-                failed += 1;
-                let msg = err.to_string();
-                audit_items.push(audit_failed_item(
-                    item_id,
-                    &fname,
-                    &output_filename,
-                    msg.clone(),
-                ));
-                items.push(WebBatchItem {
-                    filename: fname,
-                    output_filename,
-                    ok: false,
-                    mime_type: None,
-                    image_base64: None,
-                    report: None,
-                    error: Some(msg),
-                });
+        for (idx, (fname, bytes)) in uploads.into_iter().enumerate() {
+            let stem = std::path::Path::new(&fname)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("image");
+            let output_filename = format!(
+                "{}-pixelpatch.{}",
+                sanitize_filename(stem),
+                format.extension()
+            );
+            let before_len = bytes.len();
+            let item_id = format!("batch-{}", idx + 1);
+            match process_bytes(
+                &bytes,
+                &recipe,
+                EncodeOptions {
+                    format,
+                    jpeg_quality: quality,
+                    target_max_bytes,
+                },
+            ) {
+                Ok(processed) => {
+                    succeeded += 1;
+                    total_before += before_len;
+                    total_after += processed.encoded.len();
+                    audit_items.push(audit_processed_item(
+                        item_id,
+                        &fname,
+                        &output_filename,
+                        &processed.image,
+                        &processed.report,
+                        &policy,
+                    ));
+                    sheet_images.push(processed.image);
+                    items.push(WebBatchItem {
+                        filename: fname,
+                        output_filename,
+                        ok: true,
+                        mime_type: Some(format.mime_type().to_string()),
+                        image_base64: Some(
+                            base64::engine::general_purpose::STANDARD.encode(&processed.encoded),
+                        ),
+                        report: Some(processed.report),
+                        error: None,
+                    });
+                }
+                Err(err) => {
+                    failed += 1;
+                    let msg = err.to_string();
+                    audit_items.push(audit_failed_item(
+                        item_id,
+                        &fname,
+                        &output_filename,
+                        msg.clone(),
+                    ));
+                    items.push(WebBatchItem {
+                        filename: fname,
+                        output_filename,
+                        ok: false,
+                        mime_type: None,
+                        image_base64: None,
+                        report: None,
+                        error: Some(msg),
+                    });
+                }
             }
         }
-    }
 
-    let contact_sheet_base64 = if !sheet_images.is_empty() {
-        build_contact_sheet(
-            &sheet_images,
-            &ContactSheetOptions {
-                columns: sheet_images.len().min(4) as u32,
-                tile_size: 220,
-                padding: 14,
-                ..ContactSheetOptions::default()
-            },
-        )
-        .ok()
-        .map(|s| base64::engine::general_purpose::STANDARD.encode(&s.encoded_png))
-    } else {
-        None
-    };
+        let contact_sheet_base64 = if !sheet_images.is_empty() {
+            build_contact_sheet(
+                &sheet_images,
+                &ContactSheetOptions {
+                    columns: sheet_images.len().min(4) as u32,
+                    tile_size: 220,
+                    padding: 14,
+                    ..ContactSheetOptions::default()
+                },
+            )
+            .ok()
+            .map(|s| base64::engine::general_purpose::STANDARD.encode(&s.encoded_png))
+        } else {
+            None
+        };
 
-    let audit = summarize_audit(&policy_id, &policy, audit_items);
-    let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+        let audit = summarize_audit(&policy_id, &policy, audit_items);
+        let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
-    Json(WebBatchResponse {
-        total_files: items.len(),
-        succeeded,
-        failed,
-        total_bytes_before: total_before,
-        total_bytes_after: total_after,
-        total_duration_ms,
-        contact_sheet_base64,
-        audit,
-        items,
+        WebBatchResponse {
+            total_files: items.len(),
+            succeeded,
+            failed,
+            total_bytes_before: total_before,
+            total_bytes_after: total_after,
+            total_duration_ms,
+            contact_sheet_base64,
+            audit,
+            items,
+        }
     })
-    .into_response()
+    .await;
+
+    match batch_res {
+        Ok(resp) => Json(resp).into_response(),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("batch worker failed: {err}"),
+        ),
+    }
 }
 
 async fn audit_handler(mut multipart: Multipart) -> Response {
@@ -726,21 +789,31 @@ async fn audit_handler(mut multipart: Multipart) -> Response {
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
     };
 
-    let items = uploads
-        .into_iter()
-        .enumerate()
-        .map(|(idx, (fname, bytes))| {
-            audit_encoded_bytes(
-                format!("audit-{}", idx + 1),
-                &fname,
-                &fname,
-                &bytes,
-                &policy,
-            )
-        })
-        .collect();
+    let audit_res = tokio::task::spawn_blocking(move || {
+        let items = uploads
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (fname, bytes))| {
+                audit_encoded_bytes(
+                    format!("audit-{}", idx + 1),
+                    &fname,
+                    &fname,
+                    &bytes,
+                    &policy,
+                )
+            })
+            .collect();
+        summarize_audit(&policy_id, &policy, items)
+    })
+    .await;
 
-    Json(summarize_audit(&policy_id, &policy, items)).into_response()
+    match audit_res {
+        Ok(summary) => Json(summary).into_response(),
+        Err(err) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("audit worker failed: {err}"),
+        ),
+    }
 }
 
 #[derive(Default)]
@@ -841,6 +914,7 @@ struct ParsedProcessRequest {
     recipe: Recipe,
     format: OutputFormat,
     quality: u8,
+    target_max_bytes: Option<usize>,
     filename_stem: String,
 }
 
@@ -851,6 +925,7 @@ async fn parse_process_multipart(
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
     let mut quality: u8 = 90;
+    let mut target_kb_raw: Option<String> = None;
     let mut filename_stem = "image".to_string();
 
     while let Some(field) = multipart
@@ -899,6 +974,13 @@ async fn parse_process_multipart(
                     quality = q.clamp(1, 100);
                 }
             }
+            "target_kb" => {
+                if let Ok(text) = field.text().await
+                    && !text.trim().is_empty()
+                {
+                    target_kb_raw = Some(text.trim().to_string());
+                }
+            }
             "filename" => {
                 if let Ok(text) = field.text().await
                     && !text.trim().is_empty()
@@ -930,13 +1012,32 @@ async fn parse_process_multipart(
         _ => OutputFormat::Png,
     };
 
+    let target_max_bytes = parse_target_kb_str(target_kb_raw.as_deref())
+        .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
+
     Ok(ParsedProcessRequest {
         image_bytes,
         recipe,
         format,
         quality,
+        target_max_bytes,
         filename_stem,
     })
+}
+
+fn parse_target_kb_str(raw: Option<&str>) -> Result<Option<usize>, String> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let kb = text
+        .parse::<u64>()
+        .map_err(|_| format!("invalid `target_kb` value `{text}`; expected integer KB"))?;
+    if kb == 0 || kb > 50_000 {
+        return Err(format!(
+            "invalid `target_kb` value `{kb}`; expected integer in 1..=50000 KB"
+        ));
+    }
+    Ok(Some((kb as usize).saturating_mul(1024)))
 }
 
 fn sanitize_filename(stem: &str) -> String {

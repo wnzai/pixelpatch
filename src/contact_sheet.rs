@@ -121,6 +121,7 @@ pub fn build_contact_sheet(
         EncodeOptions {
             format: OutputFormat::Png,
             jpeg_quality: 92,
+            target_max_bytes: None,
         },
     )?;
 

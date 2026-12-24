@@ -384,6 +384,7 @@ fn batch_folder_mode_processes_images_and_guards_in_place_overwrite() {
             overwrite: false,
             format_override: None,
             jpeg_quality: 90,
+            target_max_bytes: None,
             contact_sheet: None,
         },
         &recipe,
@@ -400,6 +401,7 @@ fn batch_folder_mode_processes_images_and_guards_in_place_overwrite() {
             overwrite: false,
             format_override: Some(OutputFormat::Webp),
             jpeg_quality: 90,
+            target_max_bytes: None,
             contact_sheet: Some(sheet_path.clone()),
         },
         &recipe,
@@ -710,6 +712,7 @@ fn quality_audit_detects_upscale_budget_alpha_metadata_and_policy_errors() {
         EncodeOptions {
             format: OutputFormat::Jpeg,
             jpeg_quality: 90,
+            target_max_bytes: None,
         },
     )
     .unwrap();
@@ -864,4 +867,344 @@ fn cli_audit_and_export_pack_batch_quality_gates() {
     assert!(!bad_prof.status.success());
     let stderr = String::from_utf8_lossy(&bad_prof.stderr);
     assert!(stderr.contains("unknown audit profile"));
+}
+
+#[test]
+fn exif_orientation_is_applied_before_stripping_metadata() {
+    let landscape = generate_sample_photo(120, 80);
+    let (base_jpg, _) = encode_image(
+        &landscape,
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(&base_jpg[..2], b"\xFF\xD8");
+
+    // Build minimal little-endian EXIF APP1 segment with Orientation = 6 (Rotate 90 CW).
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes()); // 1 IFD entry
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes()); // Orientation tag
+    tiff.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+    tiff.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+    tiff.extend_from_slice(&6u16.to_le_bytes()); // Rotate90 CW
+    tiff.extend_from_slice(&0u16.to_le_bytes()); // padding
+    tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+
+    let mut payload = b"Exif\0\0".to_vec();
+    payload.extend_from_slice(&tiff);
+    let mut exif_jpg = Vec::new();
+    exif_jpg.extend_from_slice(&base_jpg[..2]);
+    exif_jpg.extend_from_slice(b"\xFF\xE1");
+    exif_jpg.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    exif_jpg.extend_from_slice(&payload);
+    exif_jpg.extend_from_slice(&base_jpg[2..]);
+
+    // Scanner detects EXIF before processing.
+    assert!(detect_embedded_metadata(&exif_jpg).has_metadata);
+
+    // Processing rotates pixels to 80x120 portrait and strips EXIF.
+    let processed = process_bytes(
+        &exif_jpg,
+        &Recipe::default(),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        (processed.report.after.width, processed.report.after.height),
+        (80, 120)
+    );
+    assert!(processed.report.metadata_stripped);
+    assert!(!detect_embedded_metadata(&processed.encoded).has_metadata);
+}
+
+#[test]
+fn offline_intent_r3_coverage_and_honest_unsupported_hints() {
+    // 1. 去灰 (dehaze)
+    let dehaze = suggest_recipe_offline("去灰");
+    assert!(dehaze.matched_intents.iter().any(|m| m == "dehaze"));
+    assert!(
+        dehaze
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::AutoLevel { .. }))
+    );
+    assert!(
+        dehaze
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Contrast { amount } if *amount > 0.0))
+    );
+
+    // 2. 白平衡偏黄 -> cool temperature shift
+    let yellow = suggest_recipe_offline("白平衡偏黄");
+    assert!(
+        yellow
+            .matched_intents
+            .iter()
+            .any(|m| m == "fix_yellow_cast")
+    );
+    assert!(
+        yellow
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Temperature { shift } if *shift < 0.0))
+    );
+
+    // 3. 小红书封面 3:4 & 抖音 9:16 & generic aspect 5:7
+    let xhs = suggest_recipe_offline("小红书封面 3:4");
+    assert!(xhs.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::CenterCrop {
+            aspect_w: 3,
+            aspect_h: 4
+        }
+    )));
+    let vertical = suggest_recipe_offline("抖音封面 9:16");
+    assert!(vertical.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::CenterCrop {
+            aspect_w: 9,
+            aspect_h: 16
+        }
+    )));
+    let custom_ratio = suggest_recipe_offline("裁成 5:7");
+    assert!(custom_ratio.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::CenterCrop {
+            aspect_w: 5,
+            aspect_h: 7
+        }
+    )));
+
+    // 4. 压到 500KB 以内 -> target size KB + recommended JPEG format
+    let compress = suggest_recipe_offline("压到 500KB 以内");
+    assert_eq!(compress.suggested_target_kb, Some(500));
+    assert_eq!(compress.suggested_format.as_deref(), Some("jpeg"));
+    assert!(
+        compress
+            .matched_intents
+            .iter()
+            .any(|m| m == "target_size_kb")
+    );
+
+    // 5. 去除exif must strip metadata without triggering clean_product_photo
+    let strip = suggest_recipe_offline("去除exif");
+    assert!(strip.matched_intents.iter().any(|m| m == "strip_metadata"));
+    assert!(
+        !strip
+            .matched_intents
+            .iter()
+            .any(|m| m == "clean_product_photo")
+    );
+    assert!(strip.recipe.operations.is_empty());
+
+    // 6. Regression: 电商白底方图 & marketplace square must NOT crop edges with CenterCrop(1:1)
+    for phrase in ["电商白底方图", "marketplace square"] {
+        let mkt = suggest_recipe_offline(phrase);
+        assert!(
+            !mkt.recipe
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::CenterCrop { .. })),
+            "phrase `{phrase}` should not add CenterCrop before PadSquare"
+        );
+        assert!(
+            mkt.recipe
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::PadSquare { size: 1080, .. }))
+        );
+    }
+
+    // 电商白底方图 800px should set PadSquare size=800 without adding redundant Resize
+    let mkt800 = suggest_recipe_offline("电商白底方图 800px");
+    assert!(
+        mkt800
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::PadSquare { size: 800, .. }))
+    );
+    assert!(
+        !mkt800
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Resize { .. }))
+    );
+
+    // 7. 证件照底色 -> honest Chinese unsupported hint, empty operations, low confidence
+    let id_bg = suggest_recipe_offline("证件照底色");
+    assert!(!id_bg.unsupported_hints.is_empty());
+    assert!(id_bg.recipe.operations.is_empty());
+    assert!(id_bg.confidence <= 0.25);
+    assert!(id_bg.rationale.contains("不支持"));
+
+    // Mixed supported + unsupported: keeps brighten AND provides unsupported hint
+    let mixed = suggest_recipe_offline("证件照底色，提亮");
+    assert!(!mixed.unsupported_hints.is_empty());
+    assert!(
+        mixed
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Exposure { stops } if *stops > 0.0))
+    );
+}
+
+#[test]
+fn target_max_bytes_compresses_deterministically_for_jpeg_and_png() {
+    let sample = generate_sample_png_bytes(1200, 800).unwrap();
+    let target = 25 * 1024; // 25 KB
+
+    let run1 = process_bytes(
+        &sample,
+        &Recipe::default(),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 92,
+            target_max_bytes: Some(target),
+        },
+    )
+    .unwrap();
+    let run2 = process_bytes(
+        &sample,
+        &Recipe::default(),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 92,
+            target_max_bytes: Some(target),
+        },
+    )
+    .unwrap();
+
+    assert!(
+        run1.encoded.len() <= target,
+        "expected <= {target} bytes, got {}",
+        run1.encoded.len()
+    );
+    assert_eq!(
+        run1.encoded, run2.encoded,
+        "target-size encode must be bit-identical"
+    );
+
+    // Alpha PNG downscales deterministically while preserving alpha.
+    let alpha_src = generate_alpha_fixture(320, 240);
+    let (alpha_png, _) = encode_image(&alpha_src, EncodeOptions::default()).unwrap();
+    let png_target = 6 * 1024;
+    let shrunk = process_bytes(
+        &alpha_png,
+        &Recipe::default(),
+        EncodeOptions {
+            format: OutputFormat::Png,
+            jpeg_quality: 90,
+            target_max_bytes: Some(png_target),
+        },
+    )
+    .unwrap();
+    assert!(shrunk.encoded.len() <= png_target);
+    assert!(shrunk.report.alpha_preserved);
+}
+
+#[test]
+fn cli_validation_target_kb_conflicts_and_error_messages() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let sample_path = tmp.path().join("photo.png");
+    std::fs::write(&sample_path, generate_sample_png_bytes(800, 600).unwrap()).unwrap();
+
+    // 1. --target-kb compresses JPEG under budget
+    let out_jpg = tmp.path().join("compressed.jpg");
+    let ok = Command::new(bin)
+        .args([
+            "apply",
+            "--input",
+            sample_path.to_str().unwrap(),
+            "--output",
+            out_jpg.to_str().unwrap(),
+            "--target-kb",
+            "20",
+            "--json",
+        ])
+        .output()
+        .expect("run apply --target-kb");
+    assert!(ok.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&ok.stdout).unwrap();
+    assert!(report["after"]["bytes"].as_u64().unwrap() <= 20 * 1024);
+
+    // 2. Unsupported output extension (.bmp) fails cleanly instead of writing PNG bytes
+    let out_bmp = tmp.path().join("bad.bmp");
+    let bmp_res = Command::new(bin)
+        .args([
+            "apply",
+            "--input",
+            sample_path.to_str().unwrap(),
+            "--output",
+            out_bmp.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run apply .bmp");
+    assert!(!bmp_res.status.success());
+    assert!(!out_bmp.exists());
+    assert!(
+        String::from_utf8_lossy(&bmp_res.stderr).contains("unsupported image format"),
+        "stderr: {}",
+        String::from_utf8_lossy(&bmp_res.stderr)
+    );
+
+    // 3. Conflicting --preset and --prompt rejected cleanly
+    let conflict = Command::new(bin)
+        .args([
+            "apply",
+            "--input",
+            sample_path.to_str().unwrap(),
+            "--output",
+            tmp.path().join("c.png").to_str().unwrap(),
+            "--preset",
+            "clean-product",
+            "--prompt",
+            "黑白",
+        ])
+        .output()
+        .expect("run apply conflict");
+    assert!(!conflict.status.success());
+
+    // 4. Invalid --quality 0 rejected cleanly
+    let bad_q = Command::new(bin)
+        .args([
+            "apply",
+            "--input",
+            sample_path.to_str().unwrap(),
+            "--output",
+            tmp.path().join("q.jpg").to_str().unwrap(),
+            "--quality",
+            "0",
+        ])
+        .output()
+        .expect("run apply quality 0");
+    assert!(!bad_q.status.success());
+    assert!(String::from_utf8_lossy(&bad_q.stderr).contains("--quality"));
+
+    // 5. Corrupted file reports failing path clearly in inspect & apply
+    let corrupt = tmp.path().join("broken.jpg");
+    std::fs::write(&corrupt, b"\xFF\xD8\xFF\xE0broken_jpeg_data").unwrap();
+    let insp = Command::new(bin)
+        .args(["inspect", "--input", corrupt.to_str().unwrap()])
+        .output()
+        .expect("run inspect corrupt");
+    assert!(!insp.status.success());
+    assert!(String::from_utf8_lossy(&insp.stderr).contains("broken.jpg"));
 }

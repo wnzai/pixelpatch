@@ -204,6 +204,7 @@
 
                 <div class="empty-shortcuts">
                   <span><kbd>⌘K</kbd> Suggest intent</span>
+                  <span><kbd>⌘V</kbd> Paste image</span>
                   <span><kbd>⌘Z</kbd> Undo / Redo</span>
                   <span><kbd>Space</kbd> Hold for original</span>
                 </div>
@@ -406,6 +407,7 @@
           </div>
           <p class="suggestion-rationale" id="suggestionRationale"></p>
           <div class="suggestion-tags" id="suggestionTags"></div>
+          <div class="suggestion-hints hidden" id="suggestionHints"></div>
           <div class="suggestion-fallback hidden" id="suggestionFallback"></div>
           <div class="suggestion-actions">
             <button type="button" class="btn-primary btn-sm" id="applySuggestionBtn">Apply Suggestion</button>
@@ -488,9 +490,13 @@
                 <select id="ctrlAspect">
                   <option value="">Original</option>
                   <option value="1:1">1:1 Square</option>
+                  <option value="3:4">3:4 Xiaohongshu</option>
                   <option value="4:5">4:5 Portrait</option>
                   <option value="4:3">4:3 Classic</option>
+                  <option value="3:2">3:2 Photo</option>
+                  <option value="2:3">2:3 Vertical Photo</option>
                   <option value="16:9">16:9 Wide</option>
+                  <option value="9:16">9:16 Vertical</option>
                 </select>
               </label>
               <label class="field-box">
@@ -516,6 +522,23 @@
               <label class="field-box">
                 <span>Pad Margin (%)</span>
                 <input type="number" id="ctrlPadPercent" min="0" max="35" step="1" value="8" />
+              </label>
+            </div>
+          </section>
+
+          <section class="panel-section">
+            <div class="section-head">
+              <h2>Export Compression</h2>
+              <span class="meta-label">Pure Rust</span>
+            </div>
+            <div class="geo-grid">
+              <label class="field-box">
+                <span>Target Max Size (KB)</span>
+                <input type="number" id="ctrlTargetKb" min="1" max="50000" placeholder="Off (e.g. 500)" />
+              </label>
+              <label class="field-box">
+                <span>JPEG Quality (1–100)</span>
+                <input type="number" id="ctrlJpegQuality" min="1" max="100" value="90" />
               </label>
             </div>
           </section>

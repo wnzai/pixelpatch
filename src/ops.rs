@@ -3,9 +3,11 @@ use std::path::Path;
 use std::time::Instant;
 
 use image::{
-    ColorType, DynamicImage, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba, RgbaImage,
+    ColorType, DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, Rgb, RgbImage, Rgba,
+    RgbaImage,
     codecs::{jpeg::JpegEncoder, png::PngEncoder, webp::WebPEncoder},
     imageops::FilterType,
+    metadata::Orientation,
 };
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +68,8 @@ impl OutputFormat {
 pub struct EncodeOptions {
     pub format: OutputFormat,
     pub jpeg_quality: u8,
+    /// Optional target maximum file size in bytes (pure-Rust quality search + downscale if needed).
+    pub target_max_bytes: Option<usize>,
 }
 
 impl Default for EncodeOptions {
@@ -73,6 +77,7 @@ impl Default for EncodeOptions {
         Self {
             format: OutputFormat::Png,
             jpeg_quality: 90,
+            target_max_bytes: None,
         }
     }
 }
@@ -86,8 +91,16 @@ pub struct ProcessedImage {
 }
 
 pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
-    let guessed = image::guess_format(bytes).ok();
-    let dyn_img = image::load_from_memory(bytes)?;
+    let reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(PixelPatchError::Io)?;
+    let guessed = reader.format();
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut dyn_img = DynamicImage::from_decoder(decoder)?;
+    if orientation != Orientation::NoTransforms {
+        dyn_img.apply_orientation(orientation);
+    }
     Ok((dyn_img.to_rgba8(), guessed))
 }
 
@@ -130,6 +143,169 @@ pub fn encode_image(img: &RgbaImage, options: EncodeOptions) -> Result<(Vec<u8>,
     }
 }
 
+fn encode_image_to_budget(
+    img: &RgbaImage,
+    options: EncodeOptions,
+) -> Result<(Vec<u8>, RgbaImage, bool)> {
+    let Some(max_bytes) = options.target_max_bytes else {
+        let (buf, preserved) = encode_image(img, options)?;
+        return Ok((buf, img.clone(), preserved));
+    };
+
+    if max_bytes == 0 {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "target_max_bytes",
+            reason: "target maximum size must be greater than zero".into(),
+        });
+    }
+
+    let base_opts = EncodeOptions {
+        format: options.format,
+        jpeg_quality: options.jpeg_quality.clamp(1, 100),
+        target_max_bytes: None,
+    };
+
+    let (initial_buf, preserved) = encode_image(img, base_opts)?;
+    if initial_buf.len() <= max_bytes {
+        return Ok((initial_buf, img.clone(), preserved));
+    }
+
+    if options.format == OutputFormat::Jpeg {
+        if let Some(buf) = fit_jpeg_quality(img, base_opts.jpeg_quality, 20, max_bytes)? {
+            return Ok((buf, img.clone(), false));
+        }
+
+        let (src_w, src_h) = img.dimensions();
+        let mut best_buf = initial_buf;
+        let mut best_img = img.clone();
+        let mut scale = 0.85_f64;
+
+        for _ in 0..16 {
+            let nw = ((src_w as f64 * scale).round() as u32).max(1);
+            let nh = ((src_h as f64 * scale).round() as u32).max(1);
+            if nw == best_img.width() && nh == best_img.height() {
+                scale *= 0.85;
+                continue;
+            }
+            let scaled = image::imageops::resize(img, nw, nh, FilterType::Lanczos3);
+            if let Some(buf) = fit_jpeg_quality(&scaled, base_opts.jpeg_quality, 25, max_bytes)? {
+                return Ok((buf, scaled, false));
+            }
+            let (low_buf, _) = encode_image(
+                &scaled,
+                EncodeOptions {
+                    format: OutputFormat::Jpeg,
+                    jpeg_quality: 10,
+                    target_max_bytes: None,
+                },
+            )?;
+            if low_buf.len() <= max_bytes {
+                let best_low = fit_jpeg_quality(&scaled, 25, 10, max_bytes)?.unwrap_or(low_buf);
+                return Ok((best_low, scaled, false));
+            }
+            if low_buf.len() < best_buf.len() {
+                best_buf = low_buf;
+                best_img = scaled;
+            }
+            if nw.max(nh) <= 64 {
+                break;
+            }
+            scale *= 0.85;
+        }
+
+        return Ok((best_buf, best_img, false));
+    }
+
+    // Lossless PNG/WebP: deterministically step down dimensions until within budget.
+    let (src_w, src_h) = img.dimensions();
+    let mut best_buf = initial_buf;
+    let mut best_img = img.clone();
+    let mut scale = 0.85_f64;
+
+    for _ in 0..18 {
+        let nw = ((src_w as f64 * scale).round() as u32).max(1);
+        let nh = ((src_h as f64 * scale).round() as u32).max(1);
+        if nw == best_img.width() && nh == best_img.height() {
+            scale *= 0.85;
+            continue;
+        }
+        let scaled = image::imageops::resize(img, nw, nh, FilterType::Lanczos3);
+        let (buf, p) = encode_image(&scaled, base_opts)?;
+        if buf.len() <= max_bytes {
+            return Ok((buf, scaled, p));
+        }
+        if buf.len() < best_buf.len() {
+            best_buf = buf;
+            best_img = scaled;
+        }
+        if nw.max(nh) <= 32 {
+            break;
+        }
+        scale *= 0.85;
+    }
+
+    Ok((best_buf, best_img, preserved))
+}
+
+fn fit_jpeg_quality(
+    img: &RgbaImage,
+    max_q: u8,
+    min_q: u8,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>> {
+    let hi_init = max_q.clamp(1, 100);
+    let lo_init = min_q.min(hi_init).max(1);
+
+    let (min_buf, _) = encode_image(
+        img,
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: lo_init,
+            target_max_bytes: None,
+        },
+    )?;
+    if min_buf.len() > max_bytes {
+        return Ok(None);
+    }
+
+    let mut best = min_buf;
+    let mut lo = lo_init;
+    let mut hi = hi_init;
+
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid == lo_init {
+            if lo == hi {
+                break;
+            }
+            lo = mid + 1;
+            continue;
+        }
+        let (buf, _) = encode_image(
+            img,
+            EncodeOptions {
+                format: OutputFormat::Jpeg,
+                jpeg_quality: mid,
+                target_max_bytes: None,
+            },
+        )?;
+        if buf.len() <= max_bytes {
+            best = buf;
+            if mid == u8::MAX {
+                break;
+            }
+            lo = mid + 1;
+        } else {
+            if mid == 0 {
+                break;
+            }
+            hi = mid - 1;
+        }
+    }
+
+    Ok(Some(best))
+}
+
 pub fn process_bytes(
     input_bytes: &[u8],
     recipe: &Recipe,
@@ -142,32 +318,44 @@ pub fn process_bytes(
 
     let (after_img, timings) = apply_recipe(&before_img, recipe)?;
 
-    // If strip_metadata is false, no operations were applied, and output matches detected format,
-    // pass original bytes through unchanged. Otherwise re-encoding produces a clean metadata-free buffer.
+    // If strip_metadata is false, no operations were applied, output matches detected format,
+    // and input already fits any requested target_max_bytes, pass original bytes through unchanged.
     let same_container = matches!(
         (detected_fmt, options.format),
         (Some(ImageFormat::Png), OutputFormat::Png)
             | (Some(ImageFormat::Jpeg), OutputFormat::Jpeg)
             | (Some(ImageFormat::WebP), OutputFormat::Webp)
     );
+    let passthrough_fits = options
+        .target_max_bytes
+        .is_none_or(|limit| input_bytes.len() <= limit);
 
-    let (encoded, alpha_preserved, metadata_stripped) =
-        if !recipe.strip_metadata && recipe.operations.is_empty() && same_container {
-            (
-                input_bytes.to_vec(),
-                options.format != OutputFormat::Jpeg,
-                false,
-            )
-        } else {
-            let (buf, preserved_alpha) = encode_image(&after_img, options)?;
-            (buf, preserved_alpha || !before_stats.has_alpha, true)
-        };
+    let (encoded, final_img, alpha_preserved, metadata_stripped) = if !recipe.strip_metadata
+        && recipe.operations.is_empty()
+        && same_container
+        && passthrough_fits
+    {
+        (
+            input_bytes.to_vec(),
+            after_img,
+            options.format != OutputFormat::Jpeg,
+            false,
+        )
+    } else {
+        let (buf, encoded_img, preserved_alpha) = encode_image_to_budget(&after_img, options)?;
+        (
+            buf,
+            encoded_img,
+            preserved_alpha || !before_stats.has_alpha,
+            true,
+        )
+    };
 
     // Decode-consistent stats on the rendered image (if JPEG flattened alpha, reflect that).
     let stats_img = if options.format == OutputFormat::Jpeg && before_stats.has_alpha {
-        DynamicImage::ImageRgb8(flatten_alpha_on_white(&after_img)).to_rgba8()
+        DynamicImage::ImageRgb8(flatten_alpha_on_white(&final_img)).to_rgba8()
     } else {
-        after_img.clone()
+        final_img
     };
 
     let after_stats = compute_image_stats(&stats_img, encoded.len());
@@ -200,11 +388,32 @@ pub fn process_file(
     format_override: Option<OutputFormat>,
     jpeg_quality: u8,
 ) -> Result<ProcessReport> {
+    process_file_with_target(
+        input_path,
+        output_path,
+        recipe,
+        format_override,
+        jpeg_quality,
+        None,
+    )
+}
+
+pub fn process_file_with_target(
+    input_path: &Path,
+    output_path: &Path,
+    recipe: &Recipe,
+    format_override: Option<OutputFormat>,
+    jpeg_quality: u8,
+    target_max_bytes: Option<usize>,
+) -> Result<ProcessReport> {
     let bytes = std::fs::read(input_path)?;
-    let format = format_override
-        .or_else(|| OutputFormat::from_path(output_path))
-        .or_else(|| OutputFormat::from_path(input_path))
-        .unwrap_or(OutputFormat::Png);
+    let format = match format_override {
+        Some(fmt) => fmt,
+        None => match output_path.extension().and_then(|e| e.to_str()) {
+            Some(ext) if !ext.is_empty() => OutputFormat::parse(ext)?,
+            _ => OutputFormat::from_path(input_path).unwrap_or(OutputFormat::Png),
+        },
+    };
 
     let result = process_bytes(
         &bytes,
@@ -212,6 +421,7 @@ pub fn process_file(
         EncodeOptions {
             format,
             jpeg_quality,
+            target_max_bytes,
         },
     )?;
 
@@ -481,42 +691,48 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
     }
 
     // Horizontal pass (alpha-weighted to avoid dark bleeding across transparent edges).
-    let mut horiz = vec![[0.0f32; 4]; (w * h) as usize];
-    for y in 0..h {
-        let row_off = (y * w) as usize;
-        for x in 0..w {
-            let mut r = 0.0;
-            let mut g = 0.0;
-            let mut b = 0.0;
-            let mut wsum = 0.0;
+    let src_raw = img.as_raw();
+    let w_usize = w as usize;
+    let h_usize = h as usize;
+    let max_x = w as i32 - 1;
+    let max_y = h as i32 - 1;
+    let mut horiz = vec![[0.0f32; 4]; w_usize * h_usize];
+    for y in 0..h_usize {
+        let row_off = y * w_usize;
+        for x in 0..w_usize {
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut wsum = 0.0f32;
             for k in -radius..=radius {
-                let sx = (x as i32 + k).clamp(0, w as i32 - 1) as u32;
-                let px = img.get_pixel(sx, y).0;
-                let alpha_w = (px[3] as f32 / 255.0).max(0.001);
+                let sx = (x as i32 + k).clamp(0, max_x) as usize;
+                let idx = (row_off + sx) * 4;
+                let alpha_w = (src_raw[idx + 3] as f32 * (1.0 / 255.0)).max(0.001);
                 let wt = kernel[(k + radius) as usize] * alpha_w;
-                r += px[0] as f32 * wt;
-                g += px[1] as f32 * wt;
-                b += px[2] as f32 * wt;
+                r += src_raw[idx] as f32 * wt;
+                g += src_raw[idx + 1] as f32 * wt;
+                b += src_raw[idx + 2] as f32 * wt;
                 wsum += wt;
             }
             let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
-            horiz[row_off + x as usize] =
-                [r * inv, g * inv, b * inv, img.get_pixel(x, y).0[3] as f32];
+            let orig_a = src_raw[(row_off + x) * 4 + 3] as f32;
+            horiz[row_off + x] = [r * inv, g * inv, b * inv, orig_a];
         }
     }
 
     // Vertical pass.
-    let mut out = RgbaImage::new(w, h);
-    for y in 0..h {
-        for x in 0..w {
-            let mut r = 0.0;
-            let mut g = 0.0;
-            let mut b = 0.0;
-            let mut wsum = 0.0;
+    let mut out_raw = vec![0u8; w_usize * h_usize * 4];
+    for y in 0..h_usize {
+        let row_off = y * w_usize;
+        for x in 0..w_usize {
+            let mut r = 0.0f32;
+            let mut g = 0.0f32;
+            let mut b = 0.0f32;
+            let mut wsum = 0.0f32;
             for k in -radius..=radius {
-                let sy = (y as i32 + k).clamp(0, h as i32 - 1) as u32;
-                let hpx = horiz[(sy * w + x) as usize];
-                let alpha_w = (hpx[3] / 255.0).max(0.001);
+                let sy = (y as i32 + k).clamp(0, max_y) as usize;
+                let hpx = horiz[sy * w_usize + x];
+                let alpha_w = (hpx[3] * (1.0 / 255.0)).max(0.001);
                 let wt = kernel[(k + radius) as usize] * alpha_w;
                 r += hpx[0] * wt;
                 g += hpx[1] * wt;
@@ -524,21 +740,15 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
                 wsum += wt;
             }
             let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
-            let orig_a = img.get_pixel(x, y).0[3];
-            out.put_pixel(
-                x,
-                y,
-                Rgba([
-                    clamp_u8(r * inv),
-                    clamp_u8(g * inv),
-                    clamp_u8(b * inv),
-                    orig_a,
-                ]),
-            );
+            let out_idx = (row_off + x) * 4;
+            out_raw[out_idx] = clamp_u8(r * inv);
+            out_raw[out_idx + 1] = clamp_u8(g * inv);
+            out_raw[out_idx + 2] = clamp_u8(b * inv);
+            out_raw[out_idx + 3] = src_raw[out_idx + 3];
         }
     }
 
-    out
+    RgbaImage::from_raw(w, h, out_raw).unwrap_or_else(|| img.clone())
 }
 
 fn apply_resize(

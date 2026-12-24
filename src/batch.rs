@@ -73,15 +73,26 @@ pub fn run_batch_with_audit(
         )));
     }
 
-    std::fs::create_dir_all(&options.output_dir)?;
+    std::fs::create_dir_all(&options.output_dir)
+        .map_err(|e| PixelPatchError::path_io("create output directory", &options.output_dir, e))?;
 
-    let canon_in = std::fs::canonicalize(&options.input_dir)?;
-    let canon_out = std::fs::canonicalize(&options.output_dir)?;
+    let canon_in = std::fs::canonicalize(&options.input_dir)
+        .map_err(|e| PixelPatchError::path_io("resolve input directory", &options.input_dir, e))?;
+    let canon_out = std::fs::canonicalize(&options.output_dir).map_err(|e| {
+        PixelPatchError::path_io("resolve output directory", &options.output_dir, e)
+    })?;
     if canon_in == canon_out && !options.overwrite {
-        return Err(PixelPatchError::BatchConflict(
-            "output directory matches input directory; pass --overwrite to allow in-place updates"
-                .into(),
-        ));
+        return Err(PixelPatchError::BatchConflict(format!(
+            "output directory {} matches input directory; pass --overwrite to allow in-place updates",
+            options.output_dir.display()
+        )));
+    }
+    if options.recursive && canon_out != canon_in && canon_out.starts_with(&canon_in) {
+        return Err(PixelPatchError::BatchConflict(format!(
+            "output directory `{}` cannot be nested inside input directory `{}` when --recursive is enabled",
+            options.output_dir.display(),
+            options.input_dir.display()
+        )));
     }
 
     let started = Instant::now();
@@ -95,7 +106,44 @@ pub fn run_batch_with_audit(
         .map(|entry| entry.into_path())
         .collect();
     files.sort();
+    if files.is_empty() {
+        return Err(PixelPatchError::BatchConflict(format!(
+            "no supported images in {}",
+            options.input_dir.display()
+        )));
+    }
 
+    let mut destinations = std::collections::HashSet::new();
+    let mut jobs = Vec::with_capacity(files.len());
+    let source_paths: std::collections::HashSet<_> = files
+        .iter()
+        .map(|p| p.strip_prefix(&options.input_dir).unwrap_or(p))
+        .collect();
+    for input in &files {
+        let rel = input.strip_prefix(&options.input_dir).unwrap_or(input);
+        let mut output = options.output_dir.join(rel);
+        if let Some(fmt) = options.format_override {
+            output.set_extension(fmt.extension());
+        } else if OutputFormat::from_path(&output).is_none() {
+            output.set_extension("png");
+        }
+        let dest = output.strip_prefix(&options.output_dir).unwrap_or(&output);
+        if !destinations.insert(output.clone())
+            || (canon_in == canon_out && rel != dest && source_paths.contains(dest))
+        {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "multiple files would overwrite {} during batch conversion",
+                output.display()
+            )));
+        }
+        if options.contact_sheet.as_ref() == Some(&output) {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "contact sheet conflicts with output {}",
+                output.display()
+            )));
+        }
+        jobs.push(output);
+    }
     let mut items = Vec::with_capacity(files.len());
     let mut audit_items = Vec::with_capacity(files.len());
     let mut succeeded = 0usize;
@@ -104,7 +152,7 @@ pub fn run_batch_with_audit(
     let mut total_after = 0usize;
     let mut rendered_for_sheet = Vec::new();
 
-    for input_path in files {
+    for (input_path, output_path) in files.into_iter().zip(jobs) {
         let rel = input_path
             .strip_prefix(&options.input_dir)
             .unwrap_or(&input_path);
@@ -114,13 +162,6 @@ pub fn run_batch_with_audit(
             .and_then(|s| s.to_str())
             .unwrap_or("image")
             .to_string();
-        let mut output_path = options.output_dir.join(rel);
-        if let Some(fmt) = options.format_override {
-            output_path.set_extension(fmt.extension());
-        } else if OutputFormat::from_path(&output_path).is_none() {
-            // Convert bmp/gif inputs cleanly to PNG unless another format is requested.
-            output_path.set_extension("png");
-        }
         let out_fname = output_path
             .file_name()
             .and_then(|s| s.to_str())
@@ -153,7 +194,7 @@ pub fn run_batch_with_audit(
             .unwrap_or(OutputFormat::Png);
 
         let process_outcome = std::fs::read(&input_path)
-            .map_err(PixelPatchError::from)
+            .map_err(|e| PixelPatchError::path_io("read", &input_path, e))
             .and_then(|bytes| {
                 process_bytes(
                     &bytes,
@@ -169,9 +210,11 @@ pub fn run_batch_with_audit(
                 if let Some(parent) = output_path.parent()
                     && !parent.as_os_str().is_empty()
                 {
-                    std::fs::create_dir_all(parent)?;
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
                 }
-                std::fs::write(&output_path, &processed.encoded)?;
+                std::fs::write(&output_path, &processed.encoded)
+                    .map_err(|e| PixelPatchError::path_io("write", &output_path, e))?;
                 Ok(processed)
             });
 
@@ -241,9 +284,11 @@ pub fn run_batch_with_audit(
         if let Some(parent) = sheet_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
         }
-        std::fs::write(sheet_path, &sheet.encoded_png)?;
+        std::fs::write(sheet_path, &sheet.encoded_png)
+            .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
         contact_sheet_written = Some(sheet_path.display().to_string());
     }
 
@@ -263,7 +308,7 @@ pub fn run_batch_with_audit(
     })
 }
 
-fn is_supported_image(path: &Path) -> bool {
+pub fn is_supported_image(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|ext| SUPPORTED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))

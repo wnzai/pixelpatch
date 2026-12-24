@@ -414,13 +414,15 @@ pub fn write_export_pack_with_audit(
     audit_policy_id: &str,
     audit_policy: &AuditPolicy,
 ) -> Result<ExportPackSummary> {
-    let bytes = std::fs::read(input_path)?;
+    let bytes =
+        std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let stem = input_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("image");
 
-    std::fs::create_dir_all(output_dir)?;
+    std::fs::create_dir_all(output_dir)
+        .map_err(|e| PixelPatchError::path_io("create output directory", output_dir, e))?;
 
     let mut rendered = render_export_pack_with_audit(
         &bytes,
@@ -432,31 +434,44 @@ pub fn write_export_pack_with_audit(
         audit_policy,
     )?;
 
-    for item in &rendered.variants {
-        let dest = output_dir.join(&item.summary.filename);
+    // Preflight the complete pack so a conflict on the final variant or sheet
+    // cannot leave earlier files behind.
+    let destinations = rendered
+        .variants
+        .iter()
+        .map(|item| output_dir.join(&item.summary.filename))
+        .chain(contact_sheet_path.map(Path::to_owned));
+    let mut paths = std::collections::HashSet::new();
+    for dest in destinations {
+        if !paths.insert(dest.clone()) {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "duplicate export path: {}",
+                dest.display()
+            )));
+        }
         if dest.exists() && !overwrite {
             return Err(PixelPatchError::BatchConflict(format!(
                 "output file already exists: {} (pass --overwrite to replace)",
                 dest.display()
             )));
         }
-        std::fs::write(&dest, &item.encoded)?;
+    }
+    for item in &rendered.variants {
+        let dest = output_dir.join(&item.summary.filename);
+        std::fs::write(&dest, &item.encoded)
+            .map_err(|e| PixelPatchError::path_io("write", &dest, e))?;
     }
 
     if let (Some(sheet_path), Some(sheet_bytes)) = (contact_sheet_path, &rendered.contact_sheet_png)
     {
-        if sheet_path.exists() && !overwrite {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "contact sheet already exists: {} (pass --overwrite to replace)",
-                sheet_path.display()
-            )));
-        }
         if let Some(parent) = sheet_path.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent)?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
         }
-        std::fs::write(sheet_path, sheet_bytes)?;
+        std::fs::write(sheet_path, sheet_bytes)
+            .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
         rendered.summary.contact_sheet_path = Some(sheet_path.display().to_string());
     }
 
@@ -464,14 +479,24 @@ pub fn write_export_pack_with_audit(
 }
 
 fn sanitize_stem(stem: &str) -> String {
-    let cleaned: String = stem
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .take(48)
-        .collect();
-    if cleaned.is_empty() {
+    let mut cleaned = String::new();
+    let mut last_sep = false;
+    for c in stem.trim().chars() {
+        if cleaned.chars().count() >= 48 {
+            break;
+        }
+        if c.is_alphanumeric() {
+            cleaned.push(c);
+            last_sep = false;
+        } else if (c == '-' || c == '_' || c.is_whitespace()) && !cleaned.is_empty() && !last_sep {
+            cleaned.push(if c.is_whitespace() { '_' } else { c });
+            last_sep = true;
+        }
+    }
+    let trimmed = cleaned.trim_matches(['-', '_']);
+    if trimmed.is_empty() {
         "image".into()
     } else {
-        cleaned
+        trimmed.to_string()
     }
 }

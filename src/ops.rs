@@ -91,9 +91,15 @@ pub struct ProcessedImage {
 }
 
 pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
+    if bytes.is_empty() {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "input",
+            reason: "image file is empty (0 bytes)".into(),
+        });
+    }
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(PixelPatchError::Io)?;
+        .map_err(PixelPatchError::from)?;
     let guessed = reader.format();
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -102,6 +108,83 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
         dyn_img.apply_orientation(orientation);
     }
     Ok((dyn_img.to_rgba8(), guessed))
+}
+
+/// Detects whether the encoded image bytes contain a multi-frame animation (GIF or WebP).
+pub fn is_animated_image(bytes: &[u8], format: Option<ImageFormat>) -> bool {
+    match format {
+        Some(ImageFormat::WebP) => is_animated_webp(bytes),
+        Some(ImageFormat::Gif) => is_animated_gif(bytes),
+        _ => false,
+    }
+}
+
+fn is_animated_webp(bytes: &[u8]) -> bool {
+    image::codecs::webp::WebPDecoder::new(Cursor::new(bytes))
+        .is_ok_and(|decoder| decoder.has_animation())
+}
+
+fn is_animated_gif(bytes: &[u8]) -> bool {
+    if bytes.len() < 14 || (&bytes[..6] != b"GIF87a" && &bytes[..6] != b"GIF89a") {
+        return false;
+    }
+    let packed = bytes[10];
+    let mut pos = 13usize;
+    if (packed & 0x80) != 0 {
+        let gct_size = 3usize * (1usize << ((packed & 0x07) + 1));
+        pos = pos.saturating_add(gct_size);
+    }
+    let mut frames = 0usize;
+    while pos < bytes.len() {
+        match bytes[pos] {
+            0x3B => break, // Trailer
+            0x2C => {
+                // Image Descriptor
+                frames += 1;
+                if frames > 1 {
+                    return true;
+                }
+                if pos + 10 > bytes.len() {
+                    break;
+                }
+                let img_packed = bytes[pos + 9];
+                pos += 10;
+                if (img_packed & 0x80) != 0 {
+                    let lct_size = 3usize * (1usize << ((img_packed & 0x07) + 1));
+                    pos = pos.saturating_add(lct_size);
+                }
+                if pos >= bytes.len() {
+                    break;
+                }
+                pos += 1; // LZW minimum code size
+                while pos < bytes.len() {
+                    let sub_len = bytes[pos] as usize;
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(sub_len);
+                }
+            }
+            0x21 => {
+                // Extension block
+                if pos + 2 > bytes.len() {
+                    break;
+                }
+                pos += 2;
+                while pos < bytes.len() {
+                    let sub_len = bytes[pos] as usize;
+                    pos += 1;
+                    if sub_len == 0 {
+                        break;
+                    }
+                    pos = pos.saturating_add(sub_len);
+                }
+            }
+            _ => break,
+        }
+    }
+    false
 }
 
 pub fn encode_image(img: &RgbaImage, options: EncodeOptions) -> Result<(Vec<u8>, bool)> {
@@ -170,81 +253,39 @@ fn encode_image_to_budget(
         return Ok((initial_buf, img.clone(), preserved));
     }
 
-    if options.format == OutputFormat::Jpeg {
-        if let Some(buf) = fit_jpeg_quality(img, base_opts.jpeg_quality, 20, max_bytes)? {
-            return Ok((buf, img.clone(), false));
-        }
-
-        let (src_w, src_h) = img.dimensions();
-        let mut best_buf = initial_buf;
-        let mut best_img = img.clone();
-        let mut scale = 0.85_f64;
-
-        for _ in 0..16 {
-            let nw = ((src_w as f64 * scale).round() as u32).max(1);
-            let nh = ((src_h as f64 * scale).round() as u32).max(1);
-            if nw == best_img.width() && nh == best_img.height() {
-                scale *= 0.85;
-                continue;
-            }
-            let scaled = image::imageops::resize(img, nw, nh, FilterType::Lanczos3);
-            if let Some(buf) = fit_jpeg_quality(&scaled, base_opts.jpeg_quality, 25, max_bytes)? {
-                return Ok((buf, scaled, false));
-            }
-            let (low_buf, _) = encode_image(
-                &scaled,
-                EncodeOptions {
-                    format: OutputFormat::Jpeg,
-                    jpeg_quality: 10,
-                    target_max_bytes: None,
-                },
-            )?;
-            if low_buf.len() <= max_bytes {
-                let best_low = fit_jpeg_quality(&scaled, 25, 10, max_bytes)?.unwrap_or(low_buf);
-                return Ok((best_low, scaled, false));
-            }
-            if low_buf.len() < best_buf.len() {
-                best_buf = low_buf;
-                best_img = scaled;
-            }
-            if nw.max(nh) <= 64 {
-                break;
-            }
-            scale *= 0.85;
-        }
-
-        return Ok((best_buf, best_img, false));
+    let jpeg = options.format == OutputFormat::Jpeg;
+    if jpeg && let Some(buf) = fit_jpeg_quality(img, base_opts.jpeg_quality, 20, max_bytes)? {
+        return Ok((buf, img.clone(), false));
     }
 
-    // Lossless PNG/WebP: deterministically step down dimensions until within budget.
+    // Keep reducing until the budget is met or even a single pixel cannot fit.
     let (src_w, src_h) = img.dimensions();
-    let mut best_buf = initial_buf;
-    let mut best_img = img.clone();
-    let mut scale = 0.85_f64;
-
-    for _ in 0..18 {
+    let mut previous = img.dimensions();
+    let mut scale = 1.0_f64;
+    while previous != (1, 1) {
+        scale *= 0.85;
         let nw = ((src_w as f64 * scale).round() as u32).max(1);
         let nh = ((src_h as f64 * scale).round() as u32).max(1);
-        if nw == best_img.width() && nh == best_img.height() {
-            scale *= 0.85;
+        if (nw, nh) == previous {
             continue;
         }
+        previous = (nw, nh);
         let scaled = image::imageops::resize(img, nw, nh, FilterType::Lanczos3);
-        let (buf, p) = encode_image(&scaled, base_opts)?;
-        if buf.len() <= max_bytes {
-            return Ok((buf, scaled, p));
+        if jpeg {
+            if let Some(buf) = fit_jpeg_quality(&scaled, base_opts.jpeg_quality, 10, max_bytes)? {
+                return Ok((buf, scaled, false));
+            }
+        } else {
+            let (buf, preserved) = encode_image(&scaled, base_opts)?;
+            if buf.len() <= max_bytes {
+                return Ok((buf, scaled, preserved));
+            }
         }
-        if buf.len() < best_buf.len() {
-            best_buf = buf;
-            best_img = scaled;
-        }
-        if nw.max(nh) <= 32 {
-            break;
-        }
-        scale *= 0.85;
     }
-
-    Ok((best_buf, best_img, preserved))
+    Err(PixelPatchError::InvalidParameter {
+        name: "target_max_bytes",
+        reason: format!("cannot encode even a 1x1 image within {max_bytes} bytes"),
+    })
 }
 
 fn fit_jpeg_quality(
@@ -314,6 +355,7 @@ pub fn process_bytes(
     recipe.validate()?;
     let started = Instant::now();
     let (before_img, detected_fmt) = decode_rgba(input_bytes)?;
+    let animated = is_animated_image(input_bytes, detected_fmt);
     let before_stats = compute_image_stats(&before_img, input_bytes.len());
 
     let (after_img, timings) = apply_recipe(&before_img, recipe)?;
@@ -335,12 +377,7 @@ pub fn process_bytes(
         && same_container
         && passthrough_fits
     {
-        (
-            input_bytes.to_vec(),
-            after_img,
-            options.format != OutputFormat::Jpeg,
-            false,
-        )
+        (input_bytes.to_vec(), after_img, true, false)
     } else {
         let (buf, encoded_img, preserved_alpha) = encode_image_to_budget(&after_img, options)?;
         (
@@ -351,9 +388,9 @@ pub fn process_bytes(
         )
     };
 
-    // Decode-consistent stats on the rendered image (if JPEG flattened alpha, reflect that).
-    let stats_img = if options.format == OutputFormat::Jpeg && before_stats.has_alpha {
-        DynamicImage::ImageRgb8(flatten_alpha_on_white(&final_img)).to_rgba8()
+    // Compare actual JPEG pixels, including compression artifacts and alpha flattening.
+    let stats_img = if options.format == OutputFormat::Jpeg && metadata_stripped {
+        decode_rgba(&encoded)?.0
     } else {
         final_img
     };
@@ -362,6 +399,21 @@ pub fn process_bytes(
     let comparison = compare_images(&before_img, input_bytes.len(), &stats_img, encoded.len());
     let total_duration_ms = round2(started.elapsed().as_secs_f64() * 1000.0);
 
+    let mut warnings = Vec::new();
+    if animated && metadata_stripped {
+        let fmt_label = match detected_fmt {
+            Some(ImageFormat::Gif) => "GIF",
+            Some(ImageFormat::WebP) => "WebP",
+            _ => "image",
+        };
+        warnings.push(format!(
+            "Animated {fmt_label} input detected; only the first frame was processed as a static image."
+        ));
+    }
+
+    if !recipe.strip_metadata && metadata_stripped {
+        warnings.push("Re-encoding removed metadata. Keeping metadata requires an unchanged, same-format pass-through.".into());
+    }
     let report = ProcessReport {
         before: before_stats,
         after: after_stats,
@@ -371,6 +423,7 @@ pub fn process_bytes(
         metadata_stripped,
         alpha_preserved,
         output_format: options.format.as_str().to_string(),
+        warnings,
     };
 
     Ok(ProcessedImage {
@@ -406,9 +459,25 @@ pub fn process_file_with_target(
     jpeg_quality: u8,
     target_max_bytes: Option<usize>,
 ) -> Result<ProcessReport> {
-    let bytes = std::fs::read(input_path)?;
+    let bytes =
+        std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let format = match format_override {
-        Some(fmt) => fmt,
+        Some(fmt) => {
+            if let Some(ext) = output_path.extension().and_then(|e| e.to_str())
+                && !ext.is_empty()
+                && OutputFormat::parse(ext)? != fmt
+            {
+                return Err(PixelPatchError::InvalidParameter {
+                    name: "format",
+                    reason: format!(
+                        "output extension of {} does not match {}",
+                        output_path.display(),
+                        fmt.as_str()
+                    ),
+                });
+            }
+            fmt
+        }
         None => match output_path.extension().and_then(|e| e.to_str()) {
             Some(ext) if !ext.is_empty() => OutputFormat::parse(ext)?,
             _ => OutputFormat::from_path(input_path).unwrap_or(OutputFormat::Png),
@@ -428,9 +497,11 @@ pub fn process_file_with_target(
     if let Some(parent) = output_path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
     }
-    std::fs::write(output_path, &result.encoded)?;
+    std::fs::write(output_path, &result.encoded)
+        .map_err(|e| PixelPatchError::path_io("write", output_path, e))?;
     Ok(result.report)
 }
 
@@ -764,32 +835,54 @@ fn apply_resize(
         ));
     }
 
-    let (target_w, target_h, crop_after) = match (width, height, fit) {
+    const MAX_RESIZE_DIM: u32 = 16_384;
+
+    if let (Some(w), Some(h), ResizeFit::Cover) = (width, height, fit) {
+        // Center-crop to the target aspect ratio before resizing so extreme aspect ratios
+        // (e.g. 16384x16 -> 512x512 cover) never allocate giant intermediate buffers.
+        let cropped = apply_center_crop(img, w, h)?;
+        let (cw, ch) = cropped.dimensions();
+        let filter = if w < cw || h < ch {
+            FilterType::Lanczos3
+        } else {
+            FilterType::CatmullRom
+        };
+        return Ok(image::imageops::resize(&cropped, w, h, filter));
+    }
+
+    let (target_w, target_h) = match (width, height, fit) {
         (Some(w), None, _) => {
-            let h = ((src_h as f64) * (w as f64) / (src_w as f64))
+            let h_f = ((src_h as f64) * (w as f64) / (src_w as f64))
                 .round()
-                .max(1.0) as u32;
-            (w, h, None)
+                .max(1.0);
+            if h_f > MAX_RESIZE_DIM as f64 {
+                return Err(PixelPatchError::InvalidResize(format!(
+                    "computed resize dimensions {w}x{} exceed maximum {MAX_RESIZE_DIM}px",
+                    h_f as u64
+                )));
+            }
+            (w, h_f as u32)
         }
         (None, Some(h), _) => {
-            let w = ((src_w as f64) * (h as f64) / (src_h as f64))
+            let w_f = ((src_w as f64) * (h as f64) / (src_h as f64))
                 .round()
-                .max(1.0) as u32;
-            (w, h, None)
+                .max(1.0);
+            if w_f > MAX_RESIZE_DIM as f64 {
+                return Err(PixelPatchError::InvalidResize(format!(
+                    "computed resize dimensions {}x{h} exceed maximum {MAX_RESIZE_DIM}px",
+                    w_f as u64
+                )));
+            }
+            (w_f as u32, h)
         }
-        (Some(w), Some(h), ResizeFit::Exact) => (w, h, None),
+        (Some(w), Some(h), ResizeFit::Exact) => (w, h),
         (Some(w), Some(h), ResizeFit::Contain) => {
             let scale = (w as f64 / src_w as f64).min(h as f64 / src_h as f64);
             let nw = ((src_w as f64 * scale).round() as u32).max(1);
             let nh = ((src_h as f64 * scale).round() as u32).max(1);
-            (nw, nh, None)
+            (nw, nh)
         }
-        (Some(w), Some(h), ResizeFit::Cover) => {
-            let scale = (w as f64 / src_w as f64).max(h as f64 / src_h as f64);
-            let nw = ((src_w as f64 * scale).ceil() as u32).max(w);
-            let nh = ((src_h as f64 * scale).ceil() as u32).max(h);
-            (nw, nh, Some((w, h)))
-        }
+        (Some(w), Some(h), ResizeFit::Cover) => (w, h),
         (None, None, _) => {
             return Err(PixelPatchError::InvalidResize(
                 "resize requires width or height".into(),
@@ -803,14 +896,7 @@ fn apply_resize(
         FilterType::CatmullRom
     };
 
-    let resized = image::imageops::resize(img, target_w, target_h, filter);
-    if let Some((cw, ch)) = crop_after {
-        let x = (resized.width().saturating_sub(cw)) / 2;
-        let y = (resized.height().saturating_sub(ch)) / 2;
-        Ok(image::imageops::crop_imm(&resized, x, y, cw, ch).to_image())
-    } else {
-        Ok(resized)
-    }
+    Ok(image::imageops::resize(img, target_w, target_h, filter))
 }
 
 fn apply_crop(img: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> Result<RgbaImage> {

@@ -1208,3 +1208,825 @@ fn cli_validation_target_kb_conflicts_and_error_messages() {
     assert!(!insp.status.success());
     assert!(String::from_utf8_lossy(&insp.stderr).contains("broken.jpg"));
 }
+
+#[test]
+fn suggest_cli_supports_positional_and_flag_and_rejects_conflicts() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+
+    // Positional prompt works directly (Known Issue 1)
+    let pos = Command::new(bin)
+        .args(["suggest", "小红书封面 3:4", "--json"])
+        .output()
+        .expect("run positional suggest");
+    assert!(
+        pos.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&pos.stderr)
+    );
+    let val: serde_json::Value = serde_json::from_slice(&pos.stdout).unwrap();
+    let ops = val["recipe"]["operations"].as_array().unwrap();
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "center_crop" && o["aspect_w"] == 3 && o["aspect_h"] == 4)
+    );
+    assert!(
+        ops.iter()
+            .any(|o| o["op"] == "resize" && o["width"] == 1080 && o["height"] == 1440)
+    );
+
+    // --prompt flag continues to work
+    let flag = Command::new(bin)
+        .args(["suggest", "--prompt", "抖音 9:16", "--json"])
+        .output()
+        .expect("run flag suggest");
+    assert!(flag.status.success());
+    let fval: serde_json::Value = serde_json::from_slice(&flag.stdout).unwrap();
+    let fops = fval["recipe"]["operations"].as_array().unwrap();
+    assert!(
+        fops.iter()
+            .any(|o| o["op"] == "center_crop" && o["aspect_w"] == 9 && o["aspect_h"] == 16)
+    );
+    assert!(
+        fops.iter()
+            .any(|o| o["op"] == "resize" && o["width"] == 1080 && o["height"] == 1920)
+    );
+
+    // Passing BOTH positional and --prompt fails with a clear error
+    let both = Command::new(bin)
+        .args(["suggest", "提亮", "--prompt", "压暗"])
+        .output()
+        .expect("run conflicting suggest");
+    assert!(!both.status.success());
+    assert!(String::from_utf8_lossy(&both.stderr).contains("--prompt"));
+
+    // Passing neither fails cleanly
+    let none = Command::new(bin)
+        .args(["suggest"])
+        .output()
+        .expect("run empty suggest");
+    assert!(!none.status.success());
+    assert!(String::from_utf8_lossy(&none.stderr).contains("missing prompt"));
+
+    // Whitespace-only prompt fails cleanly
+    let blank = Command::new(bin)
+        .args(["suggest", "   "])
+        .output()
+        .expect("run blank suggest");
+    assert!(!blank.status.success());
+    assert!(String::from_utf8_lossy(&blank.stderr).contains("empty"));
+
+    // --output in a non-existent parent directory creates parents automatically
+    let nested_recipe = tmp.path().join("nested").join("dir").join("recipe.json");
+    let out = Command::new(bin)
+        .args([
+            "suggest",
+            "提亮",
+            "--output",
+            nested_recipe.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run suggest nested output");
+    assert!(out.status.success());
+    assert!(nested_recipe.exists());
+}
+
+#[test]
+fn intent_parser_platform_defaults_units_negations_conflicts_and_dedup_rationale() {
+    // 1. Platform default sizes (Known Issue 3) & user overrides
+    let xhs = suggest_recipe_offline("小红书封面 3:4");
+    assert!(xhs.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::Resize {
+            width: Some(1080),
+            height: Some(1440),
+            fit: ResizeFit::Cover
+        }
+    )));
+    let xhs_override = suggest_recipe_offline("小红书封面 3:4 宽720");
+    assert!(xhs_override.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::Resize {
+            width: Some(720),
+            height: None,
+            ..
+        }
+    )));
+    let douyin = suggest_recipe_offline("抖音封面 9:16");
+    assert!(douyin.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::Resize {
+            width: Some(1080),
+            height: Some(1920),
+            fit: ResizeFit::Cover
+        }
+    )));
+    let douyin_override = suggest_recipe_offline("抖音 9:16 720*1280");
+    assert!(douyin_override.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::Resize {
+            width: Some(720),
+            height: Some(1280),
+            ..
+        }
+    )));
+    // Plain aspect ratio without platform name must NOT invent pixel dimensions
+    let plain_34 = suggest_recipe_offline("裁成 3:4");
+    assert!(plain_34.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::CenterCrop {
+            aspect_w: 3,
+            aspect_h: 4
+        }
+    )));
+    assert!(
+        !plain_34
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Resize { .. }))
+    );
+
+    // 2. Deduplicated unsupported rationale (Known Issue 2)
+    let id_bg = suggest_recipe_offline("证件照换蓝底");
+    assert!(!id_bg.unsupported_hints.is_empty());
+    assert_ne!(
+        id_bg.rationale.trim(),
+        id_bg.unsupported_hints.join(" ").trim()
+    );
+    assert!(id_bg.rationale.chars().count() < id_bg.unsupported_hints[0].chars().count());
+
+    let mixed_id = suggest_recipe_offline("证件照换蓝底，提亮");
+    assert!(!mixed_id.unsupported_hints.is_empty());
+    assert!(!mixed_id.rationale.contains(&mixed_id.unsupported_hints[0]));
+
+    // 3. Numbers & units: 500k, 0.5MB, 1.5 MB, 1M 以内, 宽800, 高600, 宽800 高600, 800*600, 1080 x 1440
+    assert_eq!(
+        suggest_recipe_offline("500k").suggested_target_kb,
+        Some(500)
+    );
+    assert_eq!(
+        suggest_recipe_offline("压到 0.5MB").suggested_target_kb,
+        Some(512)
+    );
+    assert_eq!(
+        suggest_recipe_offline("under 1.5 MB").suggested_target_kb,
+        Some(1536)
+    );
+    assert_eq!(
+        suggest_recipe_offline("压缩到 1M 以内").suggested_target_kb,
+        Some(1024)
+    );
+    // "4k" without compression context must NOT misparse as 4 KB
+    assert_eq!(
+        suggest_recipe_offline("4k photo brighten").suggested_target_kb,
+        None
+    );
+
+    assert!(
+        suggest_recipe_offline("宽800")
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(
+                op,
+                Operation::Resize {
+                    width: Some(800),
+                    height: None,
+                    ..
+                }
+            ))
+    );
+    assert!(
+        suggest_recipe_offline("宽800 高600")
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(
+                op,
+                Operation::Resize {
+                    width: Some(800),
+                    height: Some(600),
+                    ..
+                }
+            ))
+    );
+    assert!(
+        suggest_recipe_offline("800*600")
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(
+                op,
+                Operation::Resize {
+                    width: Some(800),
+                    height: Some(600),
+                    ..
+                }
+            ))
+    );
+    assert!(
+        suggest_recipe_offline("1080 x 1440")
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(
+                op,
+                Operation::Resize {
+                    width: Some(1080),
+                    height: Some(1440),
+                    ..
+                }
+            ))
+    );
+
+    // 4. Negations suppress operations instead of triggering them
+    let no_sharp_zh = suggest_recipe_offline("清理产品图，不要锐化");
+    assert!(
+        !no_sharp_zh
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Sharpen { .. }))
+    );
+    let no_sharp_en = suggest_recipe_offline("clean product photo, no sharpen");
+    assert!(
+        !no_sharp_en
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Sharpen { .. }))
+    );
+    let no_crop_mkt = suggest_recipe_offline("不要裁剪，电商白底方图");
+    assert!(
+        !no_crop_mkt
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::CenterCrop { .. }))
+    );
+    assert!(
+        no_crop_mkt
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::PadSquare { size: 1080, .. }))
+    );
+    let no_bw = suggest_recipe_offline("不要黑白，高对比");
+    assert!(
+        !no_bw
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Grayscale))
+    );
+    let no_strip = suggest_recipe_offline("提亮，不要去元数据");
+    assert!(!no_strip.recipe.strip_metadata);
+
+    // 5. Conflicting intents omit contradictory ops and report conflict hints
+    let exp_conflict = suggest_recipe_offline("提亮又压暗");
+    assert!(!exp_conflict.unsupported_hints.is_empty());
+    assert!(
+        !exp_conflict
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Exposure { .. }))
+    );
+
+    let temp_conflict = suggest_recipe_offline("warm and cool");
+    assert!(!temp_conflict.unsupported_hints.is_empty());
+    assert!(
+        !temp_conflict
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Temperature { .. }))
+    );
+
+    let con_conflict = suggest_recipe_offline("高对比又低对比");
+    assert!(!con_conflict.unsupported_hints.is_empty());
+    assert!(
+        !con_conflict
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Contrast { .. }))
+    );
+
+    let sat_conflict = suggest_recipe_offline("高饱和又低饱和");
+    assert!(!sat_conflict.unsupported_hints.is_empty());
+    assert!(
+        !sat_conflict
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Saturation { .. }))
+    );
+
+    let meta_conflict = suggest_recipe_offline("保留元数据又去除元数据");
+    assert!(!meta_conflict.unsupported_hints.is_empty());
+    assert!(meta_conflict.recipe.strip_metadata);
+}
+
+#[test]
+fn edge_cases_0byte_1x1_16384_resize_animated_paths_and_errors() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+
+    // 1. 0-byte file reports explicit empty-file error + path
+    let zero_path = tmp.path().join("empty.png");
+    std::fs::write(&zero_path, b"").unwrap();
+    let zero_apply = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            zero_path.to_str().unwrap(),
+            "-o",
+            tmp.path().join("zero_out.png").to_str().unwrap(),
+        ])
+        .output()
+        .expect("run apply 0-byte");
+    assert!(!zero_apply.status.success());
+    let zero_err = String::from_utf8_lossy(&zero_apply.stderr);
+    assert!(zero_err.contains("empty.png"));
+    assert!(zero_err.contains("0 bytes"));
+
+    // 2. 1x1 image processes cleanly through presets
+    let one_px = image::RgbaImage::from_pixel(1, 1, image::Rgba([120, 80, 40, 255]));
+    let (one_png, _) = encode_image(&one_px, EncodeOptions::default()).unwrap();
+    let preset = find_preset("marketplace-square").unwrap().recipe;
+    let one_res = process_bytes(&one_png, &preset, EncodeOptions::default()).unwrap();
+    assert_eq!(
+        (one_res.report.after.width, one_res.report.after.height),
+        (1080, 1080)
+    );
+
+    // 3. 16384x16 extreme aspect ratio: Cover works safely, computed >16384px fails cleanly
+    let wide = image::RgbaImage::from_pixel(16_384, 16, image::Rgba([100, 120, 140, 255]));
+    let cover_ok = apply_operation(
+        &wide,
+        &Operation::Resize {
+            width: Some(256),
+            height: Some(256),
+            fit: ResizeFit::Cover,
+        },
+    )
+    .expect("cover resize on 16384x16 must crop first without OOM");
+    assert_eq!(cover_ok.dimensions(), (256, 256));
+
+    let too_wide = apply_operation(
+        &wide,
+        &Operation::Resize {
+            width: None,
+            height: Some(32),
+            fit: ResizeFit::Contain,
+        },
+    );
+    assert!(
+        too_wide.is_err(),
+        "computed 32768x32 resize must be rejected by 16384px limit"
+    );
+
+    // 4. Multi-frame animated GIF emits explicit first-frame warning
+    let anim_gif: &[u8] = &[
+        b'G', b'I', b'F', b'8', b'9', b'a', 2, 0, 2, 0, 0x80, 0, 0, 255, 0, 0, 0, 0, 255, 0x21,
+        0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 0x03, 0x01,
+        0x00, 0x00, 0x00, 0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00, 0x2C, 0, 0, 0, 0, 2, 0,
+        2, 0, 0, 2, 3, 0x04, 0x80, 0x02, 0x00, 0x21, 0xF9, 0x04, 0x00, 0x0A, 0x00, 0x00, 0x00,
+        0x2C, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 3, 0x4C, 0x89, 0x02, 0x00, 0x3B,
+    ];
+    let anim_out = process_bytes(anim_gif, &Recipe::default(), EncodeOptions::default()).unwrap();
+    assert!(
+        anim_out
+            .report
+            .warnings
+            .iter()
+            .any(|w| w.contains("Animated GIF")),
+        "expected animated GIF warning, got {:?}",
+        anim_out.report.warnings
+    );
+
+    // Two 2x2 lossless WebP frames, red followed by blue.
+    let anim_webp = [
+        82, 73, 70, 70, 132, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88, 10, 0, 0, 0, 2, 0, 0, 0, 1,
+        0, 0, 1, 0, 0, 65, 78, 73, 77, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 65, 78, 77, 70, 40, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 100, 0, 0, 2, 86, 80, 56, 76, 15, 0, 0, 0, 47, 1, 64,
+        0, 0, 7, 16, 253, 143, 254, 7, 34, 162, 255, 1, 0, 65, 78, 77, 70, 40, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 1, 0, 0, 1, 0, 0, 100, 0, 0, 0, 86, 80, 56, 76, 15, 0, 0, 0, 47, 1, 64, 0, 0, 7, 16,
+        209, 255, 254, 7, 34, 162, 255, 1, 0,
+    ];
+    let first = process_bytes(&anim_webp, &Recipe::default(), EncodeOptions::default()).unwrap();
+    assert_eq!(first.image.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    assert!(first.report.warnings[0].contains("Animated WebP"));
+    let copy = process_bytes(
+        &anim_webp,
+        &Recipe {
+            strip_metadata: false,
+            ..Recipe::default()
+        },
+        EncodeOptions {
+            format: OutputFormat::Webp,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(copy.encoded, anim_webp);
+    assert!(copy.report.warnings.is_empty());
+
+    // 5. Chinese + spaces paths and export-pack Unicode stem preservation
+    let sample = generate_sample_png_bytes(120, 80).unwrap();
+    let cn_dir = tmp.path().join("中文 目录");
+    std::fs::create_dir_all(&cn_dir).unwrap();
+    let cn_in = cn_dir.join("测试 图片 01.png");
+    let cn_pack = cn_dir.join("导出包");
+    std::fs::write(&cn_in, &sample).unwrap();
+    let ep = Command::new(bin)
+        .args([
+            "export-pack",
+            "-i",
+            cn_in.to_str().unwrap(),
+            "-o",
+            cn_pack.to_str().unwrap(),
+            "--template",
+            "document-pack",
+        ])
+        .output()
+        .expect("run CN export-pack");
+    assert!(ep.status.success());
+    assert!(cn_pack.join("测试_图片_01-archive.png").exists());
+
+    // 6. --save-recipe auto-creates missing parent dirs
+    let save_rec = tmp.path().join("rec_parent").join("saved.json");
+    let nested_out = tmp.path().join("out_parent").join("out.png");
+    let apply_rec = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            cn_in.to_str().unwrap(),
+            "-o",
+            nested_out.to_str().unwrap(),
+            "--preset",
+            "clean-product",
+            "--save-recipe",
+            save_rec.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run apply --save-recipe");
+    assert!(apply_rec.status.success());
+    assert!(save_rec.exists());
+    assert!(nested_out.exists());
+
+    // 7. apply -o <existing_dir> --overwrite rejects cleanly with directory path
+    let dir_out = tmp.path().join("already_a_dir");
+    std::fs::create_dir_all(&dir_out).unwrap();
+    let dir_err = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            cn_in.to_str().unwrap(),
+            "-o",
+            dir_out.to_str().unwrap(),
+            "--overwrite",
+        ])
+        .output()
+        .expect("run apply dir output");
+    assert!(!dir_err.status.success());
+    let dir_stderr = String::from_utf8_lossy(&dir_err.stderr);
+    assert!(dir_stderr.contains("already_a_dir"));
+    assert!(dir_stderr.contains("directory"));
+
+    // 8. apply --prompt with unsupported-only capability fails cleanly without writing untouched copy
+    let unsup_out = tmp.path().join("unsup.png");
+    let unsup_res = Command::new(bin)
+        .args([
+            "apply",
+            "-i",
+            cn_in.to_str().unwrap(),
+            "-o",
+            unsup_out.to_str().unwrap(),
+            "--prompt",
+            "证件照换蓝底",
+        ])
+        .output()
+        .expect("run apply unsupported prompt");
+    assert!(!unsup_res.status.success());
+    assert!(!unsup_out.exists());
+
+    // 9. batch --recursive rejects output_dir nested inside input_dir
+    let rec_in = tmp.path().join("rec_in");
+    std::fs::create_dir_all(&rec_in).unwrap();
+    std::fs::write(rec_in.join("a.png"), &sample).unwrap();
+    let rec_err = run_batch(
+        &BatchOptions {
+            input_dir: rec_in.clone(),
+            output_dir: rec_in.join("nested_out"),
+            recursive: true,
+            overwrite: false,
+            format_override: None,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: None,
+        },
+        &Recipe::default(),
+    );
+    assert!(rec_err.is_err());
+
+    // 10. Read-only output directory error mentions the failing output path (Unix)
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let ro_dir = tmp.path().join("readonly_out");
+        std::fs::create_dir_all(&ro_dir).unwrap();
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_target = ro_dir.join("blocked.png");
+        let ro_res = Command::new(bin)
+            .args([
+                "apply",
+                "-i",
+                cn_in.to_str().unwrap(),
+                "-o",
+                ro_target.to_str().unwrap(),
+            ])
+            .output()
+            .expect("run apply readonly");
+        std::fs::set_permissions(&ro_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Skip assertion if running as root (uid 0 ignores chmod 0555)
+        if !ro_res.status.success() {
+            let err_text = String::from_utf8_lossy(&ro_res.stderr);
+            assert!(
+                err_text.contains("blocked.png"),
+                "expected output path in error, got: {err_text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn compression_respects_tiny_budgets_and_reports_encoded_pixels() {
+    let bytes = generate_sample_png_bytes(180, 120).unwrap();
+    for format in [OutputFormat::Png, OutputFormat::Webp, OutputFormat::Jpeg] {
+        let opts = EncodeOptions {
+            format,
+            jpeg_quality: 1,
+            target_max_bytes: Some(1024),
+        };
+        let out = process_bytes(&bytes, &Recipe::default(), opts).unwrap();
+        assert!(out.encoded.len() <= 1024);
+        assert_eq!(out.image, decode_rgba(&out.encoded).unwrap().0);
+        assert!(
+            process_bytes(
+                &bytes,
+                &Recipe::default(),
+                EncodeOptions {
+                    target_max_bytes: Some(1),
+                    ..opts
+                }
+            )
+            .is_err()
+        );
+    }
+
+    let out = process_bytes(
+        &bytes,
+        &Recipe::default(),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 20,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!out.report.comparison.identical_pixels);
+    assert!(out.report.comparison.psnr_db.is_some());
+    let recipe = Recipe {
+        strip_metadata: false,
+        ..Recipe::default()
+    };
+    let copy = process_bytes(
+        &out.encoded,
+        &recipe,
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(copy.report.alpha_preserved);
+    assert_eq!(copy.encoded, out.encoded);
+    assert!(copy.report.warnings.is_empty());
+    let reencoded = process_bytes(&out.encoded, &recipe, EncodeOptions::default()).unwrap();
+    assert!(
+        reencoded
+            .report
+            .warnings
+            .iter()
+            .any(|s| s.contains("metadata"))
+    );
+}
+
+#[test]
+fn prompt_overrides_and_conflicting_paths_are_checked_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let bytes = generate_sample_png_bytes(120, 80).unwrap();
+    let input = dir.path().join("photo.png");
+    std::fs::write(&input, &bytes).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(dir.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &[
+            "apply",
+            "-i",
+            "photo.png",
+            "-o",
+            "photo.png",
+            "--overwrite",
+            "--save-recipe",
+            "./photo.png",
+        ][..],
+        &[
+            "apply",
+            "-i",
+            "photo.png",
+            "-o",
+            "out.png",
+            "--save-recipe",
+            "./out.png",
+        ],
+        &[
+            "apply",
+            "-i",
+            "photo.png",
+            "-o",
+            "out.png",
+            "--format",
+            "jpeg",
+        ],
+        &[
+            "apply",
+            "-i",
+            "photo.png",
+            "-o",
+            "out.abc",
+            "--format",
+            "jpeg",
+        ],
+        &[
+            "export-pack",
+            "-i",
+            "photo.png",
+            "-o",
+            "pack",
+            "--prompt",
+            "500kb",
+        ],
+    ] {
+        let result = run(args);
+        assert!(!result.status.success(), "{args:?}");
+        assert_eq!(std::fs::read(&input).unwrap(), bytes);
+        assert!(!dir.path().join("out.png").exists());
+    }
+    let alias = run(&[
+        "apply",
+        "-i",
+        "photo.png",
+        "-o",
+        "nested/foo.png",
+        "--save-recipe",
+        "./nested/../nested/foo.png",
+    ]);
+    assert!(!alias.status.success());
+    assert!(String::from_utf8_lossy(&alias.stderr).contains("--save-recipe"));
+    assert!(!dir.path().join("nested/foo.png").exists());
+
+    for base in [
+        &["apply", "-i", "photo.png", "-o", "out.png"][..],
+        &["batch", "--input-dir", ".", "--output-dir", "converted"],
+        &["export-pack", "-i", "photo.png", "-o", "pack"],
+    ] {
+        for prompt in [
+            &["--prompt", "  "][..],
+            &["--prompt", "brighten", "--preset", "clean-product"],
+            &["--prompt", "证件照换蓝底"],
+        ] {
+            let result = run(&[base, prompt].concat());
+            assert!(!result.status.success(), "{base:?} {prompt:?}");
+            assert!(String::from_utf8_lossy(&result.stderr).contains("prompt"));
+        }
+    }
+
+    std::fs::write(dir.path().join("photo.abc"), &bytes).unwrap();
+    assert!(
+        !run(&["apply", "-i", "photo.abc", "-o", "out.png"])
+            .status
+            .success()
+    );
+    let result = run(&[
+        "apply",
+        "-i",
+        "photo.png",
+        "-o",
+        "out.png",
+        "--prompt",
+        "小红书封面 3:4",
+        "--resize",
+        "72x96",
+        "--json",
+    ]);
+    assert!(result.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["after"]["width"], 72);
+    assert_eq!(report["after"]["height"], 96);
+    assert_eq!(report["applied_operations"].as_array().unwrap().len(), 2);
+
+    std::fs::create_dir(dir.path().join("pack")).unwrap();
+    std::fs::write(dir.path().join("pack/sheet.png"), &bytes).unwrap();
+    let result = run(&[
+        "export-pack",
+        "-i",
+        "photo.png",
+        "-o",
+        "pack",
+        "--contact-sheet",
+        "pack/sheet.png",
+    ]);
+    assert!(!result.status.success());
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("pack")).unwrap().count(),
+        1
+    );
+    std::fs::create_dir(dir.path().join("empty")).unwrap();
+    assert!(
+        !run(&["batch", "--input-dir", "empty", "--output-dir", "converted"])
+            .status
+            .success()
+    );
+
+    std::fs::write(dir.path().join("photo.jpg"), &bytes).unwrap();
+    let result = run(&[
+        "batch",
+        "--input-dir",
+        ".",
+        "--output-dir",
+        "converted",
+        "--format",
+        "jpeg",
+        "--overwrite",
+    ]);
+    assert!(!result.status.success());
+    assert!(!dir.path().join("converted/photo.jpg").exists());
+}
+
+#[test]
+fn parser_prioritizes_explicit_units_and_preserves_no_crop() {
+    assert_eq!(
+        suggest_recipe_offline("compress 4k photo to 500kb").suggested_target_kb,
+        Some(500)
+    );
+    assert_eq!(
+        suggest_recipe_offline("500kb").suggested_target_kb,
+        Some(500)
+    );
+    assert!(
+        suggest_recipe_offline("小红书封面3:4宽800")
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(
+                op,
+                Operation::Resize {
+                    width: Some(800),
+                    height: None,
+                    ..
+                }
+            ))
+    );
+    assert!(
+        suggest_recipe_offline("desaturate")
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Saturation { amount } if *amount < 0.0))
+    );
+    for prompt in ["不要裁剪，头像", "no crop, cover 800x600"] {
+        assert!(
+            !suggest_recipe_offline(prompt)
+                .recipe
+                .operations
+                .iter()
+                .any(|op| matches!(
+                    op,
+                    Operation::CenterCrop { .. }
+                        | Operation::Resize {
+                            fit: ResizeFit::Cover,
+                            ..
+                        }
+                ))
+        );
+    }
+}

@@ -41,6 +41,8 @@ pub struct ProcessReport {
     pub metadata_stripped: bool,
     pub alpha_preserved: bool,
     pub output_format: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 pub fn compute_image_stats(img: &RgbaImage, encoded_bytes: usize) -> ImageStats {

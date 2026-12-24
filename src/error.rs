@@ -7,6 +7,13 @@ pub enum PixelPatchError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("failed to {action} `{path}`: {cause}")]
+    PathIo {
+        action: &'static str,
+        path: String,
+        cause: std::io::Error,
+    },
+
     #[error("image decode/encode error: {0}")]
     Image(#[from] image::ImageError),
 
@@ -42,4 +49,14 @@ pub enum PixelPatchError {
 
     #[error("AI endpoint error: {0}")]
     AiRequest(String),
+}
+
+impl PixelPatchError {
+    pub fn path_io(action: &'static str, path: &std::path::Path, cause: std::io::Error) -> Self {
+        Self::PathIo {
+            action,
+            path: path.display().to_string(),
+            cause,
+        }
+    }
 }

@@ -626,3 +626,279 @@ async fn web_target_kb_compression_and_cn_intent_hints() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn web_host_guard_quality_validation_413_and_concurrent_process() {
+    let app = build_router(AppState::default());
+
+    // 1. Loopback mode rejects non-localhost Host headers (DNS rebinding guard)
+    let evil = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .header(header::HOST, "evil.example.com")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(evil.status(), StatusCode::FORBIDDEN);
+
+    // Loopback hosts are allowed and carry X-Content-Type-Options: nosniff
+    for valid_host in [
+        "127.0.0.1:7860",
+        "127.0.0.2:7860",
+        "localhost:7860",
+        "[::1]:7860",
+    ] {
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .header(header::HOST, valid_host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK, "host {valid_host} should pass");
+        assert_eq!(
+            ok.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+    }
+
+    let blank = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/suggest")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"prompt":"   "}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blank.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Invalid quality values return HTTP 400 instead of silently clamping
+    let sample_png = generate_sample_png_bytes(64, 48).unwrap();
+    for bad_q in ["0", "101", "notanumber"] {
+        let b = "----QualityBadBnd";
+        let mut payload = Vec::new();
+        payload.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(&sample_png);
+        payload.extend_from_slice(b"\r\n");
+        payload.extend_from_slice(
+            format!("--{b}\r\nContent-Disposition: form-data; name=\"quality\"\r\n\r\n{bad_q}\r\n")
+                .as_bytes(),
+        );
+        payload.extend_from_slice(format!("--{b}--\r\n").as_bytes());
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/process")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={b}"),
+                    )
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "quality={bad_q} should fail with 400"
+        );
+    }
+
+    // 3. Non-image multipart returns HTTP 400 JSON error
+    let b_txt = "----NonImgBnd";
+    let mut txt_payload = Vec::new();
+    txt_payload.extend_from_slice(
+        format!(
+            "--{b_txt}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"hello.txt\"\r\nContent-Type: text/plain\r\n\r\nnot an image\r\n--{b_txt}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let txt_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/process")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_txt}"),
+                )
+                .body(Body::from(txt_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(txt_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 4. Oversized multipart (>64 MiB) returns HTTP 413 Payload Too Large JSON
+    let b_big = "----OversizeBnd";
+    let mut big_payload = Vec::with_capacity(65 * 1024 * 1024 + 256);
+    big_payload.extend_from_slice(
+        format!(
+            "--{b_big}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"huge.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    big_payload.resize(big_payload.len() + 65 * 1024 * 1024, b'A');
+    big_payload.extend_from_slice(format!("\r\n--{b_big}--\r\n").as_bytes());
+    let big_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/process")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b_big}"),
+                )
+                .body(Body::from(big_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(big_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let big_json: serde_json::Value =
+        serde_json::from_slice(&big_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(big_json["error"].as_str().unwrap().contains("64 MiB"));
+
+    // Oversized text fields must not silently drop the requested constraints.
+    let mut body =
+        b"--x\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\n\r\n"
+            .to_vec();
+    body.extend_from_slice(&sample_png);
+    body.extend_from_slice(
+        b"\r\n--x\r\nContent-Disposition: form-data; name=\"target_kb\"\r\n\r\n",
+    );
+    body.resize(64 * 1024 * 1024 + 1, b'1');
+    body.extend_from_slice(b"\r\n--x--\r\n");
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/process")
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=x")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // 5. 10 concurrent /api/process requests all succeed cleanly
+    let mut handles = Vec::new();
+    for idx in 0..10 {
+        let router = app.clone();
+        let bytes = sample_png.clone();
+        handles.push(tokio::spawn(async move {
+            let b = format!("----ConcurrentBnd{idx}");
+            let mut body = Vec::new();
+            body.extend_from_slice(
+                format!(
+                    "--{b}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"img{idx}.png\"\r\nContent-Type: image/png\r\n\r\n"
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(&bytes);
+            body.extend_from_slice(
+                format!(
+                    "\r\n--{b}\r\nContent-Disposition: form-data; name=\"recipe\"\r\n\r\n{{\"version\":1,\"operations\":[{{\"op\":\"exposure\",\"stops\":0.2}}]}}\r\n--{b}--\r\n"
+                )
+                .as_bytes(),
+            );
+            let resp = router
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/process")
+                        .header(
+                            header::CONTENT_TYPE,
+                            format!("multipart/form-data; boundary={b}"),
+                        )
+                        .body(Body::from(body))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+        }));
+    }
+    for h in handles {
+        h.await.unwrap();
+    }
+}
+
+#[test]
+fn serve_cli_port_zero_prints_actual_port_and_busy_port_reports_address() {
+    use std::process::{Command, Stdio};
+
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+
+    // 1. Busy port fails with non-zero exit and prints the address + --port hint
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let busy_port = listener.local_addr().unwrap().port();
+    let busy = Command::new(bin)
+        .args(["serve", "--port", &busy_port.to_string()])
+        .output()
+        .expect("run serve on busy port");
+    drop(listener);
+    assert!(!busy.status.success());
+    let stderr = String::from_utf8_lossy(&busy.stderr);
+    assert!(
+        stderr.contains(&busy_port.to_string()),
+        "expected busy port in stderr: {stderr}"
+    );
+
+    use std::io::{BufRead, BufReader, Write};
+    for (host, expected) in [("127.0.0.1", "403"), ("0.0.0.0", "200")] {
+        let mut child = Command::new(bin)
+            .args(["serve", "--host", host, "--port", "0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let result = (|| -> std::io::Result<String> {
+            let mut stdout = String::new();
+            BufReader::new(child.stdout.take().unwrap()).read_line(&mut stdout)?;
+            let port: u16 = stdout
+                .trim()
+                .rsplit(':')
+                .next()
+                .unwrap()
+                .parse()
+                .map_err(std::io::Error::other)?;
+            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+            stream.write_all(
+                b"GET /api/health HTTP/1.1\r\nHost: remote.test\r\nConnection: close\r\n\r\n",
+            )?;
+            let mut status = String::new();
+            BufReader::new(stream).read_line(&mut status)?;
+            Ok(status)
+        })();
+        let _ = child.kill();
+        child.wait().unwrap();
+        assert!(result.unwrap().starts_with(&format!("HTTP/1.1 {expected}")));
+    }
+}

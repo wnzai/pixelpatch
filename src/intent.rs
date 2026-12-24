@@ -91,7 +91,7 @@ pub async fn suggest_recipe(
 /// Deterministic, 100% offline natural-language intent parser.
 pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     let raw = prompt.trim();
-    let lower = raw.to_ascii_lowercase();
+    let lower = raw.to_ascii_lowercase().replace('：', ":");
     let is_zh = contains_cjk(raw);
 
     let mut matched = Vec::<String>::new();
@@ -112,6 +112,128 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     let mut sharpen: Option<(f32, f32)> = None;
     let mut suggested_target_kb: Option<u64> = None;
     let mut suggested_format: Option<String> = None;
+
+    // Negation intents: suppress operations the user explicitly opted out of.
+    let negate_sharpen = contains_any(
+        &lower,
+        &[
+            "不要锐化",
+            "不锐化",
+            "别锐化",
+            "无需锐化",
+            "不用锐化",
+            "关闭锐化",
+            "取消锐化",
+            "no sharpen",
+            "no sharpening",
+            "without sharpen",
+            "without sharpening",
+            "don't sharpen",
+            "do not sharpen",
+            "skip sharpen",
+        ],
+    );
+    let negate_auto_level = contains_any(
+        &lower,
+        &[
+            "不要自动色阶",
+            "不做自动色阶",
+            "不自动色阶",
+            "无需自动色阶",
+            "no auto level",
+            "no auto-level",
+            "without auto level",
+            "without auto-level",
+            "don't auto level",
+            "don't auto-level",
+        ],
+    );
+    let negate_grayscale = contains_any(
+        &lower,
+        &[
+            "不要黑白",
+            "不转黑白",
+            "不要灰度",
+            "保留彩色",
+            "no grayscale",
+            "no greyscale",
+            "not black and white",
+            "no black and white",
+            "no monochrome",
+            "keep color",
+            "keep colour",
+        ],
+    );
+    let negate_crop = contains_any(
+        &lower,
+        &[
+            "不要裁剪",
+            "不要裁切",
+            "不裁剪",
+            "不裁切",
+            "别裁剪",
+            "别裁切",
+            "别裁",
+            "无需裁剪",
+            "无需裁切",
+            "no crop",
+            "no cropping",
+            "don't crop",
+            "do not crop",
+            "without crop",
+            "without cropping",
+        ],
+    );
+    let negate_contrast = contains_any(
+        &lower,
+        &[
+            "不要对比度",
+            "不调对比度",
+            "不要高对比",
+            "不加对比",
+            "no contrast",
+            "without contrast",
+            "don't adjust contrast",
+            "skip contrast",
+        ],
+    );
+    let negate_saturation = contains_any(
+        &lower,
+        &[
+            "不要饱和度",
+            "不调饱和度",
+            "不改饱和度",
+            "no saturation",
+            "without saturation",
+            "don't adjust saturation",
+        ],
+    );
+    let negate_strip_metadata = contains_any(
+        &lower,
+        &[
+            "不要去元数据",
+            "不要去除元数据",
+            "不要去掉元数据",
+            "不要清除元数据",
+            "不要删除元数据",
+            "不要清理元数据",
+            "不要去exif",
+            "不要去 exif",
+            "不要去除exif",
+            "不要去除 exif",
+            "不要删exif",
+            "不要删 exif",
+            "不要清理exif",
+            "不要清理 exif",
+            "don't strip metadata",
+            "do not strip metadata",
+            "don't remove metadata",
+            "don't strip exif",
+            "do not strip exif",
+            "don't remove exif",
+            "no exif strip",
+        ],
+    );
 
     let intensity = if contains_any(
         &lower,
@@ -134,26 +256,27 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     };
 
     // High-level studio/workflow intents.
-    let metadata_cleanup_only = contains_any(
-        &lower,
-        &[
-            "清理元数据",
-            "清理exif",
-            "清理 exif",
-            "清除元数据",
-            "清除exif",
-            "清除 exif",
-            "去除元数据",
-            "去除exif",
-            "去除 exif",
-            "去掉元数据",
-            "去掉exif",
-            "去掉 exif",
-            "删除元数据",
-            "删除exif",
-            "删除 exif",
-        ],
-    );
+    let metadata_cleanup_only = negate_strip_metadata
+        || contains_any(
+            &lower,
+            &[
+                "清理元数据",
+                "清理exif",
+                "清理 exif",
+                "清除元数据",
+                "清除exif",
+                "清除 exif",
+                "去除元数据",
+                "去除exif",
+                "去除 exif",
+                "去掉元数据",
+                "去掉exif",
+                "去掉 exif",
+                "删除元数据",
+                "删除exif",
+                "删除 exif",
+            ],
+        );
     if contains_any(
         &lower,
         &[
@@ -280,8 +403,8 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         notes.push("removed haziness via auto-level, midtone contrast, and micro-clarity".into());
     }
 
-    // Exposure / brightness (check darken before brighten so "降低亮度" does not match "亮度").
-    if contains_any(
+    // Exposure / brightness (detect conflicts when both brighten and darken are requested).
+    let wants_darken = contains_any(
         &lower,
         &[
             "darken",
@@ -300,11 +423,8 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             "降曝光",
             "减曝光",
         ],
-    ) {
-        matched.push("darken".into());
-        exposure = Some((-0.45 * intensity).clamp(-4.0, 4.0));
-        notes.push("pulled down exposure to recover highlights".into());
-    } else if contains_any(
+    );
+    let wants_brighten_explicit = contains_any(
         &lower,
         &[
             "brighten",
@@ -325,9 +445,23 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             "增加亮度",
             "加曝光",
             "提曝光",
-            "亮度",
         ],
-    ) {
+    );
+    let wants_brighten = wants_brighten_explicit || (!wants_darken && lower.contains("亮度"));
+
+    if wants_darken && wants_brighten {
+        exposure = None;
+        brightness = None;
+        unsupported_hints.push(if is_zh {
+            "检测到冲突需求（同时要求提亮与压暗），已跳过曝光调整，请保留其中一个方向。".into()
+        } else {
+            "Conflicting intent detected (both brighten and darken requested); skipped exposure adjustment—please specify one direction.".into()
+        });
+    } else if wants_darken {
+        matched.push("darken".into());
+        exposure = Some((-0.45 * intensity).clamp(-4.0, 4.0));
+        notes.push("pulled down exposure to recover highlights".into());
+    } else if wants_brighten {
         matched.push("brighten".into());
         exposure = Some((0.45 * intensity).clamp(-4.0, 4.0));
         brightness = Some((0.03 * intensity).clamp(-1.0, 1.0));
@@ -369,7 +503,14 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             "泛蓝",
         ],
     );
-    if yellow_cast {
+    if yellow_cast && blue_cast {
+        temperature = None;
+        unsupported_hints.push(if is_zh {
+            "检测到冲突需求（同时要求去黄与去蓝），已跳过色温校正，请保留其一。".into()
+        } else {
+            "Conflicting intent detected (both yellow cast and blue cast fix requested); skipped temperature shift.".into()
+        });
+    } else if yellow_cast {
         matched.push("fix_yellow_cast".into());
         temperature = Some((-0.24 * intensity).clamp(-1.0, 1.0));
         auto_level.get_or_insert(0.8);
@@ -398,7 +539,11 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     }
 
     // Auto-level / normalize.
-    if contains_any(
+    if negate_auto_level {
+        auto_level = None;
+        matched.push("no_auto_level".into());
+        notes.push("skipped auto-level as requested".into());
+    } else if contains_any(
         &lower,
         &[
             "auto level",
@@ -419,41 +564,68 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         notes.push("normalized tonal range via percentile auto-level".into());
     }
 
-    // Contrast.
-    if contains_any(
-        &lower,
-        &[
-            "low contrast",
-            "softer contrast",
-            "reduce contrast",
-            "flat look",
-            "降低对比度",
-            "低对比",
-            "柔和对比",
-        ],
-    ) {
-        matched.push("reduce_contrast".into());
-        contrast = Some((-0.18 * intensity).clamp(-1.0, 1.0));
-        notes.push("softened contrast".into());
-    } else if contains_any(
-        &lower,
-        &[
-            "contrast",
-            "punchy",
-            "pop",
-            "bold",
-            "高对比",
-            "对比度",
-            "通透",
-        ],
-    ) {
-        matched.push("contrast".into());
-        contrast = Some((0.20 * intensity).clamp(-1.0, 1.0));
-        notes.push("increased tonal contrast".into());
+    // Contrast (respect negation and detect high vs low conflict).
+    if negate_contrast {
+        contrast = None;
+        matched.push("no_contrast".into());
+        notes.push("skipped contrast adjustment as requested".into());
+    } else {
+        let wants_reduce_contrast = contains_any(
+            &lower,
+            &[
+                "low contrast",
+                "softer contrast",
+                "reduce contrast",
+                "flat look",
+                "降低对比度",
+                "低对比",
+                "柔和对比",
+                "减对比",
+            ],
+        );
+        let wants_increase_contrast_explicit = contains_any(
+            &lower,
+            &[
+                "high contrast",
+                "more contrast",
+                "boost contrast",
+                "punchy",
+                "pop",
+                "bold",
+                "高对比",
+                "提高对比度",
+                "增加对比度",
+                "加对比",
+                "通透",
+            ],
+        );
+        let wants_increase_contrast = wants_increase_contrast_explicit
+            || (!wants_reduce_contrast && contains_any(&lower, &["contrast", "对比度"]));
+
+        if wants_reduce_contrast && wants_increase_contrast {
+            contrast = None;
+            unsupported_hints.push(if is_zh {
+                "检测到冲突需求（同时要求高对比与低对比），已跳过对比度调整，请保留其一。".into()
+            } else {
+                "Conflicting intent detected (both higher and lower contrast requested); skipped contrast adjustment.".into()
+            });
+        } else if wants_reduce_contrast {
+            matched.push("reduce_contrast".into());
+            contrast = Some((-0.18 * intensity).clamp(-1.0, 1.0));
+            notes.push("softened contrast".into());
+        } else if wants_increase_contrast {
+            matched.push("contrast".into());
+            contrast = Some((0.20 * intensity).clamp(-1.0, 1.0));
+            notes.push("increased tonal contrast".into());
+        }
     }
 
     // Grayscale / monochrome.
-    if contains_any(
+    if negate_grayscale {
+        grayscale = false;
+        matched.push("no_grayscale".into());
+        notes.push("kept color (skipped grayscale as requested)".into());
+    } else if contains_any(
         &lower,
         &[
             "grayscale",
@@ -472,23 +644,23 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     {
         matched.push("grayscale".into());
         grayscale = true;
-        contrast.get_or_insert(0.14);
+        if !negate_contrast {
+            contrast.get_or_insert(0.14);
+        }
         notes.push("converted to Rec. 709 monochrome".into());
     }
 
     // Warm / cool temperature (skip if already handled by yellow/blue white balance cast fix).
     if !yellow_cast && !blue_cast {
-        if contains_any(
-            &lower,
+        let lower_no_neutralize_warm = lower.replace("neutralize warm", "");
+        let wants_warm = contains_any(
+            &lower_no_neutralize_warm,
             &[
                 "warm", "warmer", "golden", "cozy", "amber", "sunset", "暖色", "暖调", "偏暖",
                 "温暖", "日落",
             ],
-        ) {
-            matched.push("warm".into());
-            temperature = Some((0.24 * intensity).clamp(-1.0, 1.0));
-            notes.push("shifted color temperature warmer".into());
-        } else if contains_any(
+        );
+        let wants_cool = contains_any(
             &lower,
             &[
                 "cool",
@@ -503,51 +675,85 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
                 "清冷",
                 "冷白",
             ],
-        ) {
+        );
+        if wants_warm && wants_cool {
+            temperature = None;
+            unsupported_hints.push(if is_zh {
+                "检测到冲突需求（同时要求暖调与冷调），已跳过色温调整，请保留其一。".into()
+            } else {
+                "Conflicting intent detected (both warm and cool temperature requested); skipped temperature shift.".into()
+            });
+        } else if wants_warm {
+            matched.push("warm".into());
+            temperature = Some((0.24 * intensity).clamp(-1.0, 1.0));
+            notes.push("shifted color temperature warmer".into());
+        } else if wants_cool {
             matched.push("cool".into());
             temperature = Some((-0.22 * intensity).clamp(-1.0, 1.0));
             notes.push("shifted color temperature cooler".into());
         }
     }
 
-    // Saturation.
-    if contains_any(
-        &lower,
-        &[
-            "vibrant",
-            "vivid",
-            "more color",
-            "saturate",
-            "colorful",
-            "鲜艳",
-            "高饱和",
-            "提高饱和度",
-            "增加饱和度",
-            "浓郁",
-        ],
-    ) {
-        matched.push("vibrant".into());
-        saturation = Some((0.28 * intensity).clamp(-1.0, 2.0));
-        notes.push("boosted color saturation".into());
-    } else if contains_any(
-        &lower,
-        &[
-            "muted",
-            "desaturate",
-            "less saturated",
-            "subtle color",
-            "低饱和",
-            "降低饱和度",
-            "淡雅",
-        ],
-    ) {
-        matched.push("muted".into());
-        saturation = Some((-0.28 * intensity).clamp(-1.0, 2.0));
-        notes.push("reduced color saturation".into());
+    // Saturation (respect negation and detect vibrant vs muted conflict).
+    if negate_saturation {
+        saturation = None;
+        matched.push("no_saturation".into());
+        notes.push("skipped saturation adjustment as requested".into());
+    } else {
+        let lower_no_desat = lower
+            .replace("desaturate", "")
+            .replace("less saturated", "");
+        let wants_vibrant = contains_any(
+            &lower_no_desat,
+            &[
+                "vibrant",
+                "vivid",
+                "more color",
+                "saturate",
+                "colorful",
+                "鲜艳",
+                "高饱和",
+                "提高饱和度",
+                "增加饱和度",
+                "浓郁",
+            ],
+        );
+        let wants_muted = contains_any(
+            &lower,
+            &[
+                "muted",
+                "desaturate",
+                "less saturated",
+                "subtle color",
+                "低饱和",
+                "降低饱和度",
+                "淡雅",
+            ],
+        );
+        if wants_vibrant && wants_muted {
+            saturation = None;
+            unsupported_hints.push(if is_zh {
+                "检测到冲突需求（同时要求高饱和与低饱和），已跳过饱和度调整，请保留其一。".into()
+            } else {
+                "Conflicting intent detected (both high and low saturation requested); skipped saturation adjustment.".into()
+            });
+        } else if wants_vibrant {
+            matched.push("vibrant".into());
+            saturation = Some((0.28 * intensity).clamp(-1.0, 2.0));
+            notes.push("boosted color saturation".into());
+        } else if wants_muted {
+            matched.push("muted".into());
+            saturation = Some((-0.28 * intensity).clamp(-1.0, 2.0));
+            notes.push("reduced color saturation".into());
+        }
     }
 
-    // Sharpen.
-    if contains_any(
+    // Sharpen (respect explicit negation even when a high-level intent like clean_product_photo added it).
+    if negate_sharpen {
+        sharpen = None;
+        matched.push("no_sharpen".into());
+        notes.push("skipped sharpening as requested".into());
+    } else if contains_any(
         &lower,
         &[
             "sharpen",
@@ -569,39 +775,57 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     // Aspect ratios / crop (parse explicit W:H ratios first, plus social platform shorthands).
     // Important: when marketplace_square is active, do NOT auto-crop from "square"/"方图"
     // unless the user explicitly requested a crop or explicit aspect ratio.
-    let explicit_crop_request = contains_any(&lower, &["crop", "裁", "切"]);
-    if let Some((aw, ah)) = parse_aspect_ratio_intent(&lower) {
-        matched.push(format!("crop_{aw}_{ah}"));
-        center_crop = Some((aw, ah));
-        notes.push(format!("center-cropped to {aw}:{ah}"));
-    } else if contains_any(&lower, &["小红书", "xiaohongshu", "rednote"]) {
-        matched.push("crop_3_4".into());
-        center_crop = Some((3, 4));
-        notes.push("center-cropped to 3:4 portrait cover".into());
-    } else if contains_any(
-        &lower,
-        &["抖音", "快手", "竖屏", "reels", "tiktok", "story"],
-    ) {
-        matched.push("crop_9_16".into());
-        center_crop = Some((9, 16));
-        notes.push("center-cropped to 9:16 vertical frame".into());
-    } else if contains_any(&lower, &["widescreen", "宽屏"]) {
-        matched.push("crop_16_9".into());
-        center_crop = Some((16, 9));
-        notes.push("center-cropped to 16:9".into());
-    } else if contains_any(&lower, &["portrait crop", "instagram", "竖图"]) {
-        matched.push("crop_4_5".into());
-        center_crop = Some((4, 5));
-        notes.push("center-cropped to 4:5".into());
-    } else if (!is_marketplace_square || explicit_crop_request)
-        && contains_any(&lower, &["square", "正方形", "方图"])
-    {
-        matched.push("crop_1_1".into());
-        center_crop = Some((1, 1));
-        notes.push("center-cropped to 1:1 square".into());
+    let is_xhs = contains_any(&lower, &["小红书", "xiaohongshu", "rednote"]);
+    let is_douyin = contains_any(&lower, &["抖音", "快手", "reels", "tiktok", "story"]);
+    let is_vertical_frame = is_douyin || contains_any(&lower, &["竖屏"]);
+    let mut platform_size = None;
+
+    if negate_crop {
+        center_crop = None;
+        if resize.is_some_and(|(_, _, fit)| fit == ResizeFit::Cover) {
+            resize = None;
+        }
+        matched.push("no_crop".into());
+        notes.push("skipped cropping as requested".into());
+    } else {
+        let explicit_crop_request = contains_any(&lower, &["crop", "裁", "切"]);
+        if let Some((aw, ah)) = parse_aspect_ratio_intent(&lower) {
+            matched.push(format!("crop_{aw}_{ah}"));
+            center_crop = Some((aw, ah));
+            notes.push(format!("center-cropped to {aw}:{ah}"));
+        } else if is_xhs {
+            matched.push("crop_3_4".into());
+            center_crop = Some((3, 4));
+            notes.push("center-cropped to 3:4 portrait cover".into());
+        } else if is_vertical_frame {
+            matched.push("crop_9_16".into());
+            center_crop = Some((9, 16));
+            notes.push("center-cropped to 9:16 vertical frame".into());
+        } else if contains_any(&lower, &["widescreen", "宽屏"]) {
+            matched.push("crop_16_9".into());
+            center_crop = Some((16, 9));
+            notes.push("center-cropped to 16:9".into());
+        } else if contains_any(&lower, &["portrait crop", "instagram", "竖图"]) {
+            matched.push("crop_4_5".into());
+            center_crop = Some((4, 5));
+            notes.push("center-cropped to 4:5".into());
+        } else if (!is_marketplace_square || explicit_crop_request)
+            && contains_any(&lower, &["square", "正方形", "方图"])
+        {
+            matched.push("crop_1_1".into());
+            center_crop = Some((1, 1));
+            notes.push("center-cropped to 1:1 square".into());
+        }
     }
 
-    // Explicit resize dimensions (e.g. "1200x800", "resize 1024", "800px", "导出 1200px", "thumbnail", "web").
+    if is_xhs && center_crop == Some((3, 4)) {
+        platform_size = Some(1440);
+    } else if is_douyin && center_crop == Some((9, 16)) {
+        platform_size = Some(1920);
+    }
+
+    // Explicit resize dimensions (e.g. "1200x800", "800*600", "宽800", "resize 1024", "800px", "thumbnail", "web").
+    // Overrides any platform default dimensions (e.g. Xiaohongshu 1080x1440 or Douyin 1080x1920).
     if let Some((rw, rh, fit)) = parse_resize_intent(&lower) {
         if is_marketplace_square && rw == rh && rw.is_some_and(|s| (32..=16_384).contains(&s)) {
             let sz = rw.unwrap();
@@ -610,6 +834,11 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             notes.push(format!("set white square canvas target to {sz}x{sz}"));
         } else {
             matched.push("resize".into());
+            let fit = if negate_crop && fit == ResizeFit::Cover {
+                ResizeFit::Contain
+            } else {
+                fit
+            };
             resize = Some((rw, rh, fit));
             notes.push(format!(
                 "resized target to {}x{} ({:?})",
@@ -635,9 +864,12 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         matched.push("web_resize".into());
         resize = Some((Some(1600), Some(1600), ResizeFit::Contain));
         notes.push("fit within 1600px web bounding box".into());
+    } else if let Some(height) = platform_size {
+        resize = Some((Some(1080), Some(height), ResizeFit::Cover));
+        notes.push(format!("sized to standard 1080x{height} cover"));
     }
 
-    // Target file size compression intent (e.g. "压到 500KB 以内", "under 500KB", "compress to 200KB").
+    // Target file size compression intent (e.g. "压到 500KB 以内", "under 500KB", "0.5MB", "1M 以内").
     if let Some(kb) = parse_target_kb_intent(&lower) {
         matched.push("target_size_kb".into());
         suggested_target_kb = Some(kb);
@@ -655,58 +887,70 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         ));
     }
 
-    // Metadata privacy.
-    if contains_any(
-        &lower,
-        &[
-            "keep metadata",
-            "preserve exif",
-            "keep exif",
-            "保留元数据",
-            "保留exif",
-            "保留 exif",
-        ],
-    ) {
+    // Metadata privacy (respect negation and detect keep vs strip conflict).
+    let wants_keep_meta = negate_strip_metadata
+        || contains_any(
+            &lower,
+            &[
+                "keep metadata",
+                "preserve exif",
+                "keep exif",
+                "保留元数据",
+                "保留exif",
+                "保留 exif",
+            ],
+        );
+    let wants_strip_meta = !negate_strip_metadata
+        && contains_any(
+            &lower,
+            &[
+                "strip metadata",
+                "remove metadata",
+                "remove exif",
+                "strip exif",
+                "no exif",
+                "privacy",
+                "remove gps",
+                "strip gps",
+                "去元数据",
+                "去除元数据",
+                "去掉元数据",
+                "清除元数据",
+                "删除元数据",
+                "清理元数据",
+                "去exif",
+                "去 exif",
+                "去除exif",
+                "去除 exif",
+                "去掉exif",
+                "去掉 exif",
+                "清除exif",
+                "清除 exif",
+                "清理exif",
+                "清理 exif",
+                "删除exif",
+                "删除 exif",
+                "抹除exif",
+                "抹掉exif",
+                "隐私",
+                "去定位",
+                "去gps",
+                "去 gps",
+            ],
+        );
+
+    if wants_keep_meta && wants_strip_meta {
+        strip_metadata = true;
+        unsupported_hints.push(if is_zh {
+            "检测到冲突需求（同时要求保留与去除元数据），默认保持剥离元数据以保护隐私。".into()
+        } else {
+            "Conflicting intent detected (both keep and strip metadata requested); kept privacy-safe default (strip metadata).".into()
+        });
+    } else if wants_keep_meta {
         matched.push("keep_metadata".into());
         strip_metadata = false;
         notes.push("configured to keep metadata where pass-through is possible".into());
-    } else if contains_any(
-        &lower,
-        &[
-            "strip metadata",
-            "remove metadata",
-            "remove exif",
-            "strip exif",
-            "no exif",
-            "privacy",
-            "remove gps",
-            "strip gps",
-            "去元数据",
-            "去除元数据",
-            "去掉元数据",
-            "清除元数据",
-            "删除元数据",
-            "清理元数据",
-            "去exif",
-            "去 exif",
-            "去除exif",
-            "去除 exif",
-            "去掉exif",
-            "去掉 exif",
-            "清除exif",
-            "清除 exif",
-            "清理exif",
-            "清理 exif",
-            "删除exif",
-            "删除 exif",
-            "抹除exif",
-            "抹掉exif",
-            "隐私",
-            "去定位",
-            "去gps",
-            "去 gps",
-        ],
-    ) {
+    } else if wants_strip_meta {
         matched.push("strip_metadata".into());
         strip_metadata = true;
         notes.push("stripped EXIF/GPS/container metadata".into());
@@ -787,8 +1031,14 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     unsupported_hints = dedup_hints;
 
     let (confidence, rationale) = if matched.is_empty() && !unsupported_hints.is_empty() {
-        // Honestly report out-of-scope capability without adding unrelated pixel edits.
-        (0.20, unsupported_hints.join(" "))
+        // Concise summary line; detailed capability/conflict explanation lives in `unsupported_hints`
+        // so UI and CLI do not repeat the same paragraph twice.
+        let summary = if is_zh {
+            "当前需求包含暂不支持的能力或冲突指令，未生成像素修改。".to_string()
+        } else {
+            "Request contains unsupported capabilities or conflicting instructions; no pixel edits generated.".to_string()
+        };
+        (0.20, summary)
     } else if matched.is_empty() {
         // Honest fallback when prompt did not match known intents.
         ops.push(Operation::AutoLevel { clip_percent: 0.8 });
@@ -800,11 +1050,7 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         (0.35, msg)
     } else {
         let conf = (0.76 + (matched.len().min(4) as f32) * 0.05).min(0.96);
-        let mut text = format!("Offline rule match: {}.", notes.join("; "));
-        if !unsupported_hints.is_empty() {
-            text.push(' ');
-            text.push_str(&unsupported_hints.join(" "));
-        }
+        let text = format!("Offline rule match: {}.", notes.join("; "));
         (conf, text)
     };
 
@@ -976,8 +1222,7 @@ fn detect_unsupported_capabilities(lower: &str, is_zh: bool) -> Vec<String> {
 }
 
 fn parse_aspect_ratio_intent(lower: &str) -> Option<(u32, u32)> {
-    let normalized = lower.replace('：', ":");
-    let chars: Vec<char> = normalized.chars().collect();
+    let chars: Vec<char> = lower.chars().collect();
     for (i, &c) in chars.iter().enumerate() {
         if c != ':' {
             continue;
@@ -1008,9 +1253,31 @@ fn parse_aspect_ratio_intent(lower: &str) -> Option<(u32, u32)> {
 }
 
 fn parse_target_kb_intent(lower: &str) -> Option<u64> {
+    let has_size_context = contains_any(
+        lower,
+        &[
+            "压",
+            "缩",
+            "以内",
+            "以下",
+            "小于",
+            "不超过",
+            "限制",
+            "控制",
+            "under",
+            "max",
+            "limit",
+            "compress",
+            "size",
+            "budget",
+            "体积",
+            "大小",
+        ],
+    );
     let bytes = lower.as_bytes();
     let len = bytes.len();
     let mut i = 0;
+    let mut shorthand = None;
     while i < len {
         if bytes[i].is_ascii_digit() {
             let start = i;
@@ -1022,60 +1289,56 @@ fn parse_target_kb_intent(lower: &str) -> Option<u64> {
                 i += 1;
             }
             let num_str = &lower[start..i];
+            let Ok(val) = num_str.parse::<f64>() else {
+                continue;
+            };
+            if !val.is_finite() || val <= 0.0 {
+                continue;
+            }
             let mut j = i;
             while j < len && bytes[j].is_ascii_whitespace() {
                 j += 1;
             }
             let rest = &lower[j..];
-            let unit_kb = if rest.starts_with("kb") {
+            let next_after_1_is_alpha = rest
+                .as_bytes()
+                .get(1)
+                .is_some_and(|b| b.is_ascii_alphabetic());
+            let next_after_2_is_alpha = rest
+                .as_bytes()
+                .get(2)
+                .is_some_and(|b| b.is_ascii_alphabetic());
+
+            let unit_kb = if rest.starts_with("kb") && !next_after_2_is_alpha {
                 Some(1.0_f64)
-            } else if rest.starts_with("mb") {
+            } else if rest.starts_with("mb") && !next_after_2_is_alpha {
                 Some(1024.0_f64)
             } else if rest.starts_with('k')
-                && !rest
-                    .as_bytes()
-                    .get(1)
-                    .is_some_and(|b| b.is_ascii_alphabetic())
-                && contains_any(
-                    lower,
-                    &[
-                        "压",
-                        "缩",
-                        "以内",
-                        "以下",
-                        "小于",
-                        "不超过",
-                        "限制",
-                        "控制",
-                        "under",
-                        "max",
-                        "limit",
-                        "compress",
-                        "size",
-                        "budget",
-                    ],
-                )
+                && !next_after_1_is_alpha
+                && (has_size_context || val >= 16.0)
             {
+                // Avoid misparsing display resolutions like "2k"/"4k"/"8k" as KB unless size context is present.
                 Some(1.0_f64)
+            } else if rest.starts_with('m') && !next_after_1_is_alpha && has_size_context {
+                Some(1024.0_f64)
             } else {
                 None
             };
 
-            if let Some(mult) = unit_kb
-                && let Ok(val) = num_str.parse::<f64>()
-                && val.is_finite()
-                && val > 0.0
-            {
+            if let Some(mult) = unit_kb {
                 let kb = (val * mult).round() as u64;
                 if (1..=50_000).contains(&kb) {
-                    return Some(kb);
+                    if rest.starts_with("kb") || rest.starts_with("mb") {
+                        return Some(kb);
+                    }
+                    shorthand.get_or_insert(kb);
                 }
             }
         } else {
             i += 1;
         }
     }
-    None
+    shorthand
 }
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
@@ -1101,17 +1364,21 @@ fn parse_resize_intent(lower: &str) -> Option<(Option<u32>, Option<u32>, ResizeF
         c.is_whitespace()
             || matches!(
                 c,
-                ',' | ';' | '，' | '、' | '；' | '。' | '：' | '(' | ')' | '（' | '）'
+                ',' | ';' | '，' | '、' | '；' | '。' | '：' | ':' | '(' | ')' | '（' | '）'
             )
     };
 
+    // Treat a ratio like 3:4 as a unit so its digits cannot hide an adjacent size.
     let tokens: Vec<&str> = lower.split(split_delim).filter(|t| !t.is_empty()).collect();
 
-    // Pattern 1: WxH such as "1200x800", "512×512", or "缩放1200x800px".
+    // Pattern 1: WxH / W×H / W*H within a single token ("1200x800", "512×512", "800*600", "缩放1200x800px").
     for token in &tokens {
         let trimmed = token.trim_end_matches("px");
         let cleaned = trimmed.trim_start_matches(|c: char| !c.is_ascii_digit());
-        if let Some((a, b)) = cleaned.split_once('x').or_else(|| cleaned.split_once('×'))
+        if let Some((a, b)) = cleaned
+            .split_once('x')
+            .or_else(|| cleaned.split_once('×'))
+            .or_else(|| cleaned.split_once('*'))
             && let (Ok(w), Ok(h)) = (a.parse::<u32>(), b.parse::<u32>())
             && (16..=16_384).contains(&w)
             && (16..=16_384).contains(&h)
@@ -1120,30 +1387,73 @@ fn parse_resize_intent(lower: &str) -> Option<(Option<u32>, Option<u32>, ResizeF
         }
     }
 
-    // Pattern 2: "<N>px", "导出1200px", "resize <N>", "width <N>", "height <N>", "宽 1080", "高 720".
-    for (idx, tok) in tokens.iter().enumerate() {
-        if let Some(before_px) = tok.strip_suffix("px") {
-            let digits_start = before_px
-                .rfind(|c: char| !c.is_ascii_digit())
-                .map(|i| i + before_px[i..].chars().next().map_or(1, char::len_utf8))
-                .unwrap_or(0);
-            let prefix = &before_px[..digits_start];
-            let num_str = &before_px[digits_start..];
-            if let Ok(dim) = num_str.parse::<u32>()
-                && (16..=16_384).contains(&dim)
+    // Pattern 1b: spaced W x H / W × H / W * H across three adjacent tokens ("1080 x 1440").
+    for win in tokens.windows(3) {
+        if matches!(win[1], "x" | "×" | "*") {
+            let left = win[0]
+                .trim_end_matches("px")
+                .trim_start_matches(|c: char| !c.is_ascii_digit());
+            let right = win[2].trim_end_matches("px");
+            if let (Ok(w), Ok(h)) = (left.parse::<u32>(), right.parse::<u32>())
+                && (16..=16_384).contains(&w)
+                && (16..=16_384).contains(&h)
             {
+                return Some((Some(w), Some(h), fit));
+            }
+        }
+    }
+
+    // Pattern 2: attached prefixes ("宽800", "宽度800px", "高600", "w800", "h600"), "<N>px",
+    // or keyword followed by number ("宽 800", "height 600", "resize 1024").
+    // Collect width and height separately so prompts like "宽800 高600" set both.
+    let mut found_w: Option<u32> = None;
+    let mut found_h: Option<u32> = None;
+    let mut found_box: Option<u32> = None;
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        let stripped_px = tok.strip_suffix("px");
+        let candidate = stripped_px.unwrap_or(tok);
+
+        // Attached prefix like "宽800", "宽度800", "高600", "高度600", "w800", "h600", "导出1200px".
+        let digits_start = candidate
+            .rfind(|c: char| !c.is_ascii_digit())
+            .map(|i| i + candidate[i..].chars().next().map_or(1, char::len_utf8))
+            .unwrap_or(0);
+        let prefix = &candidate[..digits_start];
+        let num_str = &candidate[digits_start..];
+
+        if !num_str.is_empty()
+            && let Ok(dim) = num_str.parse::<u32>()
+            && (16..=16_384).contains(&dim)
+        {
+            if matches!(prefix, "宽" | "宽度" | "w" | "width")
+                || prefix.ends_with("宽")
+                || prefix.ends_with("宽度")
+            {
+                found_w = Some(dim);
+                continue;
+            }
+            if matches!(prefix, "高" | "高度" | "h" | "height")
+                || prefix.ends_with("高")
+                || prefix.ends_with("高度")
+            {
+                found_h = Some(dim);
+                continue;
+            }
+            if stripped_px.is_some() {
                 let prev = idx.checked_sub(1).and_then(|i| tokens.get(i)).copied();
-                if matches!(prev, Some("height" | "h" | "高" | "高度"))
-                    || matches!(prefix, "高" | "高度" | "h")
-                {
-                    return Some((None, Some(dim), fit));
+                if matches!(prev, Some("height" | "h" | "高" | "高度")) {
+                    found_h = Some(dim);
+                } else if matches!(prev, Some("width" | "w" | "宽" | "宽度")) {
+                    found_w = Some(dim);
+                } else {
+                    found_box = Some(dim);
                 }
-                if matches!(prev, Some("width" | "w" | "宽" | "宽度"))
-                    || matches!(prefix, "宽" | "宽度" | "w")
-                {
-                    return Some((Some(dim), None, fit));
-                }
-                return Some((Some(dim), Some(dim), fit));
+                continue;
+            }
+            if matches!(prefix, "缩放" | "尺寸" | "导出" | "长边" | "边长") {
+                found_box = Some(dim);
+                continue;
             }
         }
 
@@ -1161,22 +1471,31 @@ fn parse_resize_intent(lower: &str) -> Option<(Option<u32>, Option<u32>, ResizeF
                 | "宽度"
                 | "高"
                 | "高度"
+                | "长边"
         ) {
             for lookahead in 1..=3 {
                 if let Some(cand) = tokens.get(idx + lookahead)
                     && let Ok(dim) = cand.trim_end_matches("px").parse::<u32>()
                     && (16..=16_384).contains(&dim)
                 {
-                    return if matches!(*tok, "width" | "宽" | "宽度") {
-                        Some((Some(dim), None, fit))
+                    if matches!(*tok, "width" | "宽" | "宽度") {
+                        found_w = Some(dim);
                     } else if matches!(*tok, "height" | "高" | "高度") {
-                        Some((None, Some(dim), fit))
+                        found_h = Some(dim);
                     } else {
-                        Some((Some(dim), Some(dim), fit))
-                    };
+                        found_box = Some(dim);
+                    }
+                    break;
                 }
             }
         }
+    }
+
+    if found_w.is_some() || found_h.is_some() {
+        return Some((found_w, found_h, fit));
+    }
+    if let Some(dim) = found_box {
+        return Some((Some(dim), Some(dim), fit));
     }
 
     None

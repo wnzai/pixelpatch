@@ -12,15 +12,56 @@ use pixelpatch::server::{AppState, build_router};
 async fn web_endpoints_health_presets_sample_and_suggest() {
     let app = build_router(AppState::default());
 
-    // GET / serves HTML UI
+    // GET / serves HTML UI with unified favicon & touch-icon links
     let resp = app
         .clone()
         .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let html = resp.into_body().collect().await.unwrap().to_bytes();
-    assert!(String::from_utf8_lossy(&html).contains("PixelPatch"));
+    let html_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&html_bytes);
+    assert!(html.contains("PixelPatch"));
+    assert!(html.contains("/favicon.svg"));
+    assert!(html.contains("/apple-touch-icon.png"));
+
+    // GET /favicon.svg returns valid SVG mark
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/favicon.svg")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        resp.headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("image/svg+xml")
+    );
+    let svg_bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&svg_bytes).contains("<svg"));
+
+    // GET /apple-touch-icon.png returns valid PNG bytes
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/apple-touch-icon.png")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let icon_png = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&icon_png[..8], b"\x89PNG\r\n\x1a\n");
 
     // GET /api/health
     let resp = app

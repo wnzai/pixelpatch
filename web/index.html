@@ -4,6 +4,11 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PixelPatch — Local Deterministic Image Studio</title>
+  <meta name="description" content="Local-first deterministic Rust image studio with non-destructive recipe history, multi-size export packs, contact sheets, and zero image uploads." />
+  <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0B0B0E" media="(prefers-color-scheme: dark)" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
   <link rel="stylesheet" href="/assets/app.css" />
 </head>
 <body>
@@ -11,18 +16,25 @@
     <!-- Top Studio Header -->
     <header class="topbar">
       <div class="brand-group">
-        <div class="brand-mark" aria-hidden="true">
-          <span></span><span></span><span></span><span></span>
-        </div>
-        <span class="brand-name">PixelPatch</span>
-        <span class="version-pill" id="versionPill">v0.2.0</span>
+        <a href="/" class="brand-link" aria-label="PixelPatch Local Studio">
+          <svg class="brand-mark-svg" width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="var(--brand-bg)" stroke="var(--brand-stroke)" stroke-width="1" />
+            <rect x="6" y="6" width="9" height="9" rx="2" fill="var(--brand-fg)" />
+            <rect x="17.75" y="6.75" width="7.5" height="7.5" rx="1.5" stroke="var(--brand-fg)" stroke-width="1.5" />
+            <rect x="20" y="9" width="3" height="3" rx="0.5" fill="var(--brand-fg)" />
+            <rect x="6" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" fill-opacity="0.42" />
+            <rect x="17" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" />
+          </svg>
+          <span class="brand-name">PixelPatch</span>
+        </a>
+        <span class="version-pill" id="versionPill">v0.2.1</span>
         <span class="local-pill" title="All pixels stay on localhost; nothing is uploaded.">
-          <i class="status-dot"></i>
+          <i class="status-dot" aria-hidden="true"></i>
           LOCAL · ZERO UPLOAD
         </span>
       </div>
 
-      <form class="intent-bar" id="intentForm" autocomplete="off">
+      <form class="intent-bar" id="intentForm" autocomplete="off" role="search" aria-label="Natural-language recipe suggestion">
         <span class="intent-icon" aria-hidden="true">⌘K</span>
         <input
           type="text"
@@ -30,32 +42,62 @@
           placeholder="Suggest recipe (EN / 中文: e.g. 清理产品图，提亮，导出 1200px or marketplace square)..."
           aria-label="Natural language recipe intent"
         />
-        <button type="button" class="icon-btn" id="aiSettingsBtn" title="Optional text-only OpenAI-compatible endpoint">
+        <button
+          type="button"
+          class="icon-btn"
+          id="aiSettingsBtn"
+          aria-label="Configure optional text-only AI endpoint"
+          aria-expanded="false"
+          aria-controls="aiDrawer"
+          title="Optional text-only OpenAI-compatible endpoint"
+        >
           AI
         </button>
         <button type="submit" class="btn-secondary btn-compact" id="suggestBtn">Suggest</button>
       </form>
 
       <div class="action-group">
-        <div class="history-pill" aria-label="Recipe history undo and redo">
-          <button type="button" class="hist-btn" id="undoBtn" title="Undo (Cmd/Ctrl+Z)" disabled>↶</button>
-          <span class="hist-count" id="historyCounter">1/1</span>
-          <button type="button" class="hist-btn" id="redoBtn" title="Redo (Cmd/Ctrl+Shift+Z)" disabled>↷</button>
+        <div class="history-pill" role="group" aria-label="Recipe history undo and redo">
+          <button type="button" class="hist-btn" id="undoBtn" aria-label="Undo recipe step" title="Undo (Cmd/Ctrl+Z)" disabled>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M5.5 4.5L2.5 7.5L5.5 10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M3 7.5H9.5C11.7 7.5 13.5 9.1 13.5 11.25V12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
+          <span class="hist-count" id="historyCounter" aria-live="polite">1/1</span>
+          <button type="button" class="hist-btn" id="redoBtn" aria-label="Redo recipe step" title="Redo (Cmd/Ctrl+Shift+Z)" disabled>
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M10.5 4.5L13.5 7.5L10.5 10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M13 7.5H6.5C4.3 7.5 2.5 9.1 2.5 11.25V12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </button>
         </div>
 
         <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" hidden />
         <input type="file" id="recipeFileInput" accept="application/json,.json" hidden />
-        <button type="button" class="btn-ghost" id="sampleBtn">Sample</button>
-        <button type="button" class="btn-secondary" id="openFileBtn">Open</button>
+        <button type="button" class="btn-ghost" id="sampleBtn" aria-label="Load deterministic studio sample image">Sample</button>
+        <button type="button" class="btn-secondary" id="openFileBtn" aria-label="Open local image file">Open</button>
         <div class="export-combo">
-          <select id="exportFormat" aria-label="Export format">
+          <select id="exportFormat" aria-label="Export output format">
             <option value="png">PNG</option>
             <option value="jpeg">JPEG</option>
             <option value="webp">WebP</option>
           </select>
-          <button type="button" class="btn-primary" id="exportBtn" disabled>Export</button>
+          <button type="button" class="btn-primary" id="exportBtn" aria-label="Export processed image" disabled>Export</button>
         </div>
-        <button type="button" class="btn-ghost btn-theme" id="studioThemeBtn" title="Toggle obsidian dark mode">Dark</button>
+        <button
+          type="button"
+          class="btn-ghost btn-theme"
+          id="studioThemeBtn"
+          aria-label="Toggle dark mode"
+          aria-pressed="false"
+          title="Toggle obsidian dark mode"
+        >
+          <svg class="theme-icon" id="studioThemeIcon" width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+          </svg>
+          <span id="studioThemeLabel">Dark</span>
+        </button>
       </div>
     </header>
 
@@ -67,7 +109,7 @@
             <strong>Optional OpenAI-Compatible Endpoint (Text-Only)</strong>
             <p>Offline EN/中文 rules run locally by default. If configured, only your text prompt and pixel dimensions are sent—never image pixels. Automatically falls back to offline rules on error.</p>
           </div>
-          <button type="button" class="btn-ghost" id="closeAiDrawerBtn">Close</button>
+          <button type="button" class="btn-ghost" id="closeAiDrawerBtn" aria-label="Close AI endpoint settings">Close</button>
         </div>
         <div class="ai-fields">
           <label>
@@ -89,20 +131,20 @@
     <!-- Main 2-Zone Asymmetric Workbench (Dominant Canvas + Focused Tabbed Inspector) -->
     <main class="workbench">
       <!-- Left Primary Canvas / Multi-Size & Batch Zone -->
-      <section class="stage" id="dropStage">
+      <section class="stage" id="dropStage" aria-label="Image studio workspace">
         <div class="stage-toolbar">
           <div class="stage-left">
             <div class="mode-switch" role="tablist" aria-label="Workspace mode">
-              <button type="button" class="mode-btn active" data-surface="single" role="tab" aria-selected="true">Studio Edit</button>
-              <button type="button" class="mode-btn" data-surface="batch" role="tab" aria-selected="false">Export Pack &amp; Batch</button>
+              <button type="button" class="mode-btn active" data-surface="single" role="tab" aria-selected="true" aria-controls="surfaceSingle">Studio Edit</button>
+              <button type="button" class="mode-btn" data-surface="batch" role="tab" aria-selected="false" aria-controls="surfaceBatch">Export Pack &amp; Batch</button>
             </div>
             <div class="file-meta" id="fileMeta">No image loaded</div>
           </div>
 
           <div class="view-modes" id="viewModesBar" role="tablist" aria-label="Comparison view mode">
-            <button type="button" class="seg-btn active" data-mode="split">Split</button>
-            <button type="button" class="seg-btn" data-mode="after">After</button>
-            <button type="button" class="seg-btn" data-mode="before">Before</button>
+            <button type="button" class="seg-btn active" data-mode="split" role="tab" aria-selected="true">Split</button>
+            <button type="button" class="seg-btn" data-mode="after" role="tab" aria-selected="false">After</button>
+            <button type="button" class="seg-btn" data-mode="before" role="tab" aria-selected="false">Before</button>
           </div>
         </div>
 
@@ -113,10 +155,20 @@
         </div>
 
         <!-- Surface 1: Single Image Deterministic Editor -->
-        <div class="surface-single" id="surfaceSingle">
+        <div class="surface-single" id="surfaceSingle" role="tabpanel">
           <div class="canvas-frame" id="canvasFrame">
             <div class="empty-stage" id="emptyStage">
               <div class="empty-card">
+                <div class="empty-mark-wrap" aria-hidden="true">
+                  <svg width="36" height="36" viewBox="0 0 32 32" fill="none">
+                    <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="var(--brand-bg)" stroke="var(--brand-stroke)" stroke-width="1" />
+                    <rect x="6" y="6" width="9" height="9" rx="2" fill="var(--brand-fg)" />
+                    <rect x="17.75" y="6.75" width="7.5" height="7.5" rx="1.5" stroke="var(--brand-fg)" stroke-width="1.5" />
+                    <rect x="20" y="9" width="3" height="3" rx="0.5" fill="var(--brand-fg)" />
+                    <rect x="6" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" fill-opacity="0.42" />
+                    <rect x="17" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" />
+                  </svg>
+                </div>
                 <div class="empty-eyebrow">LOCALHOST · BIT-IDENTICAL RUST ENGINE</div>
                 <h1 class="empty-title">Drop a photo to repair locally</h1>
                 <p class="empty-copy">
@@ -125,7 +177,28 @@
                 <div class="empty-actions">
                   <button type="button" class="btn-primary" id="emptyOpenBtn">Choose Photo</button>
                   <button type="button" class="btn-secondary" id="emptySampleBtn">Load Studio Sample</button>
+                  <button type="button" class="btn-ghost" id="emptyBatchBtn">Export Pack &amp; Batch →</button>
                 </div>
+
+                <div class="empty-pillars" aria-label="Core studio workflows">
+                  <div class="empty-pillar">
+                    <strong>Recipe History</strong>
+                    <span>Undo/redo &amp; JSON import/export</span>
+                  </div>
+                  <div class="empty-pillar">
+                    <strong>Export Packs</strong>
+                    <span>Multi-size e-commerce &amp; social sets</span>
+                  </div>
+                  <div class="empty-pillar">
+                    <strong>Contact Sheets</strong>
+                    <span>Pure-Rust PNG review grids</span>
+                  </div>
+                  <div class="empty-pillar">
+                    <strong>Zero Uploads</strong>
+                    <span>127.0.0.1 memory · EXIF stripped</span>
+                  </div>
+                </div>
+
                 <div class="empty-shortcuts">
                   <span><kbd>⌘K</kbd> Suggest intent</span>
                   <span><kbd>⌘Z</kbd> Undo / Redo</span>
@@ -158,7 +231,7 @@
             </div>
           </div>
 
-          <footer class="telemetry-bar" id="telemetryBar">
+          <footer class="telemetry-bar" id="telemetryBar" aria-label="Image telemetry">
             <div class="metric-chip">
               <span class="metric-key">Dimensions</span>
               <span class="metric-val" id="metricDims">—</span>
@@ -187,7 +260,7 @@
         </div>
 
         <!-- Surface 2: Multi-Size Export Pack & Multi-File Batch + Contact Sheet -->
-        <div class="surface-batch hidden" id="surfaceBatch">
+        <div class="surface-batch hidden" id="surfaceBatch" role="tabpanel">
           <div class="batch-scroll">
             <section class="batch-card">
               <div class="batch-card-head">
@@ -242,9 +315,9 @@
       </section>
 
       <!-- Right Focused Tabbed Inspector -->
-      <aside class="inspector" aria-label="Inspector">
+      <aside class="inspector" aria-label="Recipe inspector">
         <!-- Pending Suggestion Review Banner (Explicitly separated from Applied state) -->
-        <section class="suggestion-box hidden" id="suggestionBox">
+        <section class="suggestion-box hidden" id="suggestionBox" aria-live="polite" aria-label="Suggested recipe review">
           <div class="suggestion-head">
             <span class="badge badge-suggested">SUGGESTED · UNAPPLIED</span>
             <span class="meta-label" id="suggestionSource">offline_rules</span>
@@ -260,10 +333,10 @@
 
         <!-- Inspector Tab Bar -->
         <nav class="inspector-tabs" role="tablist" aria-label="Inspector sections">
-          <button type="button" class="itab active" data-tab="adjust" role="tab" aria-selected="true">Adjust</button>
-          <button type="button" class="itab" data-tab="presets" role="tab" aria-selected="false">Presets</button>
-          <button type="button" class="itab" data-tab="history" role="tab" aria-selected="false">History <span class="tab-count" id="historyTabCount">1</span></button>
-          <button type="button" class="itab" data-tab="report" role="tab" aria-selected="false">Report</button>
+          <button type="button" class="itab active" data-tab="adjust" role="tab" aria-selected="true" aria-controls="tab-adjust">Adjust</button>
+          <button type="button" class="itab" data-tab="presets" role="tab" aria-selected="false" aria-controls="tab-presets">Presets</button>
+          <button type="button" class="itab" data-tab="history" role="tab" aria-selected="false" aria-controls="tab-history">History <span class="tab-count" id="historyTabCount">1</span></button>
+          <button type="button" class="itab" data-tab="report" role="tab" aria-selected="false" aria-controls="tab-report">Report</button>
         </nav>
 
         <!-- Tab 1: Adjust -->

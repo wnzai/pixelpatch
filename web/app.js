@@ -63,9 +63,12 @@
     openFileBtn: document.getElementById("openFileBtn"),
     emptyOpenBtn: document.getElementById("emptyOpenBtn"),
     emptySampleBtn: document.getElementById("emptySampleBtn"),
+    emptyBatchBtn: document.getElementById("emptyBatchBtn"),
     exportFormat: document.getElementById("exportFormat"),
     exportBtn: document.getElementById("exportBtn"),
     studioThemeBtn: document.getElementById("studioThemeBtn"),
+    studioThemeLabel: document.getElementById("studioThemeLabel"),
+    studioThemeIcon: document.getElementById("studioThemeIcon"),
     errorBanner: document.getElementById("errorBanner"),
     errorBannerText: document.getElementById("errorBannerText"),
     errorDismissBtn: document.getElementById("errorDismissBtn"),
@@ -244,6 +247,9 @@
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "history-entry" + (idx === state.historyIndex ? " current" : idx > state.historyIndex ? " future" : "");
+      if (idx === state.historyIndex) {
+        btn.setAttribute("aria-current", "step");
+      }
       const opCount = (entry.recipe.operations || []).length;
       btn.innerHTML = `
         <span>${idx + 1}. ${escapeHtml(entry.label)}</span>
@@ -279,8 +285,11 @@
   }
 
   async function init() {
-    // Theme init
-    const savedTheme = localStorage.getItem("pixelpatch_studio_theme") || "light";
+    const params = new URLSearchParams(window.location.search);
+    const paramTheme = params.get("theme");
+    const savedTheme = paramTheme === "dark" || paramTheme === "light"
+      ? paramTheme
+      : (localStorage.getItem("pixelpatch_studio_theme") || "light");
     applyTheme(savedTheme);
 
     try {
@@ -310,7 +319,6 @@
     renderPipeline();
     renderHistory();
 
-    const params = new URLSearchParams(window.location.search);
     if (params.get("demo") === "1") {
       await loadSampleImage();
       const prod = state.presets.find((p) => p.id === "clean-product");
@@ -336,8 +344,14 @@
   }
 
   function applyTheme(theme) {
+    const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
-    els.studioThemeBtn.textContent = theme === "dark" ? "Light" : "Dark";
+    els.studioThemeLabel.textContent = isDark ? "Light" : "Dark";
+    els.studioThemeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    els.studioThemeBtn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
+    els.studioThemeIcon.innerHTML = isDark
+      ? '<circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" /><path d="M8 1.75V3.1M8 12.9V14.25M1.75 8H3.1M12.9 8H14.25M3.6 3.6L4.55 4.55M11.45 11.45L12.4 12.4M12.4 3.6L11.45 4.55M4.55 11.45L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />'
+      : '<path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />';
   }
 
   function bindEvents() {
@@ -376,6 +390,9 @@
 
     els.sampleBtn.addEventListener("click", loadSampleImage);
     els.emptySampleBtn.addEventListener("click", loadSampleImage);
+    if (els.emptyBatchBtn) {
+      els.emptyBatchBtn.addEventListener("click", () => setSurface("batch"));
+    }
 
     // Drag and drop on stage
     ["dragenter", "dragover"].forEach((ev) => {
@@ -447,8 +464,14 @@
     });
 
     // Optional AI drawer
-    els.aiSettingsBtn.addEventListener("click", () => els.aiDrawer.classList.toggle("hidden"));
-    els.closeAiDrawerBtn.addEventListener("click", () => els.aiDrawer.classList.add("hidden"));
+    els.aiSettingsBtn.addEventListener("click", () => {
+      const hidden = els.aiDrawer.classList.toggle("hidden");
+      els.aiSettingsBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
+    });
+    els.closeAiDrawerBtn.addEventListener("click", () => {
+      els.aiDrawer.classList.add("hidden");
+      els.aiSettingsBtn.setAttribute("aria-expanded", "false");
+    });
 
     // Natural-language intent suggestion
     els.intentForm.addEventListener("submit", async (e) => {
@@ -571,8 +594,12 @@
     // View modes
     document.querySelectorAll(".seg-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
-        document.querySelectorAll(".seg-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".seg-btn").forEach((b) => {
+          b.classList.remove("active");
+          b.setAttribute("aria-selected", "false");
+        });
         btn.classList.add("active");
+        btn.setAttribute("aria-selected", "true");
         state.viewMode = btn.dataset.mode;
         updateComparisonView();
       });
@@ -911,9 +938,10 @@
       ops.forEach((op, idx) => {
         const row = document.createElement("div");
         row.className = "pipeline-step";
+        const label = formatOpLabel(op);
         row.innerHTML = `
-          <div><span class="step-index">${idx + 1}.</span>${escapeHtml(formatOpLabel(op))}</div>
-          <button type="button" class="step-remove" title="Remove step">×</button>
+          <div><span class="step-index">${idx + 1}.</span>${escapeHtml(label)}</div>
+          <button type="button" class="step-remove" title="Remove step" aria-label="Remove step ${idx + 1}: ${escapeHtml(label)}">×</button>
         `;
         row.querySelector(".step-remove").addEventListener("click", () => {
           const removed = formatOpLabel(op);

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 208 40" width="208" height="40" fill="none" role="img" aria-label="PixelPatch">
+  <rect x="0.5" y="4.5" width="31" height="31" rx="7.5" fill="#0A0A0A" />
+  <rect x="6" y="10" width="9" height="9" rx="2" fill="#FFFFFF" />
+  <rect x="17.75" y="10.75" width="7.5" height="7.5" rx="1.5" stroke="#FFFFFF" stroke-width="1.5" />
+  <rect x="20" y="13" width="3" height="3" rx="0.5" fill="#FFFFFF" />
+  <rect x="6" y="21" width="9" height="9" rx="2" fill="#FFFFFF" fill-opacity="0.42" />
+  <rect x="17" y="21" width="9" height="9" rx="2" fill="#FFFFFF" />
+  <text x="44" y="28.5" fill="#0A0A0A" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', Roboto, sans-serif" font-size="25" font-weight="700" letter-spacing="-0.7">PixelPatch</text>
+</svg>

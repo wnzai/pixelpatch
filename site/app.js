@@ -9,8 +9,21 @@
       note: "Downloads x86_64 Windows zip from the latest release, verifies SHA-256, and installs to %LOCALAPPDATA%\\Programs\\PixelPatch\\bin. Unsigned binary; Cargo source fallback also supported.",
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.2.0",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.2.1",
       note: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
+    },
+  };
+
+  const HERO_SHOTS = {
+    workbench: {
+      src: "assets/studio-screenshot.png",
+      alt: "PixelPatch local browser studio showing before/after split comparison, offline suggestion review banner, non-destructive recipe history, and deterministic telemetry bar",
+      caption: 'Real localhost capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review (<code>SUGGESTED · UNAPPLIED</code>), non-destructive Undo/Redo history, and live JSON recipe.',
+    },
+    pack: {
+      src: "assets/studio-batch-screenshot.png",
+      alt: "PixelPatch local browser studio Export Pack and Batch view showing e-commerce 3-size pack variants and pure-Rust contact sheet preview",
+      caption: 'Real localhost capture of <strong>Export Pack &amp; Batch</strong>: one recipe rendered into 3 deterministic <code>ecommerce-pack</code> deliverables plus a pure-Rust PNG contact sheet.',
     },
   };
 
@@ -91,7 +104,7 @@
       prompt: "social avatar 1:1",
       confidence: "offline_rules · 86%",
       rationale: "Offline rule match: framed 1:1 512px avatar with subtle tonal polish and stripped metadata.",
-      cli: 'pixelpatch apply --input photo.png --output avatar.png --preset social-avatar',
+      cli: "pixelpatch apply --input photo.png --output avatar.png --preset social-avatar",
       recipe: {
         version: 1,
         strip_metadata: true,
@@ -110,37 +123,29 @@
         "4. sharpen (0.35) + strip EXIF",
       ],
     },
-    "cn-mono": {
-      prompt: "黑白高对比，去元数据",
-      confidence: "offline_rules · 91%",
-      rationale: "Offline rule match: converted to Rec. 709 monochrome; increased tonal contrast; stripped EXIF/GPS/container metadata.",
-      cli: 'pixelpatch suggest --prompt "黑白高对比，去元数据"',
-      recipe: {
-        version: 1,
-        strip_metadata: true,
-        operations: [
-          { op: "grayscale" },
-          { op: "contrast", amount: 0.2 },
-        ],
-      },
-      ops: [
-        "1. grayscale (Rec. 709 luminance, alpha preserved)",
-        "2. contrast (+0.20 around neutral midpoint)",
-        "3. clean re-encode with EXIF/GPS stripped",
-      ],
-    },
   };
 
-  // Theme toggle
+  // Theme toggle (supports ?theme=dark|light for deep links & testing)
   const themeBtn = document.getElementById("themeToggle");
   const themeLabel = document.getElementById("themeLabel");
+  const themeIcon = document.getElementById("themeIcon");
+  const params = new URLSearchParams(window.location.search);
+  const paramTheme = params.get("theme");
   const savedTheme = localStorage.getItem("pixelpatch_theme");
   const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
-  const initialTheme = savedTheme || (prefersDark ? "dark" : "light");
+  const initialTheme = paramTheme === "dark" || paramTheme === "light"
+    ? paramTheme
+    : (savedTheme || (prefersDark ? "dark" : "light"));
 
   function applyTheme(theme) {
+    const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
-    themeLabel.textContent = theme === "dark" ? "Light" : "Dark";
+    themeLabel.textContent = isDark ? "Light" : "Dark";
+    themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
+    themeBtn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
+    themeIcon.innerHTML = isDark
+      ? '<circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" /><path d="M8 1.75V3.1M8 12.9V14.25M1.75 8H3.1M12.9 8H14.25M3.6 3.6L4.55 4.55M11.45 11.45L12.4 12.4M12.4 3.6L11.45 4.55M4.55 11.45L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />'
+      : '<path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />';
   }
   applyTheme(initialTheme);
 
@@ -150,6 +155,26 @@
     localStorage.setItem("pixelpatch_theme", next);
   });
 
+  // Hero screenshot switcher
+  const heroShotImg = document.getElementById("heroShotImg");
+  const heroShotCaption = document.getElementById("heroShotCaption");
+  document.querySelectorAll(".shot-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll(".shot-tab").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
+      btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
+      const shot = HERO_SHOTS[btn.dataset.shot];
+      if (shot) {
+        heroShotImg.src = shot.src;
+        heroShotImg.alt = shot.alt;
+        heroShotCaption.innerHTML = shot.caption;
+      }
+    });
+  });
+
   // Install tabs
   const installCmd = document.getElementById("installCmd");
   const installNote = document.getElementById("installNote");
@@ -157,8 +182,12 @@
 
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".tab-btn").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       const entry = INSTALL_TABS[btn.dataset.tab];
       installCmd.textContent = entry.cmd;
       installNote.textContent = entry.note;
@@ -200,8 +229,12 @@
 
   document.querySelectorAll(".pill-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".pill-btn").forEach((b) => b.classList.remove("active"));
+      document.querySelectorAll(".pill-btn").forEach((b) => {
+        b.classList.remove("active");
+        b.setAttribute("aria-selected", "false");
+      });
       btn.classList.add("active");
+      btn.setAttribute("aria-selected", "true");
       renderFlow(btn.dataset.example);
     });
   });

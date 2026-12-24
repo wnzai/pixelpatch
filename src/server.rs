@@ -25,6 +25,8 @@ use crate::recipe::{Preset, Recipe, builtin_presets};
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_CSS: &str = include_str!("../web/app.css");
 const APP_JS: &str = include_str!("../web/app.js");
+const FAVICON_SVG: &str = include_str!("../site/assets/favicon.svg");
+const APPLE_TOUCH_ICON: &[u8] = include_bytes!("../site/assets/apple-touch-icon.png");
 
 const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 
@@ -36,6 +38,8 @@ pub struct AppState {
 pub fn build_router(state: AppState) -> Router {
     Router::new()
         .route("/", get(index_handler))
+        .route("/favicon.svg", get(favicon_svg_handler))
+        .route("/apple-touch-icon.png", get(apple_touch_icon_handler))
         .route("/assets/app.css", get(css_handler))
         .route("/assets/app.js", get(js_handler))
         .route("/api/health", get(health_handler))
@@ -99,6 +103,26 @@ async fn js_handler() -> impl IntoResponse {
             "application/javascript; charset=utf-8",
         )],
         APP_JS,
+    )
+}
+
+async fn favicon_svg_handler() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        FAVICON_SVG,
+    )
+}
+
+async fn apple_touch_icon_handler() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        APPLE_TOUCH_ICON,
     )
 }
 

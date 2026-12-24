@@ -18,13 +18,13 @@
       "hero.title": "AI suggests.<br />Rust applies.",
       "hero.lead":
         "Repair product photos, clean up scans and crop portraits. Paste or drop an image, review a recipe in English or Chinese and export it within a size limit. PixelPatch processes every pixel locally.",
-      "hero.download": "Download v0.4.0",
+      "hero.download": "Download v0.4.1",
       "hero.tryCompare": "Inspect Outputs",
       "hero.docs": "Docs",
-      "spec.binaryK": "macOS arm64 release",
+      "spec.binaryK": "macOS arm64 local build",
       "spec.binaryD": "CLI + embedded Studio + audit engine",
       "spec.speedK": "1080p · local build",
-      "spec.speedD": "marketplace-square · 88.4 MiB RSS",
+      "spec.speedD": "marketplace-square · 88.5 MiB RSS",
       "spec.auditK": "Audit · local build",
       "spec.auditD": "3 files · read-only quality checks",
       "spec.privacyK": "Pixel uploads",
@@ -41,7 +41,7 @@
       "compare.after": "AFTER · RUST",
       "compare.dims": "Dimensions",
       "compare.size": "Size Delta",
-      "compare.time": "Wall time",
+      "compare.time": "Rust time",
       "compare.cliLabel": "CLI command",
       "preset.mktDesc": "1080×1080 white padded catalog square without cropping product edges",
       "preset.cleanDesc": "Auto-level, +0.16 EV lift, crisp micro-contrast & unsharp mask",
@@ -54,43 +54,44 @@
       "devices.macLight": "macOS Desktop · Light Studio (1440px)",
       "devices.macDark": "macOS Desktop · Obsidian Dark (1440px)",
       "devices.phoneCompare": "390px Mobile · Split Compare & Telemetry",
-      "devices.phoneXhs": "390px Mobile · 3:4 Crop & Target <=500KB",
+      "devices.xhsSample": "The 1200×800 <code>pixelpatch sample</code> image yields a 1080×1440 JPEG (76,711 bytes) with the 500 KB Xiaohongshu prompt. Studio and CLI outputs match byte for byte.",
+      "devices.phoneXhs": "3:4 · 1080×1440 · 74.9 KB JPEG",
       "devices.phoneExport": "390px Mobile · Export Pack & Audit Gate",
       "pipeline.kicker": "TRANSPARENT CONTRACT",
       "pipeline.title": "Review the recipe before applying it",
       "pipeline.sub":
-        "Suggestions are always marked <code>suggested_not_applied</code>—and unsupported requests return explicit <code>unsupported_hints</code> instead of faking results.",
+        "Pass text directly to <code>suggest</code> or use <code>--prompt</code>. For <code>apply</code>, <code>batch</code> and <code>export-pack</code>, pass text with <code>--prompt</code>. Xiaohongshu 3:4 defaults to 1080×1440 and Douyin 9:16 to 1080×1920. Explicit dimensions take priority.",
       "pipeline.step1": "01 · OFFLINE INTENT PARSER",
       "pipeline.step2": "02 · SUGGESTION JSON",
       "pipeline.step3": "03 · WHAT THE RECIPE DOES",
       "pipeline.cliLabel": "CLI command",
       "pipeline.guarantee":
-        "Same input + same recipe = <strong>bit-identical output</strong>. EXIF auto-rotated on decode, alpha preserved for PNG/WebP, EXIF/GPS stripped by default.",
+        "<code>500k</code>, <code>0.5MB</code> and <code>1.5 MB</code> mean 500, 512 and 1536 KB. If compression and downscaling cannot meet the limit, processing fails.",
       "bench.kicker": "MEASURED PERFORMANCE",
       "bench.title": "1080p processing on Apple Silicon",
       "bench.sub":
-        "Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.4.0 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>, 5.76 MiB; GitHub Release macOS arm64 binary is 5.73 MiB / 2.81 MiB <code>.tar.gz</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.",
+        "Local v0.4.1 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.100.1, 6,123,264 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.",
       "bench.thWorkload": "Workload",
       "bench.thIO": "Input → Output",
       "bench.thSize": "Size Delta",
-      "bench.thTime": "Median Wall Time",
+      "bench.thTime": "Median Wall / Rust Time",
       "bench.thMem": "Peak RSS",
       "privacy.kicker": "PRIVACY & SECURITY",
       "privacy.title": "Your photos never leave localhost",
       "privacy.p1":
         "<strong>Zero pixel uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in local Rust memory.",
       "privacy.p2":
-        "<strong>Metadata stripped by default:</strong> Re-encoding removes EXIF, GPS, camera serials, IPTC, and PNG <code>tEXt</code> chunks unless <code>--keep-metadata</code> is used on pass-through files.",
+        "<strong>Metadata and animation</strong> — <code>--keep-metadata</code> preserves metadata on unchanged same-format files. Re-encoding strips it and warns when this option is set. Animated inputs yield the first frame with a warning when re-encoded.",
       "privacy.p3":
         "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.",
       "privacy.p4":
-        "<strong>Strict input safety:</strong> Mutual exclusion of <code>--recipe</code>/<code>--preset</code>/<code>--prompt</code>, explicit errors on unsupported extensions, and SHA-256 verified releases.",
+        "<strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding. Binding to a non-loopback address prints a network exposure warning.",
       "scope.kicker": "HONEST SCOPE & LIMITATIONS",
       "scope.title": "Clear boundaries, no hype",
       "scope.s1":
-        "<strong>Honest <code>unsupported_hints</code>:</strong> Ask for AI portrait matting or blue ID-photo background replacement (<code>证件照换蓝底</code>) and PixelPatch clearly explains what it does not do instead of fabricating edits.",
+        "<strong>Unsupported edits</strong> — <code>suggest</code> returns <code>unsupported_hints</code> for review. Executing a wholly unsupported request such as <code>证件照换蓝底</code> fails.",
       "scope.s2":
-        "<strong>Lossless WebP output:</strong> WebP export uses pure-Rust <code>image-webp</code> lossless encoding to stay C-toolchain-free.",
+        "<strong>Output checks</strong> — Format and extension mismatches or conflicting image and recipe paths fail. Batch output to the input directory requires <code>--overwrite</code>. Recursive batches reject nested output directories. WebP export is lossless.",
       "scope.s3":
         "<strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.",
       "scope.figCap":
@@ -129,13 +130,13 @@
       "hero.title": "AI 给配方，<br />Rust 做像素。",
       "hero.lead":
         "修复商品图、增强文档扫描件、裁切人像。粘贴或拖入图片，用中文或英文描述需求，确认配方后按目标体积导出。所有像素都在本机处理。",
-      "hero.download": "下载 v0.4.0",
+      "hero.download": "下载 v0.4.1",
       "hero.tryCompare": "查看前后对比",
       "hero.docs": "中文文档",
-      "spec.binaryK": "macOS arm64 发行版",
+      "spec.binaryK": "macOS arm64 本地构建",
       "spec.binaryD": "内嵌 CLI + Web 工作台 + 质检引擎",
       "spec.speedK": "1080p · 本地构建",
-      "spec.speedD": "电商白底方图中位数 · 峰值 88.4 MiB",
+      "spec.speedD": "电商白底方图中位数 · 峰值 88.5 MiB",
       "spec.auditK": "审计 · 本地构建",
       "spec.auditD": "3 个文件 · 只读质量检查",
       "spec.privacyK": "外网像素上传",
@@ -152,7 +153,7 @@
       "compare.after": "处理后 · RUST",
       "compare.dims": "尺寸变化",
       "compare.size": "体积变化",
-      "compare.time": "总耗时",
+      "compare.time": "Rust 耗时",
       "compare.cliLabel": "复现 CLI 命令",
       "preset.mktDesc": "1080×1080 白底方图，保留商品边缘",
       "preset.cleanDesc": "自动色阶、+0.16 EV 提亮、微对比与锐化清理",
@@ -165,43 +166,44 @@
       "devices.macLight": "macOS 桌面端 · 亮色工作台 (1440px)",
       "devices.macDark": "macOS 桌面端 · 黑曜石暗色 (1440px)",
       "devices.phoneCompare": "390px 移动端 · 分屏对比与遥测",
-      "devices.phoneXhs": "390px 移动端 · 3:4 裁切与 <=500KB 压缩",
+      "devices.xhsSample": "使用 <code>pixelpatch sample</code> 生成 1200×800 样图，输入小红书封面 500 KB 限额提示后得到 1080×1440 JPEG（76,711 字节）。工作台和 CLI 输出逐字节一致。",
+      "devices.phoneXhs": "小红书 3:4 · 1080×1440 · 74.9 KB JPEG",
       "devices.phoneExport": "390px 移动端 · 导出包与质量门禁",
       "pipeline.kicker": "透明可控的配方协议",
       "pipeline.title": "改任何一个像素前，先看清完整配方",
       "pipeline.sub":
-        "所有建议均显式标记 <code>suggested_not_applied</code>；遇到不支持的能力会诚实返回 <code>unsupported_hints</code>，绝不硬编或胡改。",
+        "<code>suggest</code> 支持直接输入文字或使用 <code>--prompt</code>。<code>apply</code>、<code>batch</code> 和 <code>export-pack</code> 仍需用 <code>--prompt</code> 传入文字。小红书 3:4 默认 1080×1440，抖音 9:16 默认 1080×1920，显式尺寸优先。",
       "pipeline.step1": "01 · 离线意图解析",
       "pipeline.step2": "02 · 建议 JSON",
       "pipeline.step3": "03 · 配方操作",
       "pipeline.cliLabel": "对应 CLI 命令",
       "pipeline.guarantee":
-        "相同输入 + 相同配方 = <strong>比特级一致输出</strong>。解码自动按 EXIF 旋正，PNG/WebP 保留透明通道，默认剥离 EXIF/GPS。",
+        "<code>500k</code>、<code>0.5MB</code> 和 <code>1.5 MB</code> 分别表示 500、512 和 1536 KB。压缩和缩小图片后仍无法满足上限时，处理会报错。",
       "bench.kicker": "实测性能与内存",
       "bench.title": "Apple Silicon 上的 1080p 图像处理",
       "bench.sub":
-        "使用 <code>python3 scripts/benchmark.py</code> 在 Apple Silicon（<code>Darwin arm64</code>、<code>rustc 1.100.1</code>，5.76 MiB；GitHub Release macOS arm64 预编译包解压为 5.73 MiB / 压缩包 2.81 MiB）实测 <code>./target/release/pixelpatch</code> v0.4.0：1 次预热 + 5 次取中位数，峰值内存由 <code>/usr/bin/time -l</code> 测得。",
+        "在 macOS arm64 上用 <code>cargo build --release --locked</code> 本地编译 v0.4.1（rustc 1.100.1，6,123,264 字节）。<code>python3 scripts/benchmark.py</code> 预热一次，实测五次取中位数。总耗时包含进程启动，Rust 耗时取自 <code>total_duration_ms</code>，独立审计无此字段。峰值内存取自 <code>/usr/bin/time -l</code>。",
       "bench.thWorkload": "测试负载",
       "bench.thIO": "输入 → 输出",
       "bench.thSize": "体积变化",
-      "bench.thTime": "中位耗时",
+      "bench.thTime": "总耗时 / Rust 耗时中位数",
       "bench.thMem": "峰值内存 (RSS)",
       "privacy.kicker": "隐私与安全边界",
       "privacy.title": "你的照片永远停留在 localhost",
       "privacy.p1":
         "<strong>零像素上传：</strong>解码、EXIF 自动旋正、像素运算、目标体积压缩与编码均在本机 Rust 内存中完成。",
       "privacy.p2":
-        "<strong>默认剥离敏感元数据：</strong>重编码自动移除 EXIF、GPS、相机序列号、IPTC 与 PNG <code>tEXt</code> 块（直通未改图时可用 <code>--keep-metadata</code> 保留）。",
+        "<strong>元数据与动图</strong> — <code>--keep-metadata</code> 仅在同格式原样透传时保留元数据。重新编码会剥离元数据，使用该参数时会警告。动图重新编码只处理首帧并提示。",
       "privacy.p3":
         "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。",
       "privacy.p4":
-        "<strong>严格输入防护：</strong><code>--recipe</code>/<code>--preset</code>/<code>--prompt</code> 互斥校验、不支持扩展名显式报错、全平台 SHA-256 校验发布。",
+        "<strong>工作台访问</strong> — <code>serve --port 0</code> 打印实际端口。回环监听拒绝外部 Host，防止 DNS 重绑定。显式绑定非回环地址会提示网络可达。",
       "scope.kicker": "清晰的能力边界",
       "scope.title": "不吹牛，诚实说明范围",
       "scope.s1":
-        "<strong>诚实的 <code>unsupported_hints</code> 提示：</strong>输入 <code>证件照换蓝底</code> 等 AI 抠图需求时，直接明确告知不含人像分割模型，禁用应用按钮且绝不胡改像素。",
+        "<strong>不支持的编辑</strong> — <code>suggest</code> 返回 <code>unsupported_hints</code> 供审阅。执行完全不支持的需求（如 <code>证件照换蓝底</code>）会报错。",
       "scope.s2":
-        "<strong>WebP 无损输出：</strong>为保持零 C 工具链编译，WebP 导出当前使用纯 Rust <code>image-webp</code> 无损模式。",
+        "<strong>输出检查</strong> — 格式与后缀不符、图片与配方路径冲突都会报错。批处理写回输入目录需指定 <code>--overwrite</code>，递归模式禁止输出到输入目录的子目录。WebP 输出为无损编码。",
       "scope.s3":
         "<strong>社区未签名构建：</strong>预编译发布包目前未做代码签名，可通过 SHA-256 校验或使用 <code>cargo install</code> 本地自编译。",
       "scope.figCap":
@@ -240,7 +242,7 @@
       },
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.0",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.1",
       note: {
         en: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
         zh: "直接从源码原生编译（需 Rust 1.85+），零 C 工具链依赖。",
@@ -254,10 +256,10 @@
       width: 1120,
       height: 690,
       altZh: "粘贴图片，输入中文意图，审阅白底方图配方并应用、对比和导出",
-      alt: "Real PixelPatch v0.4.0 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
+      alt: "Real PixelPatch v0.4.1 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
       caption: {
-        en: 'Real recording of <code>pixelpatch serve</code> (v0.4.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
-        zh: '<code>pixelpatch serve</code>（v0.4.0）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
+        en: 'Real recording of <code>pixelpatch serve</code> (v0.4.1): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
+        zh: '<code>pixelpatch serve</code>（v0.4.1）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
       },
     },
     workbench: {
@@ -265,7 +267,7 @@
       width: 1440,
       height: 900,
       altZh: "亮色工作台中的分屏对比、配方建议和撤销历史",
-      alt: "PixelPatch v0.4.0 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
+      alt: "PixelPatch v0.4.1 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
       caption: {
         en: 'Real 1440px light capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review, Undo/Redo history, and live JSON recipe.',
         zh: '<code>pixelpatch serve</code> 1440px 亮色实拍：前后分屏对比、离线中英文配方审阅、非破坏撤销重做历史与实时 JSON 配方。',
@@ -276,7 +278,7 @@
       width: 1536,
       height: 1020,
       altZh: "暗色工作台的分屏对比和配方历史",
-      alt: "PixelPatch v0.4.0 obsidian dark local browser studio inside a macOS window frame",
+      alt: "PixelPatch v0.4.1 obsidian dark local browser studio inside a macOS window frame",
       caption: {
         en: 'Obsidian dark mode (<code>#0B0B0E</code>) capture of <code>pixelpatch serve</code> with crisp silver-white typography and identical Rust telemetry.',
         zh: '黑曜石暗色模式（<code>#0B0B0E</code>）实拍，银白高对比排版与实时 Rust 像素遥测。',
@@ -287,7 +289,7 @@
       width: 1440,
       height: 900,
       altZh: "多尺寸导出、质量审计和联系表",
-      alt: "PixelPatch v0.4.0 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
+      alt: "PixelPatch v0.4.1 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
       caption: {
         en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, Audit JSON, and a pure-Rust contact sheet.',
         zh: '<strong>导出包与质量审计</strong>：单图一键生成 3 规格 <code>ecommerce-pack</code>、实时 <code>PASS</code>/<code>WARN</code> 门禁卡片、Audit JSON 与纯 Rust 联系表。',
@@ -305,7 +307,7 @@
       afterH: 1080,
       dims: "1200×800 → 1080×1080",
       size: "458.9 KB → 685.9 KB",
-      time: "58.2 ms",
+      time: "59.6 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset marketplace-square",
     },
     "clean-product": {
@@ -317,7 +319,7 @@
       afterH: 800,
       dims: "1200×800",
       size: "250.6 KB → 274.8 KB",
-      time: "54.0 ms",
+      time: "54.1 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset clean-product",
     },
     "document-scan": {
@@ -329,7 +331,7 @@
       afterH: 800,
       dims: "1200×800",
       size: "505.9 KB → 701.0 KB",
-      time: "50.4 ms",
+      time: "52.8 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset document-scan",
     },
     "social-avatar": {
@@ -341,12 +343,12 @@
       afterH: 512,
       dims: "1200×800 → 512×512",
       size: "263.5 KB → 166.3 KB (-36.9%)",
-      time: "17.0 ms",
+      time: "17.9 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset social-avatar",
     },
   };
 
-  // Captured from the v0.4.0 release binary (`pixelpatch suggest --prompt "..." --json`)
+  // Captured from the v0.4.1 release binary (`pixelpatch suggest --prompt "..." --json`)
   const FLOW_EXAMPLES = {
     marketplace: {
       prompt: "去灰提亮，做成电商白底方图",
@@ -382,21 +384,22 @@
       prompt: "小红书封面 3:4，压到 500KB 以内",
       confidence: 0.86,
       intents: ["crop_3_4", "target_size_kb"],
-      rationale: "Offline rule match: center-cropped to 3:4; configured target file size budget <= 500 KB (JPEG).",
-      rationaleZh: "居中裁切为 3:4，建议输出不超过 500 KB 的 JPEG。",
+      rationale: "Offline rule match: center-cropped to 3:4; sized to standard 1080x1440 cover; configured target file size budget <= 500 KB (JPEG).",
+      rationaleZh: "居中裁切为 3:4，调整至 1080×1440，建议输出不超过 500 KB 的 JPEG。",
       extra: { suggested_target_kb: 500, suggested_format: "jpeg" },
       operations: [
         {op: "center_crop", aspect_w: 3, aspect_h: 4},
+        {op: "resize", width: 1080, height: 1440, fit: "cover"},
       ],
       ops: {
         en: [
-          "1. center_crop 3:4 vertical cover framing",
+          "1. center_crop 3:4 · resize 1080×1440 (cover)",
           "2. JPEG quality search to meet the 500 KB limit",
           "3. fallback proportional downscale if needed to hit budget",
           "4. strip EXIF / GPS / PNG text chunks",
         ],
         zh: [
-          "1. center_crop 3:4 竖版封面居中裁切",
+          "1. center_crop 3:4 居中裁切 · resize 1080×1440",
           "2. 纯 Rust JPEG 质量二分搜索，目标不超过 500 KB",
           "3. 仅当质量不足以达标时按比例缩小",
           "4. 自动剥离 EXIF / GPS / PNG 文本元数据块",
@@ -437,7 +440,7 @@
       prompt: "证件照换蓝底",
       confidence: 0.2,
       intents: [],
-      rationale: "暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。支持白底留白方图（电商白底方图）、比例裁切（如 3:4 / 1:1）及亮度/白平衡调整。",
+      rationale: "当前需求包含暂不支持的能力或冲突指令，未生成像素修改。",
       rationaleZh: "暂不支持人像抠图或更换证件照底色。可尝试白底留白方图、比例裁切或亮度和白平衡调整。",
       extra: { unsupported_hints: ["暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。支持白底留白方图（电商白底方图）、比例裁切（如 3:4 / 1:1）及亮度/白平衡调整。"] },
       operations: [],

@@ -4,7 +4,7 @@
  *
  * Generates:
  *  1. Framed Mac window screenshots (1440px light & dark) -> docs/mac-studio-{light,dark}.png
- *  2. Fresh raw v0.4.0 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
+ *  2. Fresh raw v0.4.1 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
  *  3. Framed iPhone screenshots (390px mobile: compare, export, Xiaohongshu 3:4 + target_kb) -> docs/iphone-{compare,export,xhs-targetkb}.png
  *  4. Honest unsupported_hints capture ("证件照换蓝底") -> docs/studio-unsupported-hint.png
  *  5. Real before/after preset comparison pairs (4 presets) -> site/assets/compare/*.png
@@ -744,7 +744,7 @@ async function renderPresetsWall(browser, items, outPath) {
 </style></head><body>
   <div class="wall-head">
     <h1>Real Deterministic Pipeline Outputs · 4 Built-In Presets</h1>
-    <p>Unmodified pixelpatch v0.4.0 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
+    <p>Unmodified pixelpatch v0.4.1 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
   </div>
   <div class="grid">
     ${cardsHtml}
@@ -938,12 +938,12 @@ async function renderOgCard(browser, macLightPath, outPath) {
         <rect x="17" y="17" width="9" height="9" rx="2" fill="#FFFFFF"/>
       </svg>
       <span>PixelPatch</span>
-      <span class="tag">v0.4.0</span>
+      <span class="tag">v0.4.1</span>
     </div>
     <h1>AI suggests.<br/>Rust applies.</h1>
     <p>Local-first deterministic image repair CLI &amp; zero-upload browser studio. Offline EN/中文 recipes, target-KB compression &amp; quality audit gates.</p>
     <div class="chips">
-      <span class="chip chip-dark">5.73 MiB · macOS arm64</span>
+      <span class="chip chip-dark">${(fs.statSync(BIN).size / 1024 ** 2).toFixed(2)} MiB · local build</span>
       <span class="chip">Zero Upload</span>
       <span class="chip">Bit-Identical</span>
     </div>
@@ -1043,13 +1043,13 @@ async function main() {
 
     await renderMacFrame(browser, rawLight, path.join(DOCS, "mac-studio-light.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.0",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.1",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "mac-studio-light.png"));
 
     await renderMacFrame(browser, rawDark, path.join(DOCS, "mac-studio-dark.png"), {
       theme: "dark",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.0",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.1",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-dark.png"), path.join(SITE_ASSETS, "mac-studio-dark.png"));
 
@@ -1072,7 +1072,7 @@ async function main() {
     }
     await renderMacFrame(browser, rawUnsupported, path.join(DOCS, "studio-unsupported-hint.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.4.0)",
+      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.4.1)",
       innerWidth: 1120,
       innerHeight: 640,
     });
@@ -1115,25 +1115,37 @@ async function main() {
       await page.close();
     }
 
-    // Generate fixtures first so iPhone #3 can load a realistic studio image (~459KB PNG -> 3:4 JPEG <=500KB)
+    // Use the README quickstart sample for both the Studio capture and the CLI check.
     const mktBeforeEarly = path.join(COMPARE_DIR, "marketplace-square-before.png");
     await renderHtmlFixture(browser, buildProductFixtureHtml(), 1200, 800, mktBeforeEarly);
+    const product = path.join(tmpDir, "product.png");
+    const xhsOutput = path.join(tmpDir, "xhs.jpg");
+    const xhsPrompt = "小红书封面 3:4，压到 500KB 以内";
+    execFileSync(BIN, ["sample", "--output", product, "--width", "1200", "--height", "800"]);
+    execFileSync(BIN, ["apply", "--input", product, "--output", xhsOutput, "--prompt", xhsPrompt, "--json"]);
 
     {
       const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
-      await page.setInputFiles("#fileInput", mktBeforeEarly);
+      await page.setInputFiles("#fileInput", product);
       await page.waitForSelector("#compareViewport:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
-      await page.fill("#intentInput", "小红书封面 3:4，压到 500KB 以内");
+      await page.fill("#intentInput", xhsPrompt);
       await page.click("#suggestBtn");
       await page.waitForSelector("#suggestionBox:not(.hidden)");
       await page.click("#applySuggestionBtn");
       await page.waitForSelector("#suggestionBox", { state: "hidden" });
       await page.waitForFunction(() => {
         const dims = document.getElementById("metricDims")?.textContent || "";
-        return dims.includes("600×800");
+        return dims.includes("1080×1440");
       });
+      const studioImage = await page.locator("#afterImg").getAttribute("src");
+      const cliImage = fs.readFileSync(xhsOutput);
+      if (!studioImage.startsWith("data:image/jpeg;base64,") ||
+          !Buffer.from(studioImage.split(",")[1], "base64").equals(cliImage)) {
+        throw new Error("Studio and CLI generated different Xiaohongshu covers");
+      }
+      console.log("Xiaohongshu JPEG:", cliImage.length, "bytes");
       // Switch to History tab so bottom half shows the Chinese prompt history + Applied Pipeline (center_crop 3:4)
       await page.click('.itab[data-tab="history"]');
       // Re-open the suggestion panel so the 390px view clearly shows BOTH the 3:4 compressed size telemetry AND the <=500KB suggestion card
@@ -1150,19 +1162,19 @@ async function main() {
 
     await renderIphoneFrame(browser, rawMobCompare, path.join(DOCS, "iphone-compare.png"), {
       theme: "light",
-      caption: "390px Mobile Studio · Before / After Split",
+      caption: "v0.4.1 · 390px Studio · Before / After Split",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-compare.png"), path.join(SITE_ASSETS, "iphone-compare.png"));
 
     await renderIphoneFrame(browser, rawMobExport, path.join(DOCS, "iphone-export.png"), {
       theme: "dark",
-      caption: "390px Mobile Studio · Export Pack & Audit",
+      caption: "v0.4.1 · 390px Studio · Export Pack & Audit",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-export.png"), path.join(SITE_ASSETS, "iphone-export.png"));
 
     await renderIphoneFrame(browser, rawMobXhs, path.join(DOCS, "iphone-xhs-targetkb.png"), {
       theme: "light",
-      caption: "390px Mobile · 3:4 Crop & Target <=500KB",
+      caption: "v0.4.1 · 390px · 3:4 Crop & Target <=500KB",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-xhs-targetkb.png"), path.join(SITE_ASSETS, "iphone-xhs-targetkb.png"));
 
@@ -1225,7 +1237,7 @@ async function main() {
     console.log(`Generated ${demoWebp} (${fmtKb(webpBytes)})`);
 
     // --- E. Refresh 1200x630 OG Preview ---
-    console.log("Rendering fresh v0.4.0 OG preview card...");
+    console.log("Rendering fresh v0.4.1 OG preview card...");
     await renderOgCard(browser, path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "og-preview.png"));
 
     console.log(

@@ -81,8 +81,10 @@ def check_file_non_empty(path: pathlib.Path, errors: list[str], context: str) ->
 
 def check_suggest_prompt_syntax(rel: str, text: str, errors: list[str]) -> None:
     for line_no, line in enumerate(text.splitlines(), 1):
-        if "pixelpatch suggest" in line and "--prompt" not in line and "--help" not in line:
-            errors.append(f"[{rel}:{line_no}] pixelpatch suggest example missing --prompt flag")
+        if "pixelpatch suggest" not in line:
+            continue
+        if not re.search(r"""pixelpatch suggest\s+(?:--help\b|(?:--prompt\s+)?(?:"[^"]+"|'[^']+'))""", line):
+            errors.append(f"[{rel}:{line_no}] pixelpatch suggest example missing prompt text")
 
 
 def check_readme_links(errors: list[str]) -> None:
@@ -188,6 +190,8 @@ def check_web_assets_and_bindings(errors: list[str]) -> None:
 def check_version_consistency(version: str, errors: list[str]) -> None:
     expected_tag = f"v{version}"
     checked_files = [
+        ".github/workflows/release.yml",
+        "scripts/capture_showcase.mjs",
         "README.md",
         "README.zh-CN.md",
         "site/index.html",

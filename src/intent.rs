@@ -1585,7 +1585,7 @@ async fn request_openai_compatible(
     };
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(12))
+        .timeout(AI_TIMEOUT)
         .build()
         .map_err(|e| PixelPatchError::AiRequest(e.to_string()))?;
 
@@ -1597,7 +1597,7 @@ async fn request_openai_compatible(
     let resp = req
         .send()
         .await
-        .map_err(|e| PixelPatchError::AiRequest(e.to_string()))?;
+        .map_err(|e| PixelPatchError::AiRequest(describe_send_error(&e, &endpoint)))?;
 
     if !resp.status().is_success() {
         return Err(PixelPatchError::AiRequest(format!(
@@ -1606,10 +1606,13 @@ async fn request_openai_compatible(
         )));
     }
 
-    let parsed: ChatResponse = resp
-        .json()
-        .await
-        .map_err(|e| PixelPatchError::AiRequest(e.to_string()))?;
+    let parsed: ChatResponse = resp.json().await.map_err(|e| {
+        PixelPatchError::AiRequest(if e.is_timeout() {
+            format!("{endpoint} timed out after {}s", AI_TIMEOUT.as_secs())
+        } else {
+            format!("{endpoint} returned a response that is not OpenAI-compatible JSON ({e})")
+        })
+    })?;
 
     let content = parsed
         .choices
@@ -1640,6 +1643,18 @@ async fn request_openai_compatible(
         fallback_reason: None,
         recipe,
     })
+}
+
+const AI_TIMEOUT: Duration = Duration::from_secs(12);
+
+fn describe_send_error(err: &reqwest::Error, endpoint: &str) -> String {
+    if err.is_timeout() {
+        format!("{endpoint} timed out after {}s", AI_TIMEOUT.as_secs())
+    } else if err.is_connect() {
+        format!("could not connect to {endpoint}")
+    } else {
+        format!("request to {endpoint} failed ({err})")
+    }
 }
 
 fn strip_code_fences(raw: &str) -> &str {

@@ -781,7 +781,11 @@ pub fn audit_path(
             .max_depth(max_depth)
             .into_iter()
             .filter_map(|e| e.ok())
-            .filter(|e| e.file_type().is_file() && is_supported_image(e.path()))
+            .filter(|e| {
+                e.file_type().is_file()
+                    && (is_supported_image(e.path())
+                        || crate::ops::unsupported_camera_extension(e.path()).is_some())
+            })
             .map(|e| e.into_path())
             .collect();
         found.sort();

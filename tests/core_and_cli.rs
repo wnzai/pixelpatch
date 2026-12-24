@@ -2233,3 +2233,273 @@ fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
     let stderr = String::from_utf8_lossy(&broken.stderr);
     assert!(stderr.contains("broken.png"), "{stderr}");
 }
+
+#[test]
+fn batch_rerun_audit_gate_still_judges_skipped_outputs() {
+    // Round 6: a rerun used to skip every file and audit nothing, so
+    // `--fail-on fail` passed on outputs that had just failed the gate.
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let input_dir = tmp.path().join("raw");
+    let output_dir = tmp.path().join("dist");
+    std::fs::create_dir_all(&input_dir).unwrap();
+    std::fs::write(
+        input_dir.join("a.png"),
+        generate_sample_png_bytes(640, 420).unwrap(),
+    )
+    .unwrap();
+    let run = || {
+        Command::new(bin)
+            .args([
+                "batch",
+                "--input-dir",
+                input_dir.to_str().unwrap(),
+                "--output-dir",
+                output_dir.to_str().unwrap(),
+                "--preset",
+                "clean-product",
+                "--audit-profile",
+                "ecommerce",
+                "--max-kb",
+                "1",
+                "--fail-on",
+                "fail",
+            ])
+            .output()
+            .expect("run batch")
+    };
+    let first = run();
+    assert!(!first.status.success(), "first run must trip the 1 KB gate");
+    let written = std::fs::read(output_dir.join("a.png")).unwrap();
+
+    let rerun = run();
+    let stdout = String::from_utf8_lossy(&rerun.stdout);
+    let stderr = String::from_utf8_lossy(&rerun.stderr);
+    assert!(
+        stdout.contains("0 written · 1 skipped (already exist, pass --overwrite) · 0 failed"),
+        "{stdout}"
+    );
+    assert!(
+        !rerun.status.success(),
+        "rerun must still fail the gate\n{stdout}\n{stderr}"
+    );
+    assert!(stdout.contains("size_budget_exceeded"), "{stdout}");
+    // The skipped output is audited read-only, never rewritten.
+    assert_eq!(std::fs::read(output_dir.join("a.png")).unwrap(), written);
+}
+
+fn heic_like_bytes() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&24u32.to_be_bytes());
+    bytes.extend_from_slice(b"ftypheic");
+    bytes.extend_from_slice(&0u32.to_be_bytes());
+    bytes.extend_from_slice(b"mif1heic");
+    bytes.extend_from_slice(&[0u8; 32]);
+    bytes
+}
+
+#[test]
+fn heic_input_is_reported_clearly_everywhere() {
+    use pixelpatch::ops::sniff_unsupported_container;
+    assert_eq!(
+        sniff_unsupported_container(&heic_like_bytes()),
+        Some("HEIC/HEIF")
+    );
+    let mut avif = heic_like_bytes();
+    avif[8..12].copy_from_slice(b"avif");
+    avif[16..24].copy_from_slice(b"avifmif1");
+    assert_eq!(sniff_unsupported_container(&avif), Some("AVIF"));
+    assert_eq!(
+        sniff_unsupported_container(&generate_sample_png_bytes(16, 16).unwrap()),
+        None
+    );
+
+    // Decoding bytes (Studio upload or a renamed .jpg) names the format.
+    let err = decode_rgba(&heic_like_bytes()).unwrap_err().to_string();
+    assert!(err.contains("HEIC/HEIF images are not supported"), "{err}");
+    assert!(err.contains("Convert it to JPEG"), "{err}");
+    let err = decode_rgba(b"definitely not an image")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not a recognized image"), "{err}");
+
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let heic = tmp.path().join("IMG_0001.HEIC");
+    std::fs::write(&heic, heic_like_bytes()).unwrap();
+    let out = Command::new(bin)
+        .args(["apply", "-i", heic.to_str().unwrap(), "-o"])
+        .arg(tmp.path().join("x.png"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("HEIC/HEIF images are not supported"),
+        "{stderr}"
+    );
+    assert!(!tmp.path().join("x.png").exists());
+
+    // Batch counts HEIC files as failed instead of silently ignoring them.
+    let input_dir = tmp.path().join("phone");
+    std::fs::create_dir_all(&input_dir).unwrap();
+    std::fs::write(input_dir.join("IMG_0002.heic"), heic_like_bytes()).unwrap();
+    std::fs::write(
+        input_dir.join("IMG_0003.png"),
+        generate_sample_png_bytes(48, 32).unwrap(),
+    )
+    .unwrap();
+    let options = BatchOptions {
+        input_dir: input_dir.clone(),
+        output_dir: tmp.path().join("dist"),
+        recursive: false,
+        overwrite: false,
+        format_override: None,
+        jpeg_quality: 90,
+        target_max_bytes: None,
+        contact_sheet: None,
+    };
+    let summary = run_batch(&options, &Recipe::default()).unwrap();
+    assert_eq!((summary.succeeded, summary.failed), (1, 1));
+    let failed = summary.items.iter().find(|i| !i.ok).unwrap();
+    assert!(failed.input.ends_with("IMG_0002.heic"));
+    assert!(
+        failed
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("HEIC/HEIF images are not supported")
+    );
+    assert!(!tmp.path().join("dist/IMG_0002.png").exists());
+}
+
+#[test]
+fn sharpen_output_matches_full_frame_reference_blur() {
+    // The blur keeps a ring of horizontal rows instead of a full-frame f32
+    // buffer. This reference is the previous full-frame implementation; any
+    // drift would change recipe output bytes across releases.
+    fn reference_sharpen(img: &image::RgbaImage, amount: f32, sigma: f32) -> image::RgbaImage {
+        let (w, h) = img.dimensions();
+        let radius = (sigma * 2.5).ceil().max(1.0) as i32;
+        let denom = 2.0 * sigma * sigma;
+        let mut kernel: Vec<f32> = (-radius..=radius)
+            .map(|i| (-((i * i) as f32) / denom).exp())
+            .collect();
+        let ksum: f32 = kernel.iter().sum();
+        for k in &mut kernel {
+            *k /= ksum;
+        }
+        let src = img.as_raw();
+        let (wu, hu) = (w as usize, h as usize);
+        let mut horiz = vec![[0.0f32; 4]; wu * hu];
+        for y in 0..hu {
+            for x in 0..wu {
+                let (mut r, mut g, mut b, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for k in -radius..=radius {
+                    let sx = (x as i32 + k).clamp(0, w as i32 - 1) as usize;
+                    let i = (y * wu + sx) * 4;
+                    let wt = kernel[(k + radius) as usize]
+                        * (src[i + 3] as f32 * (1.0 / 255.0)).max(0.001);
+                    r += src[i] as f32 * wt;
+                    g += src[i + 1] as f32 * wt;
+                    b += src[i + 2] as f32 * wt;
+                    ws += wt;
+                }
+                let inv = if ws > 0.0 { 1.0 / ws } else { 0.0 };
+                horiz[y * wu + x] = [r * inv, g * inv, b * inv, src[(y * wu + x) * 4 + 3] as f32];
+            }
+        }
+        let c = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+        let mut out = img.clone();
+        for y in 0..hu {
+            for x in 0..wu {
+                let (mut r, mut g, mut b, mut ws) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                for k in -radius..=radius {
+                    let sy = (y as i32 + k).clamp(0, h as i32 - 1) as usize;
+                    let p = horiz[sy * wu + x];
+                    let wt = kernel[(k + radius) as usize] * (p[3] * (1.0 / 255.0)).max(0.001);
+                    r += p[0] * wt;
+                    g += p[1] * wt;
+                    b += p[2] * wt;
+                    ws += wt;
+                }
+                let inv = if ws > 0.0 { 1.0 / ws } else { 0.0 };
+                let blur = [c(r * inv), c(g * inv), c(b * inv)];
+                let px = out.get_pixel_mut(x as u32, y as u32);
+                let [pr, pg, pb, pa] = px.0;
+                if pa == 0 {
+                    continue;
+                }
+                px.0 = [
+                    c(pr as f32 + amount * (pr as f32 - blur[0] as f32)),
+                    c(pg as f32 + amount * (pg as f32 - blur[1] as f32)),
+                    c(pb as f32 + amount * (pb as f32 - blur[2] as f32)),
+                    pa,
+                ];
+            }
+        }
+        out
+    }
+
+    for (w, h) in [(97u32, 61u32), (5, 3), (1, 40), (40, 1)] {
+        let img = generate_alpha_fixture(w, h);
+        for (amount, radius) in [(0.45f32, 1.0f32), (1.2, 3.0), (2.0, 5.0)] {
+            let got = apply_operation(&img, &Operation::Sharpen { amount, radius }).unwrap();
+            assert_eq!(
+                got.as_raw(),
+                reference_sharpen(&img, amount, radius).as_raw(),
+                "{w}x{h} amount={amount} radius={radius}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ai_endpoint_garbage_or_unreachable_falls_back_with_clear_reason() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let n = conn.read(&mut buf).unwrap();
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let body = br#"{"choices": [ {"oops":"#;
+        let head = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+            body.len()
+        );
+        conn.write_all(head.as_bytes()).unwrap();
+        conn.write_all(body).unwrap();
+        request
+    });
+
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let suggest = |url: String| {
+        let out = Command::new(bin)
+            .args(["suggest", "小红书封面 3:4，压到 500KB 以内", "--json"])
+            .env("PIXELPATCH_AI_URL", url)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+
+    let garbage = suggest(format!("http://{addr}"));
+    assert_eq!(garbage["source"], "offline_rules");
+    assert_eq!(garbage["suggested_target_kb"], 500);
+    let reason = garbage["fallback_reason"].as_str().unwrap();
+    assert!(reason.contains("not OpenAI-compatible JSON"), "{reason}");
+    // Only text leaves the machine: the request is a small JSON chat body.
+    let request = server.join().unwrap();
+    assert!(request.contains("User intent: 小红书封面"), "{request}");
+    assert!(request.len() < 8 * 1024);
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead = closed.local_addr().unwrap();
+    drop(closed);
+    let refused = suggest(format!("http://{dead}"));
+    assert_eq!(refused["source"], "offline_rules");
+    let reason = refused["fallback_reason"].as_str().unwrap();
+    assert!(reason.contains("could not connect"), "{reason}");
+}

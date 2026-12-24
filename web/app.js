@@ -307,7 +307,8 @@
     els.panelUndoBtn.disabled = !canUndo;
     els.panelRedoBtn.disabled = !canRedo;
     els.historyCounter.textContent = `${step}/${total}`;
-    els.historyTabCount.textContent = String(total);
+    els.historyTabCount.textContent = `${step}/${total}`;
+    els.historyTabCount.title = `Step ${step} of ${total}`;
     els.historyStatusMeta.textContent = `Step ${step}/${total}${canUndo ? ` · ${state.historyIndex} undoable` : ""}`;
 
     els.historyList.innerHTML = "";

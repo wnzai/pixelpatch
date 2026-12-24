@@ -68,6 +68,11 @@ async function check(page, url) {
     console.log("tab", await item.innerText(), overflow);
     assert.equal(overflow, 0);
   }
+  await tab("history").click();
+  for (const id of ["loadRecipeFileBtn", "saveRecipeFileBtn", "copyJsonBtn"]) {
+    const box = await el(id).boundingBox();
+    assert.ok(box.height >= 32, `${id} tap target ${box.height}px`);
+  }
   await page.locator('[data-surface="batch"]').click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
   await page.locator('[data-surface="single"]').click();
@@ -80,10 +85,23 @@ async function check(page, url) {
   await suggest("提亮");
   await el("applySuggestionBtn").click();
   assert.equal(await el("ctrlTargetKb").inputValue(), "");
+  // The History tab badge tracks the Undo position, not only the entry count.
+  const tabCount = () => el("historyTabCount").innerText();
+  const counter = () => el("historyCounter").innerText();
+  const [step, total] = (await tabCount()).split("/").map(Number);
+  assert.ok(total >= 2 && step === total, await tabCount());
   await el("undoBtn").click();
   assert.equal(await el("ctrlTargetKb").inputValue(), "500");
+  assert.equal(await tabCount(), `${total - 1}/${total}`);
+  assert.equal(await tabCount(), await counter());
+  await tab("history").click();
+  assert.equal(await page.locator(".history-entry.current").count(), 1);
+  assert.equal(await page.locator(".history-entry.future").count(), 1);
+  await tab("adjust").click();
   await el("redoBtn").click();
   assert.equal(await el("ctrlTargetKb").inputValue(), "");
+  assert.equal(await tabCount(), `${total}/${total}`);
+  console.log("history tab", await tabCount());
 
   const original = await el("recipeJsonArea").inputValue();
   await el("ctrlExposure").evaluate(input => {

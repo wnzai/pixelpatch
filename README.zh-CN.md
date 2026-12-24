@@ -12,7 +12,7 @@
 
 # AI 给配方，Rust 做像素。
 
-**毫秒级本地修图、电商白底方图、目标体积压缩与交付质检——单个 5.76 MiB 原生二进制，零上传、零云账号、零 GPU 依赖。**
+**毫秒级本地修图、电商白底方图、目标体积压缩与交付质检——macOS arm64 发行版为 5.73 MiB 的单个原生二进制，零上传、零云账号、零 GPU 依赖。**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
@@ -29,9 +29,9 @@
   <img alt="PixelPatch v0.4.0 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方建议、撤销重做历史与版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
 </picture>
 
-*`pixelpatch serve`（`v0.4.0`，1440px 桌面端）真实本地无头截屏，随 GitHub 亮/暗主题自动切换：前后拖拽对比、显式 `SUGGESTED · UNAPPLIED` 中英文离线配方审阅、非破坏撤销重做历史与实时版本化 JSON 管线。*
+*`pixelpatch serve`（`v0.4.0`，1440px 桌面端）真实本地无头截屏，随浏览器偏好的亮暗配色自动切换：前后拖拽对比、显式 `SUGGESTED · UNAPPLIED` 中英文离线配方审阅、非破坏撤销重做历史与实时版本化 JSON 管线。*
 
-> **5.76 MiB 单二进制** · **图片 100% 留在本机** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **`⌘V` 剪贴板粘贴** · **多尺寸导出包 / 联系表 / CI 质量门禁**
+> **macOS arm64 发行版 5.73 MiB** · **图片 100% 留在本机** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **`⌘V` 剪贴板粘贴** · **多尺寸导出包 / 联系表 / CI 质量门禁**
 
 ---
 
@@ -141,7 +141,7 @@ pixelpatch serve --port 7860
 | **交付质量审计门禁** | `audit` 及内联 `--audit-profile`、`--max-kb`、`--audit-report`、`--fail-on warn\|fail` | 实时 `PASS`/`WARN`/`FAIL` 卡片、异常筛选、下载 Audit JSON | 纯 Rust 检测过度放大、体积预算、最小分辨率、裁切与 EXIF/XMP/PNG 文本块 |
 | **可视化联系表** | `contact-sheet` 及 `batch` / `export-pack` 的 `--contact-sheet` | 在 Export Pack 与 Batch 视图实时渲染并可下载 PNG | 纯 Rust 网格排版，零外部字体或网络请求 |
 | **便捷输入与批处理** | `batch --input-dir ... --output-dir ... [--recursive] [--target-kb <KB>]` | 拖图、选文件、全局 **`⌘V` / `Ctrl+V` 剪贴板粘贴**、本地多文件批处理（≤24 张/次） | CLI 防误覆盖保护；Web 端纯内存无状态 |
-| **中英文离线意图解析** | `suggest --prompt "..."`（输出 `suggested_target_kb`、`suggested_format`、`unsupported_hints`） | 顶部 `⌘K` 意图栏，显式区分 `SUGGESTED · UNAPPLIED` 与诚实 `unsupported_hints` 提示 | 默认 100% 离线规则；可选仅传文本的 OpenAI/Ollama 接口 |
+| **中英文离线意图解析** | `suggest --prompt "..." --json`（按需输出 `suggested_target_kb`、`suggested_format`、`unsupported_hints`） | 顶部 `⌘K` 意图栏，显式区分 `SUGGESTED · UNAPPLIED` 与诚实 `unsupported_hints` 提示 | 默认 100% 离线规则；可选仅传文本的 OpenAI/Ollama 接口 |
 
 ### CLI 与 API 速查（`v0.4.0`）
 
@@ -161,7 +161,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 ```
 
 **本地 Studio HTTP API（`127.0.0.1`）**：
-- `POST /api/suggest`：返回 `recipe`、`status: "suggested_not_applied"`、`confidence`、`rationale`、`suggested_target_kb`、`suggested_format` 与 `unsupported_hints`。
+- `POST /api/suggest`：返回 `recipe`、`status: "suggested_not_applied"`、`confidence`、`rationale`、`suggested_target_kb`、`suggested_format` 与 `unsupported_hints`（按需返回）。
 - `POST /api/process` 与 `POST /api/batch`：支持 multipart 字段 `target_kb`（`1..=50000`）、`quality`（`1..=100`）、`format`（`png|jpeg|webp`）与 `recipe` JSON。
 
 ---
@@ -170,7 +170,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.100.1`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.4.0`）：
 
-- **Strip 后单二进制体积**：**5.76 MiB**（`6,039,472` 字节）——已内嵌完整 CLI、Rust 像素管线、目标体积压缩器、EXIF 自动旋正解码器、质量审计引擎、联系表渲染器与 Web Studio 前端。
+- **不同构建的二进制体积**：本地 `rustc 1.100.1` `cargo build --release --locked` 为 **5.76 MiB**（`6,039,472` 字节；GitHub Release `v0.4.0` `aarch64-apple-darwin` 预编译二进制解压后为 **5.73 MiB** / `6,006,736` 字节，压缩包 `2.81 MiB`）——已内嵌完整 CLI、Rust 像素管线、目标体积压缩器、EXIF 自动旋正解码器、质量审计引擎、联系表渲染器与 Web Studio 前端。
 - **测量方法**：每个用例先执行 1 次预热，再连续实测 **5 次取中位数**；测试输入均由 `pixelpatch sample` 确定性生成。总耗时包含进程启动、PNG 解码、像素处理、SSIM+PSNR 指标计算、审计检查与编码写盘；峰值常驻内存（Peak RSS）通过 `/usr/bin/time -l` 读取 `maximum resident set size`。
 
 | 测试负载 | 输入 → 输出 | 体积变化 | 中位总耗时 | 峰值内存 (RSS) |
@@ -222,7 +222,7 @@ python3 scripts/benchmark.py
 <details>
 <summary><strong>它支持 AI 抠图、证件照换蓝底或 Photoshop 图层吗？</strong></summary>
 
-不支持。PixelPatch 的定位是极快、确定性、纯 CPU 的本地修图与交付管线——专注色阶曝光清理、去灰提亮、白底留白电商方图（`pad_square`）、文档扫描增强、`--target-kb` 体积压缩、EXIF 旋正剥离、多尺寸导出包与 CI 质量门禁。输入 `证件照换蓝底` 会触发诚实的 `unsupported_hints` 提示，正因不捆绑数 GB 模型权重，整个 CLI + Web Studio 才能压在 5.76 MiB 并以毫秒级响应。
+不支持。PixelPatch 的定位是极快、确定性、纯 CPU 的本地修图与交付管线——专注色阶曝光清理、去灰提亮、白底留白电商方图（`pad_square`）、文档扫描增强、`--target-kb` 体积压缩、EXIF 旋正剥离、多尺寸导出包与 CI 质量门禁。输入 `证件照换蓝底` 会触发诚实的 `unsupported_hints` 提示，正因不捆绑数 GB 模型权重，macOS arm64 发行版的 CLI + Web Studio 才能压在 5.73 MiB 并以毫秒级响应。
 
 </details>
 
@@ -251,7 +251,7 @@ python3 scripts/benchmark.py
 
 ## Star History
 
-<a href="https://www.star-history.com/#wnzai/pixelpatch&Date">
+<a href="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date&theme=dark" />
     <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date" />
@@ -283,7 +283,7 @@ python3 scripts/check_assets.py
 - [**qybaihe/skyphone**](https://github.com/qybaihe/skyphone) — 一句话配置电脑端，用语音通过 ChatGPT Skydive（WebRTC）实时控制 Android 手机；单二进制 Rust CLI、MCP 服务、桌面端与独立 Android APK（[skyphone.dev](https://skyphone.dev)）。
 - [**qybaihe/mu**](https://github.com/qybaihe/mu) — 编程 Agent 的大多数决策并不是写代码；将 40 类是非判断交给轻量小模型处理，显著减少 Token 浪费与无效中断（[usemu.dev](https://usemu.dev)）。
 - [**wnzai/magpie-rust**](https://github.com/wnzai/magpie-rust) — 超轻量 Rust 本地双向 OpenAI ↔ Anthropic 网关，面向 Claude Code、Codex 与 OpenCode，支持单任务预算、死循环熔断、故障转移与桌面托盘。
-- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — 将 Anthropic 的 Rattle 语言（`.rt`）转译为标准 Rust Cargo 工程，支持浏览器 WASM 与离线 CLI 逐行诊断迁移阻断点。
+- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — 将 Anthropic 的 Rattle 语言（`.rt`）转译为标准 Rust Cargo 工程，支持浏览器 WASM 与离线 CLI 逐行诊断迁移阻断点（[unrattle.online](https://unrattle.online)）。
 
 ## 开源协议
 

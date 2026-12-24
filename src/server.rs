@@ -1,10 +1,12 @@
 use std::net::SocketAddr;
 use std::time::Instant;
 
+use anyhow::Context;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Multipart, State},
+    extract::{DefaultBodyLimit, Multipart, Request, State, multipart::MultipartError},
     http::{HeaderValue, StatusCode, header},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -21,7 +23,7 @@ use crate::export_pack::{
     find_export_template, render_export_pack_with_audit,
 };
 use crate::fixture::generate_sample_png_bytes;
-use crate::intent::{AiEndpointConfig, RecipeSuggestion, suggest_recipe};
+use crate::intent::{AiEndpointConfig, suggest_recipe};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, process_bytes};
 use crate::recipe::{Preset, Recipe, builtin_presets};
@@ -32,7 +34,9 @@ const APP_JS: &str = include_str!("../web/app.js");
 const FAVICON_SVG: &str = include_str!("../site/assets/favicon.svg");
 const APPLE_TOUCH_ICON: &[u8] = include_bytes!("../site/assets/apple-touch-icon.png");
 
-const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_UPLOAD_MIB: usize = 64;
+const MAX_UPLOAD_BYTES: usize = MAX_UPLOAD_MIB * 1024 * 1024;
+const MAX_BATCH_UPLOAD_MIB: usize = MAX_UPLOAD_MIB * 2;
 
 #[derive(Clone, Default)]
 pub struct AppState {
@@ -40,6 +44,10 @@ pub struct AppState {
 }
 
 pub fn build_router(state: AppState) -> Router {
+    build_router_for_binding(state, true)
+}
+
+fn build_router_for_binding(state: AppState, loopback_only: bool) -> Router {
     Router::new()
         .route("/", get(index_handler))
         .route("/favicon.svg", get(favicon_svg_handler))
@@ -73,18 +81,80 @@ pub fn build_router(state: AppState) -> Router {
             "/api/batch",
             post(batch_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES * 2)),
         )
+        .layer(middleware::from_fn_with_state(
+            loopback_only,
+            security_headers_and_host_guard,
+        ))
         .with_state(state)
 }
 
+async fn security_headers_and_host_guard(
+    State(loopback_only): State<bool>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if loopback_only
+        && let Some(host) = req.headers().get(header::HOST)
+        && !host.to_str().is_ok_and(is_loopback_host_header)
+    {
+        return api_error(
+            StatusCode::FORBIDDEN,
+            "expected a loopback Host header".into(),
+        );
+    }
+
+    let mut resp = next.run(req).await;
+    resp.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    resp
+}
+
+fn is_loopback_host_header(raw: &str) -> bool {
+    let Ok(authority) = raw.parse::<axum::http::uri::Authority>() else {
+        return false;
+    };
+    let host = authority.host().trim_matches(['[', ']']);
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub async fn serve(host: &str, port: u16) -> anyhow::Result<()> {
-    let addr: SocketAddr = format!("{host}:{port}").parse()?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    let ip = host.parse::<std::net::IpAddr>().with_context(|| {
+        format!("invalid bind address `{host}`; expected an IP address such as 127.0.0.1")
+    })?;
+    let addr = SocketAddr::new(ip, port);
+    let listener = tokio::net::TcpListener::bind(addr).await.with_context(|| {
+        format!(
+            "failed to bind PixelPatch studio on {addr} (port may already be in use; try `--port <PORT>`)"
+        )
+    })?;
+    let bound_addr = listener
+        .local_addr()
+        .context("failed to read bound socket address")?;
+    let is_loopback = bound_addr.ip().is_loopback();
+
     let state = AppState {
         default_ai: AiEndpointConfig::from_env(),
     };
-    let app = build_router(state);
-    let listener = tokio::net::TcpListener::bind(addr).await?;
-    println!("PixelPatch studio running locally at http://{addr}");
-    println!("Local-first mode: all pixel processing runs on this machine.");
+    let app = build_router_for_binding(state, is_loopback);
+
+    if is_loopback {
+        println!("PixelPatch studio running locally at http://{bound_addr}");
+        println!("Local-first mode: all pixel processing runs on this machine.");
+    } else {
+        eprintln!(
+            "warning: binding to non-loopback address {bound_addr}; PixelPatch Studio is reachable from other hosts on the network."
+        );
+        println!("PixelPatch studio listening on http://{bound_addr}");
+    }
     println!("Press Ctrl+C to stop.");
 
     axum::serve(listener, app)
@@ -216,7 +286,10 @@ struct SuggestRequest {
 async fn suggest_handler(
     State(state): State<AppState>,
     Json(req): Json<SuggestRequest>,
-) -> Json<RecipeSuggestion> {
+) -> Response {
+    if req.prompt.trim().is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "prompt must not be empty".into());
+    }
     let dims = match (req.width, req.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
         _ => None,
@@ -246,7 +319,7 @@ async fn suggest_handler(
 
     let ai_cfg = custom_ai.as_ref().or(state.default_ai.as_ref());
     let suggestion = suggest_recipe(&req.prompt, dims, ai_cfg).await;
-    Json(suggestion)
+    Json(suggestion).into_response()
 }
 
 #[derive(Serialize)]
@@ -362,7 +435,7 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
 
     while let Some(field) = match multipart.next_field().await {
         Ok(f) => f,
-        Err(e) => return api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")),
+        Err(e) => return multipart_error_response(e, MAX_UPLOAD_MIB, "invalid multipart"),
     } {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
@@ -379,41 +452,28 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
                 match field.bytes().await {
                     Ok(data) => image_bytes = Some(data.to_vec()),
                     Err(e) => {
-                        return api_error(
-                            StatusCode::BAD_REQUEST,
-                            format!("failed to read image: {e}"),
-                        );
+                        return multipart_error_response(e, MAX_UPLOAD_MIB, "failed to read image");
                     }
                 }
             }
-            "recipe" => {
-                if let Ok(text) = field.text().await {
-                    recipe_raw = Some(text);
-                }
-            }
-            "template" => {
-                if let Ok(text) = field.text().await
-                    && !text.trim().is_empty()
-                {
-                    template_id = text.trim().to_string();
-                }
-            }
-            "filename" => {
-                if let Ok(text) = field.text().await
-                    && !text.trim().is_empty()
-                {
-                    filename_stem = text.trim().to_string();
-                }
-            }
             _ => {
-                if let Ok(text) = field.text().await {
-                    audit_form.capture(&name, &text);
+                let text = match read_text(field, MAX_UPLOAD_MIB).await {
+                    Ok(text) => text,
+                    Err(response) => return response,
+                };
+                match name.as_str() {
+                    "recipe" => recipe_raw = Some(text),
+                    "template" if !text.trim().is_empty() => template_id = text.trim().to_string(),
+                    "filename" if !text.trim().is_empty() => {
+                        filename_stem = text.trim().to_string()
+                    }
+                    _ => audit_form.capture(&name, &text),
                 }
             }
         }
     }
 
-    let Some(bytes) = image_bytes.filter(|b| !b.is_empty()) else {
+    let Some(bytes) = image_bytes else {
         return api_error(
             StatusCode::BAD_REQUEST,
             "missing `image` upload field".into(),
@@ -525,13 +585,13 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
     let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
-    let mut quality: u8 = 90;
+    let mut quality_raw: Option<String> = None;
     let mut target_kb_raw: Option<String> = None;
     let mut audit_form = AuditFormOverrides::default();
 
     while let Some(field) = match multipart.next_field().await {
         Ok(f) => f,
-        Err(e) => return api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")),
+        Err(e) => return multipart_error_response(e, MAX_BATCH_UPLOAD_MIB, "invalid multipart"),
     } {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
@@ -545,43 +605,27 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                 }
                 let fname = field.file_name().unwrap_or("image.png").to_string();
                 match field.bytes().await {
-                    Ok(data) if !data.is_empty() => uploads.push((fname, data.to_vec())),
-                    Ok(_) => {}
+                    Ok(data) => uploads.push((fname, data.to_vec())),
                     Err(e) => {
-                        return api_error(
-                            StatusCode::BAD_REQUEST,
-                            format!("failed to read uploaded image `{fname}`: {e}"),
+                        return multipart_error_response(
+                            e,
+                            MAX_BATCH_UPLOAD_MIB,
+                            &format!("failed to read uploaded image `{fname}`"),
                         );
                     }
                 }
             }
-            "recipe" => {
-                if let Ok(text) = field.text().await {
-                    recipe_raw = Some(text);
-                }
-            }
-            "format" => {
-                if let Ok(text) = field.text().await {
-                    format_raw = Some(text);
-                }
-            }
-            "quality" => {
-                if let Ok(text) = field.text().await
-                    && let Ok(q) = text.trim().parse::<u8>()
-                {
-                    quality = q.clamp(1, 100);
-                }
-            }
-            "target_kb" => {
-                if let Ok(text) = field.text().await
-                    && !text.trim().is_empty()
-                {
-                    target_kb_raw = Some(text.trim().to_string());
-                }
-            }
             _ => {
-                if let Ok(text) = field.text().await {
-                    audit_form.capture(&name, &text);
+                let text = match read_text(field, MAX_BATCH_UPLOAD_MIB).await {
+                    Ok(text) => text,
+                    Err(response) => return response,
+                };
+                match name.as_str() {
+                    "recipe" => recipe_raw = Some(text),
+                    "format" => format_raw = Some(text),
+                    "quality" => quality_raw = Some(text),
+                    "target_kb" => target_kb_raw = Some(text),
+                    _ => audit_form.capture(&name, &text),
                 }
             }
         }
@@ -593,6 +637,11 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
             "upload at least one image in the `images` multipart field".into(),
         );
     }
+
+    let quality = match parse_quality_str(quality_raw.as_deref()) {
+        Ok(q) => q,
+        Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
+    };
 
     let target_max_bytes = match parse_target_kb_str(target_kb_raw.as_deref()) {
         Ok(v) => v,
@@ -745,7 +794,7 @@ async fn audit_handler(mut multipart: Multipart) -> Response {
 
     while let Some(field) = match multipart.next_field().await {
         Ok(f) => f,
-        Err(e) => return api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")),
+        Err(e) => return multipart_error_response(e, MAX_BATCH_UPLOAD_MIB, "invalid multipart"),
     } {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
@@ -759,21 +808,20 @@ async fn audit_handler(mut multipart: Multipart) -> Response {
                 }
                 let fname = field.file_name().unwrap_or("image.png").to_string();
                 match field.bytes().await {
-                    Ok(data) if !data.is_empty() => uploads.push((fname, data.to_vec())),
-                    Ok(_) => {}
+                    Ok(data) => uploads.push((fname, data.to_vec())),
                     Err(e) => {
-                        return api_error(
-                            StatusCode::BAD_REQUEST,
-                            format!("failed to read uploaded image `{fname}`: {e}"),
+                        return multipart_error_response(
+                            e,
+                            MAX_BATCH_UPLOAD_MIB,
+                            &format!("failed to read uploaded image `{fname}`"),
                         );
                     }
                 }
             }
-            _ => {
-                if let Ok(text) = field.text().await {
-                    audit_form.capture(&name, &text);
-                }
-            }
+            _ => match read_text(field, MAX_BATCH_UPLOAD_MIB).await {
+                Ok(text) => audit_form.capture(&name, &text),
+                Err(response) => return response,
+            },
         }
     }
 
@@ -924,14 +972,14 @@ async fn parse_process_multipart(
     let mut image_bytes: Option<Vec<u8>> = None;
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
-    let mut quality: u8 = 90;
+    let mut quality_raw: Option<String> = None;
     let mut target_kb_raw: Option<String> = None;
     let mut filename_stem = "image".to_string();
 
     while let Some(field) = multipart
         .next_field()
         .await
-        .map_err(|e| api_error(StatusCode::BAD_REQUEST, format!("invalid multipart: {e}")))?
+        .map_err(|e| multipart_error_response(e, MAX_UPLOAD_MIB, "invalid multipart"))?
     {
         let name = field.name().unwrap_or("").to_string();
         match name.as_str() {
@@ -946,45 +994,17 @@ async fn parse_process_multipart(
                     }
                 }
                 let data = field.bytes().await.map_err(|e| {
-                    api_error(
-                        StatusCode::BAD_REQUEST,
-                        format!("failed to read image: {e}"),
-                    )
+                    multipart_error_response(e, MAX_UPLOAD_MIB, "failed to read image")
                 })?;
                 image_bytes = Some(data.to_vec());
             }
-            "recipe" => {
-                let text = field.text().await.map_err(|e| {
-                    api_error(
-                        StatusCode::BAD_REQUEST,
-                        format!("failed to read recipe: {e}"),
-                    )
-                })?;
-                recipe_raw = Some(text);
-            }
-            "format" => {
-                if let Ok(text) = field.text().await {
-                    format_raw = Some(text);
-                }
-            }
-            "quality" => {
-                if let Ok(text) = field.text().await
-                    && let Ok(q) = text.trim().parse::<u8>()
-                {
-                    quality = q.clamp(1, 100);
-                }
-            }
-            "target_kb" => {
-                if let Ok(text) = field.text().await
-                    && !text.trim().is_empty()
-                {
-                    target_kb_raw = Some(text.trim().to_string());
-                }
-            }
+            "recipe" => recipe_raw = Some(read_text(field, MAX_UPLOAD_MIB).await?),
+            "format" => format_raw = Some(read_text(field, MAX_UPLOAD_MIB).await?),
+            "quality" => quality_raw = Some(read_text(field, MAX_UPLOAD_MIB).await?),
+            "target_kb" => target_kb_raw = Some(read_text(field, MAX_UPLOAD_MIB).await?),
             "filename" => {
-                if let Ok(text) = field.text().await
-                    && !text.trim().is_empty()
-                {
+                let text = read_text(field, MAX_UPLOAD_MIB).await?;
+                if !text.trim().is_empty() {
                     filename_stem = text.trim().to_string();
                 }
             }
@@ -992,7 +1012,7 @@ async fn parse_process_multipart(
         }
     }
 
-    let image_bytes = image_bytes.filter(|b| !b.is_empty()).ok_or_else(|| {
+    let image_bytes = image_bytes.ok_or_else(|| {
         api_error(
             StatusCode::BAD_REQUEST,
             "missing `image` upload field".into(),
@@ -1012,6 +1032,9 @@ async fn parse_process_multipart(
         _ => OutputFormat::Png,
     };
 
+    let quality = parse_quality_str(quality_raw.as_deref())
+        .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
+
     let target_max_bytes = parse_target_kb_str(target_kb_raw.as_deref())
         .map_err(|msg| api_error(StatusCode::BAD_REQUEST, msg))?;
 
@@ -1023,6 +1046,41 @@ async fn parse_process_multipart(
         target_max_bytes,
         filename_stem,
     })
+}
+
+async fn read_text(
+    field: axum::extract::multipart::Field<'_>,
+    limit: usize,
+) -> Result<String, Response> {
+    field
+        .text()
+        .await
+        .map_err(|e| multipart_error_response(e, limit, "failed to read form field"))
+}
+
+fn parse_quality_str(raw: Option<&str>) -> Result<u8, String> {
+    let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(90);
+    };
+    let q = text
+        .parse::<u8>()
+        .map_err(|_| format!("invalid `quality` value `{text}`; expected integer in 1..=100"))?;
+    if !(1..=100).contains(&q) {
+        return Err(format!(
+            "invalid `quality` value `{q}`; expected integer in 1..=100"
+        ));
+    }
+    Ok(q)
+}
+
+fn multipart_error_response(err: MultipartError, max_mib: usize, context: &str) -> Response {
+    if err.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        return api_error(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("upload exceeds maximum allowed size ({max_mib} MiB)"),
+        );
+    }
+    api_error(err.status(), format!("{context}: {err}"))
 }
 
 fn parse_target_kb_str(raw: Option<&str>) -> Result<Option<usize>, String> {

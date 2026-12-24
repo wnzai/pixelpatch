@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
@@ -16,7 +16,8 @@ use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
-    EncodeOptions, OutputFormat, decode_rgba, process_bytes, process_file_with_target,
+    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes,
+    process_file_with_target,
 };
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
@@ -399,9 +400,13 @@ struct ContactSheetArgs {
 
 #[derive(Args, Debug)]
 struct SuggestArgs {
-    /// Natural-language repair intent.
-    #[arg(short, long)]
-    prompt: String,
+    /// Natural-language repair intent (positional; alternative to --prompt).
+    #[arg(value_name = "PROMPT")]
+    prompt_positional: Option<String>,
+
+    /// Natural-language repair intent (flag; mutually exclusive with positional PROMPT).
+    #[arg(short, long, value_name = "PROMPT")]
+    prompt: Option<String>,
 
     /// Optional OpenAI-compatible base URL (text-only; falls back to offline rules on error).
     #[arg(long)]
@@ -585,6 +590,44 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn check_input_extension(path: &Path) -> anyhow::Result<()> {
+    if path.extension().is_some() && !pixelpatch::batch::is_supported_image(path) {
+        bail!("unsupported input image extension: {}", path.display());
+    }
+    Ok(())
+}
+
+fn check_recipe_destination(path: &Path, input: &Path, output: &Path) -> anyhow::Result<()> {
+    // Resolve existing aliases, including a symlink to the input.
+    let resolved = |path: &Path| {
+        path.canonicalize().ok().or_else(|| {
+            let parent = path.parent()?;
+            let dir = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            Some(dir.canonicalize().ok()?.join(path.file_name()?))
+        })
+    };
+    for image in [input, output] {
+        if path == image || resolved(path).is_some_and(|p| Some(p) == resolved(image)) {
+            bail!(
+                "--save-recipe must use a different path from the image: {}",
+                path.display()
+            );
+        }
+        #[cfg(unix)]
+        if let (Ok(a), Ok(b)) = (path.metadata(), image.metadata()) {
+            use std::os::unix::fs::MetadataExt;
+            if a.dev() == b.dev() && a.ino() == b.ino() {
+                bail!("--save-recipe points to the image: {}", path.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
         bail!("input file does not exist: {}", args.input.display());
@@ -593,6 +636,13 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         bail!(
             "input path is a directory, not an image file: {} (use `pixelpatch batch` for folders)",
             args.input.display()
+        );
+    }
+    check_input_extension(&args.input)?;
+    if args.output.is_dir() {
+        bail!(
+            "output path is a directory, not a file: {}",
+            args.output.display()
         );
     }
     if args.output.exists() && !args.overwrite {
@@ -604,13 +654,32 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     validate_quality(args.quality)?;
 
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
+    if resolved.unsupported_only && args.target_kb.is_none() {
+        bail!(
+            "unsupported prompt: {}",
+            resolved.unsupported_hints.join(" ")
+        );
+    }
     for hint in &resolved.unsupported_hints {
         eprintln!("note: {hint}");
     }
     let recipe = resolved.recipe;
     if let Some(save_path) = &args.save_recipe {
-        std::fs::write(save_path, recipe.to_json_pretty()?)
-            .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
+        if save_path.is_dir() {
+            bail!(
+                "--save-recipe path is a directory, not a file: {}",
+                save_path.display()
+            );
+        }
+        if let Some(parent) = save_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).with_context(|| {
+                format!("failed to create recipe directory {}", parent.display())
+            })?;
+        }
+        // A new parent must exist before canonicalize can resolve aliases such as dir/../dir.
+        check_recipe_destination(save_path, &args.input, &args.output)?;
     }
 
     let fmt_override = args
@@ -628,11 +697,26 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         args.quality,
         target_max_bytes,
     )
-    .with_context(|| format!("failed to process {}", args.input.display()))?;
+    .map_err(|err| match err {
+        pixelpatch::error::PixelPatchError::PathIo { .. } => anyhow::Error::new(err),
+        pixelpatch::error::PixelPatchError::UnsupportedFormat(_) => {
+            anyhow::Error::new(err).context(format!("invalid output {}", args.output.display()))
+        }
+        other => {
+            anyhow::Error::new(other).context(format!("failed to process {}", args.input.display()))
+        }
+    })?;
 
+    if let Some(save_path) = &args.save_recipe {
+        std::fs::write(save_path, recipe.to_json_pretty()?)
+            .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
+    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
+        for warning in &report.warnings {
+            eprintln!("note: {warning}");
+        }
         println!(
             "Applied {} step(s) -> {}",
             report.applied_operations.len(),
@@ -678,6 +762,12 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     validate_quality(args.quality)?;
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
+    if resolved.unsupported_only && args.target_kb.is_none() {
+        bail!(
+            "unsupported prompt: {}",
+            resolved.unsupported_hints.join(" ")
+        );
+    }
     for hint in &resolved.unsupported_hints {
         eprintln!("note: {hint}");
     }
@@ -725,6 +815,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             println!("  Contact sheet: {sheet}");
         }
         for item in &summary.items {
+            if let Some(report) = &item.report {
+                for warning in &report.warnings {
+                    eprintln!("note: {}: {warning}", item.input);
+                }
+            }
             if let Some(err) = &item.error {
                 eprintln!("  [FAIL] {} -> {err}", item.input);
             }
@@ -738,7 +833,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     }
 
     if summary.failed > 0 {
-        bail!("batch completed with {} failed file(s)", summary.failed);
+        let first = summary.items.iter().find(|item| !item.ok).unwrap();
+        bail!(
+            "batch completed with {} failed file(s), first failure: {} -> {}",
+            summary.failed,
+            first.input,
+            first.output
+        );
     }
     if let (Some(threshold), Some(audit)) = (fail_on, &summary.audit)
         && threshold.triggers(audit.overall_status)
@@ -762,13 +863,41 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
         bail!("input file does not exist: {}", args.input.display());
     }
+    if args.input.is_dir() {
+        bail!(
+            "input path is a directory, not an image file: {}",
+            args.input.display()
+        );
+    }
+    check_input_extension(&args.input)?;
+    if args.output_dir.exists() && !args.output_dir.is_dir() {
+        bail!(
+            "output path is a file, not a directory: {}",
+            args.output_dir.display()
+        );
+    }
     let template = find_export_template(&args.template).with_context(|| {
         format!(
             "unknown export template `{}`; run `pixelpatch templates` to list available templates",
             args.template
         )
     })?;
-    let recipe = resolve_recipe(&args.flags).await?;
+    let resolved = resolve_recipe_with_hints(&args.flags).await?;
+    if resolved.unsupported_only {
+        bail!(
+            "unsupported prompt: {}",
+            resolved.unsupported_hints.join(" ")
+        );
+    }
+    for hint in &resolved.unsupported_hints {
+        eprintln!("note: {hint}");
+    }
+    if resolved.suggested_target_kb.is_some() {
+        bail!(
+            "export-pack cannot apply a prompt size budget to fixed template variants; use apply or batch for --target-kb"
+        );
+    }
+    let recipe = resolved.recipe;
     let (policy_id, policy, fail_on) = resolve_audit_flags(&args.audit)?;
     let summary = write_export_pack_with_audit(
         &args.input,
@@ -796,6 +925,9 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
             summary.total_duration_ms
         );
         for v in &summary.variants {
+            for warning in &v.report.warnings {
+                eprintln!("note: {}: {warning}", v.filename);
+            }
             println!(
                 "  - {:<24} {}x{}  {} B ({})",
                 v.filename, v.width, v.height, v.bytes, v.format
@@ -952,10 +1084,17 @@ fn print_audit_human(audit: &AuditSummary) {
 }
 
 fn write_json_file<T: serde::Serialize>(path: &std::path::Path, value: &T) -> anyhow::Result<()> {
+    if path.is_dir() {
+        bail!(
+            "JSON report path is a directory, not a file: {}",
+            path.display()
+        );
+    }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
     std::fs::write(path, serde_json::to_string_pretty(value)?)
         .with_context(|| format!("failed to write JSON report to {}", path.display()))?;
@@ -967,6 +1106,12 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         bail!(
             "input directory does not exist: {}",
             args.input_dir.display()
+        );
+    }
+    if args.output.is_dir() {
+        bail!(
+            "output path is a directory, not a file: {}",
+            args.output.display()
         );
     }
     if args.output.exists() && !args.overwrite {
@@ -1041,9 +1186,11 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
     if let Some(parent) = args.output.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    std::fs::write(&args.output, &sheet.encoded_png)?;
+    std::fs::write(&args.output, &sheet.encoded_png)
+        .with_context(|| format!("failed to write contact sheet to {}", args.output.display()))?;
     println!(
         "Built contact sheet ({} tiles, {}x{} grid, {}x{} px, {} B) -> {}",
         sheet.tiles,
@@ -1076,6 +1223,23 @@ fn cmd_templates(json: bool) -> anyhow::Result<()> {
 }
 
 async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
+    let prompt = match (args.prompt_positional, args.prompt) {
+        (Some(_), Some(_)) => {
+            bail!(
+                "cannot specify both a positional prompt and --prompt; pass the intent in one place only"
+            );
+        }
+        (Some(p), None) | (None, Some(p)) => p,
+        (None, None) => {
+            bail!(
+                "missing prompt: pass a natural-language intent positionally (e.g. `pixelpatch suggest \"小红书封面 3:4\"`) or via --prompt"
+            );
+        }
+    };
+    if prompt.trim().is_empty() {
+        bail!("prompt must not be empty");
+    }
+
     let ai_cfg = if let Some(url) = args.ai_url {
         Some(AiEndpointConfig {
             base_url: url,
@@ -1088,9 +1252,21 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
         AiEndpointConfig::from_env()
     };
 
-    let suggestion = suggest_recipe(&args.prompt, None, ai_cfg.as_ref()).await;
+    let suggestion = suggest_recipe(&prompt, None, ai_cfg.as_ref()).await;
 
     if let Some(out_path) = &args.output {
+        if out_path.is_dir() {
+            bail!(
+                "output path is a directory, not a file: {}",
+                out_path.display()
+            );
+        }
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create directory {}", parent.display()))?;
+        }
         std::fs::write(out_path, suggestion.recipe.to_json_pretty()?).with_context(|| {
             format!("failed to write suggested recipe to {}", out_path.display())
         })?;
@@ -1158,8 +1334,10 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
     }
     let bytes =
         std::fs::read(&input).with_context(|| format!("failed to read {}", input.display()))?;
+    check_input_extension(&input)?;
     let (img, fmt) = decode_rgba(&bytes)
         .with_context(|| format!("failed to decode image {}", input.display()))?;
+    let animated = is_animated_image(&bytes, fmt);
     let stats = compute_image_stats(&img, bytes.len());
     if json {
         println!("{}", serde_json::to_string_pretty(&stats)?);
@@ -1170,6 +1348,9 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
             fmt.map(|f| format!("{f:?}"))
                 .unwrap_or_else(|| "Unknown".into())
         );
+        if animated {
+            println!("Animated   : yes (first frame inspected)");
+        }
         println!("Dimensions : {}x{}", stats.width, stats.height);
         println!("Size       : {} bytes", stats.bytes);
         println!("Has alpha  : {}", stats.has_alpha);
@@ -1183,13 +1364,21 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
 }
 
 fn cmd_sample(output: PathBuf, width: u32, height: u32) -> anyhow::Result<()> {
+    if output.is_dir() {
+        bail!(
+            "output path is a directory, not a file: {}",
+            output.display()
+        );
+    }
     let bytes = generate_sample_png_bytes(width, height)?;
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    std::fs::write(&output, &bytes)?;
+    std::fs::write(&output, &bytes)
+        .with_context(|| format!("failed to write sample PNG to {}", output.display()))?;
     println!(
         "Generated deterministic sample PNG ({}x{}, {} bytes) at {}",
         width,
@@ -1204,23 +1393,17 @@ struct ResolvedRecipe {
     recipe: Recipe,
     suggested_target_kb: Option<u64>,
     unsupported_hints: Vec<String>,
-}
-
-async fn resolve_recipe(flags: &RecipeFlags) -> anyhow::Result<Recipe> {
-    let resolved = resolve_recipe_with_hints(flags).await?;
-    for hint in &resolved.unsupported_hints {
-        eprintln!("note: {hint}");
-    }
-    Ok(resolved.recipe)
+    unsupported_only: bool,
 }
 
 async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<ResolvedRecipe> {
     let mut suggested_target_kb = None;
     let mut unsupported_hints = Vec::new();
+    let mut prompt_unsupported_only = false;
     let mut recipe = if let Some(path) = &flags.recipe {
         let raw = std::fs::read_to_string(path)
             .with_context(|| format!("failed to read recipe {}", path.display()))?;
-        Recipe::from_json_str(&raw)?
+        Recipe::from_json_str(&raw).with_context(|| format!("invalid recipe {}", path.display()))?
     } else if let Some(preset_id) = &flags.preset {
         let preset = find_preset(preset_id).with_context(|| {
             format!(
@@ -1229,13 +1412,33 @@ async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<Resolv
         })?;
         preset.recipe
     } else if let Some(prompt) = &flags.prompt {
+        if prompt.trim().is_empty() {
+            bail!("--prompt must not be empty");
+        }
         let suggestion = suggest_recipe(prompt, None, None).await;
         suggested_target_kb = suggestion.suggested_target_kb;
         unsupported_hints = suggestion.unsupported_hints;
+        prompt_unsupported_only = suggestion.matched_intents.is_empty()
+            && suggestion.recipe.operations.is_empty()
+            && suggestion.suggested_target_kb.is_none()
+            && !unsupported_hints.is_empty();
         suggestion.recipe
     } else {
         Recipe::default()
     };
+
+    let has_manual_ops = flags.crop.is_some()
+        || flags.center_crop.is_some()
+        || flags.resize.is_some()
+        || flags.auto_level.is_some()
+        || flags.exposure.is_some()
+        || flags.brightness.is_some()
+        || flags.grayscale
+        || flags.contrast.is_some()
+        || flags.temperature.is_some()
+        || flags.saturation.is_some()
+        || flags.sharpen.is_some()
+        || flags.pad_square.is_some();
 
     if flags.keep_metadata {
         recipe.strip_metadata = false;
@@ -1262,6 +1465,11 @@ async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<Resolv
     if let Some(spec) = &flags.resize {
         let fit = parse_resize_fit(&flags.fit)?;
         let (w, h) = parse_resize_spec(spec)?;
+        if flags.prompt.is_some() {
+            recipe
+                .operations
+                .retain(|op| !matches!(op, Operation::Resize { .. }));
+        }
         recipe.operations.push(Operation::Resize {
             width: w,
             height: h,
@@ -1311,6 +1519,7 @@ async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<Resolv
         recipe,
         suggested_target_kb,
         unsupported_hints,
+        unsupported_only: prompt_unsupported_only && !has_manual_ops,
     })
 }
 

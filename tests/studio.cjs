@@ -1,0 +1,145 @@
+// Run with Node and Playwright Chromium against a release build.
+const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
+const { spawn } = require("node:child_process");
+const { once } = require("node:events");
+const assert = require("node:assert/strict");
+
+async function check(page, url) {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.on("console", message => {
+    if (message.type() === "error") errors.push(message.text());
+  });
+  page.setDefaultTimeout(10000);
+  await page.goto(url + "?theme=dark");
+  const el = id => page.locator("#" + id);
+  const tab = name => page.locator('[data-tab="' + name + '"]');
+  const dims = () => el("metricDims").innerText();
+  const suggest = async prompt => {
+    await el("intentInput").fill(prompt);
+    await el("suggestBtn").click();
+    await el("suggestionBox").waitFor();
+  };
+  await page.locator(".preset-item").first().waitFor({state: "attached"});
+  await el("sampleBtn").click();
+  await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "APPLIED");
+  await suggest("证件照换蓝底");
+  const hint = await el("suggestionHints").innerText();
+  assert.ok(hint && !(await el("suggestionRationale").innerText()).includes(hint));
+  const contrast = await el("suggestionHints").evaluate(node => {
+    const luminance = color => color.match(/\d+/g).map(c => {
+      const v = c / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    }).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const style = getComputedStyle(node);
+    return [style.backgroundColor, getComputedStyle(document.body).backgroundColor].map(bg =>
+      (luminance(style.color) + 0.05) / (luminance(bg) + 0.05));
+  });
+  console.log("WARN contrast", contrast);
+  assert.ok(contrast.every(value => value >= 4.5));
+  await page.keyboard.press("Escape");
+  assert.ok(await el("suggestionBox").isHidden());
+  await suggest("小红书封面 3:4");
+  const before = await dims();
+  const response = page.waitForResponse(r => r.url().endsWith("/api/process"));
+  const immediate = await el("applySuggestionBtn").evaluate(button => {
+    button.click();
+    return [document.querySelector("#applyStateBadge").textContent, document.querySelector("#metricDims").textContent];
+  });
+  assert.equal(immediate[0], "RUNNING");
+  const report = (await (await response).json()).report;
+  assert.deepEqual([report.after.width, report.after.height], [1080, 1440]);
+  await page.waitForFunction(() => document.querySelector("#metricDims").textContent.includes("1080×1440"));
+  console.log("Dimensions", before, immediate, report.after.width, report.after.height, await dims());
+  assert.equal(await el("afterImg").evaluate(async img => {
+    await img.decode();
+    return img.naturalWidth;
+  }), 1080);
+  await el("aiSettingsBtn").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  assert.ok(await el("aiDrawer").isHidden());
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "suggestBtn");
+  await page.setViewportSize({width: 390, height: 844});
+  for (const item of await page.locator('[role="tab"]:not([data-surface="batch"])').all()) {
+    await item.click();
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    console.log("tab", await item.innerText(), overflow);
+    assert.equal(overflow, 0);
+  }
+  await page.locator('[data-surface="batch"]').click();
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+  await page.locator('[data-surface="single"]').click();
+  await tab("adjust").click();
+  await page.setViewportSize({width: 1440, height: 900});
+  await suggest("压到 500kb");
+  await el("applySuggestionBtn").click();
+  assert.equal(await el("ctrlTargetKb").inputValue(), "500");
+  assert.equal(await el("exportFormat").inputValue(), "jpeg");
+  await suggest("提亮");
+  await el("applySuggestionBtn").click();
+  assert.equal(await el("ctrlTargetKb").inputValue(), "");
+  await el("undoBtn").click();
+  assert.equal(await el("ctrlTargetKb").inputValue(), "500");
+  await el("redoBtn").click();
+  assert.equal(await el("ctrlTargetKb").inputValue(), "");
+
+  const original = await el("recipeJsonArea").inputValue();
+  await el("ctrlExposure").evaluate(input => {
+    input.value = "1";
+    input.dispatchEvent(new Event("input", {bubbles: true}));
+    document.querySelector("#undoBtn").click();
+  });
+  assert.equal(await el("recipeJsonArea").inputValue(), original);
+  await el("redoBtn").click();
+  assert.equal(await el("ctrlExposure").inputValue(), "1");
+  await el("ctrlExposure").focus();
+  await page.keyboard.press("ArrowRight");
+  await tab("presets").click();
+  await page.locator(".preset-item").first().click();
+  const preset = JSON.parse(await el("recipeJsonArea").inputValue());
+  await tab("adjust").click();
+  await el("ctrlContrast").focus();
+  await page.keyboard.press("ArrowRight");
+  const latest = await el("recipeJsonArea").inputValue();
+  const unchanged = ops => ops.filter(op => op.op !== "contrast");
+  assert.deepEqual(unchanged(JSON.parse(latest).operations), unchanged(preset.operations));
+  await page.evaluate(() => {
+    for (let i = 0; i < 3; i++) document.querySelector("#undoBtn").click();
+    for (let i = 0; i < 3; i++) document.querySelector("#redoBtn").click();
+  });
+  assert.equal(await el("recipeJsonArea").inputValue(), latest);
+  await el("exportFormat").selectOption("jpeg");
+  const download = page.waitForEvent("download");
+  await page.route("**/api/export", async route => {
+    await el("exportFormat").selectOption("png");
+    await route.continue();
+  });
+  await el("exportBtn").click();
+  const file = await download;
+  console.log("download", file.suggestedFilename(), errors);
+  assert.match(file.suggestedFilename(), /\.jpg$/);
+  const data = require("node:fs").readFileSync(await file.path());
+  assert.equal(data.subarray(0, 2).toString("hex"), "ffd8");
+  await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "APPLIED");
+  assert.deepEqual(errors, []);
+}
+
+async function main() {
+  const server = spawn(process.argv[2] || "target/release/pixelpatch", ["serve", "--port", "0"]);
+  let browser;
+  try {
+    const [data] = await once(server.stdout, "data");
+    const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+    browser = await chromium.launch({headless: true});
+    await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
+  } finally {
+    await browser?.close();
+    server.kill();
+  }
+}
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

@@ -53,16 +53,23 @@
 
 html {
   scroll-behavior: smooth;
+  max-width: 100%;
 }
 
 body {
   margin: 0;
+  max-width: 100%;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
   font-size: 15px;
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
 }
 
 a {
@@ -80,6 +87,15 @@ input:focus-visible {
 
 code, pre {
   font-family: var(--font-mono);
+}
+
+p code, li code, figcaption code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+section[id] {
+  scroll-margin-top: 72px;
 }
 
 .skip-link {
@@ -121,15 +137,16 @@ code, pre {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 12px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   font-weight: 650;
   letter-spacing: -0.02em;
+  min-width: 0;
 }
 
 .brand-mark-svg {
@@ -145,6 +162,7 @@ code, pre {
   border: 1px solid var(--border);
   padding: 2px 6px;
   border-radius: 4px;
+  flex-shrink: 0;
 }
 
 .nav-links {
@@ -168,6 +186,7 @@ code, pre {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .btn-solid, .btn-outline, .theme-btn, .lang-btn {
@@ -258,6 +277,12 @@ code, pre {
   margin-bottom: 40px;
 }
 
+.hero-copy,
+.hero-spec {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .eyebrow {
   display: inline-flex;
   align-items: center;
@@ -272,6 +297,8 @@ code, pre {
   padding: 5px 11px;
   border-radius: 999px;
   margin-bottom: 18px;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 .dot {
@@ -284,10 +311,11 @@ code, pre {
 
 .hero h1 {
   margin: 0 0 16px;
-  font-size: clamp(2.65rem, 6vw, 4.4rem);
+  font-size: clamp(2.4rem, 6vw, 4.4rem);
   line-height: 1.03;
   letter-spacing: -0.042em;
   font-weight: 750;
+  overflow-wrap: break-word;
 }
 
 .lead {
@@ -295,6 +323,7 @@ code, pre {
   font-size: 16.5px;
   color: var(--ink-secondary);
   max-width: 640px;
+  overflow-wrap: break-word;
 }
 
 /* Install Widget */
@@ -302,6 +331,7 @@ code, pre {
   margin-bottom: 20px;
   max-width: 680px;
   width: 100%;
+  min-width: 0;
 }
 
 .install-tabs {
@@ -313,6 +343,7 @@ code, pre {
   padding: 3px;
   border-radius: var(--radius-sm);
   flex-wrap: wrap;
+  max-width: 100%;
 }
 
 .tab-btn {
@@ -347,16 +378,21 @@ code, pre {
   color: var(--code-fg);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
-  padding: 11px 14px;
+  padding: 11px 12px;
+  width: 100%;
+  max-width: 100%;
   overflow: hidden;
 }
 
 .install-box code {
+  display: block;
   font-size: 12.5px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   white-space: nowrap;
   flex: 1 1 auto;
   min-width: 0;
+  padding-bottom: 2px;
 }
 
 .copy-btn {
@@ -380,6 +416,7 @@ code, pre {
   margin: 7px 0 0;
   font-size: 12px;
   color: var(--ink-muted);
+  overflow-wrap: anywhere;
 }
 
 .hero-links {
@@ -431,6 +468,8 @@ code, pre {
 /* Studio Window Frame */
 .studio-frame {
   margin: 0;
+  width: 100%;
+  max-width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   overflow: hidden;
@@ -440,16 +479,17 @@ code, pre {
 
 .frame-chrome {
   min-height: 42px;
-  padding: 6px 12px;
+  padding: 8px 12px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-muted);
+  max-width: 100%;
 }
 
 .chrome-left, .chrome-right {
@@ -457,6 +497,7 @@ code, pre {
   align-items: center;
   gap: 10px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .chrome-dots {
@@ -480,25 +521,36 @@ code, pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .shot-tabs {
-  display: inline-flex;
+  display: flex;
+  align-items: center;
   background: var(--surface-alt);
   border: 1px solid var(--border);
   border-radius: 5px;
   padding: 2px;
   gap: 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.shot-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .shot-tab {
+  flex: 0 0 auto;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-secondary);
   font-family: var(--font-sans);
   font-size: 11.5px;
   font-weight: 550;
-  padding: 3px 9px;
+  padding: 4px 10px;
   border-radius: 4px;
   cursor: pointer;
   white-space: nowrap;
@@ -525,11 +577,15 @@ code, pre {
 
 .frame-media {
   background: var(--bg);
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
 }
 
 .studio-frame img {
   display: block;
   width: 100%;
+  max-width: 100%;
   height: auto;
 }
 
@@ -539,6 +595,7 @@ code, pre {
   background: var(--surface);
   font-size: 12.5px;
   color: var(--ink-secondary);
+  overflow-wrap: break-word;
 }
 
 /* Sections */
@@ -564,11 +621,16 @@ code, pre {
   margin-bottom: 28px;
 }
 
+.section-head-split > * {
+  min-width: 0;
+}
+
 .section-head-inline {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 12px 16px;
   margin-bottom: 20px;
 }
 
@@ -583,15 +645,17 @@ code, pre {
 
 .section h2 {
   margin: 0 0 8px;
-  font-size: clamp(1.65rem, 3.3vw, 2.25rem);
+  font-size: clamp(1.55rem, 3.3vw, 2.25rem);
   letter-spacing: -0.032em;
   line-height: 1.14;
+  overflow-wrap: break-word;
 }
 
 .section-sub {
   margin: 0;
   color: var(--ink-secondary);
   font-size: 14.5px;
+  overflow-wrap: break-word;
 }
 
 /* Interactive Before/After Slider */
@@ -603,6 +667,8 @@ code, pre {
 }
 
 .compare-stage-card {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--mat);
@@ -615,6 +681,7 @@ code, pre {
 .compare-stage {
   position: relative;
   width: 100%;
+  max-width: 100%;
   aspect-ratio: 3 / 2;
   border-radius: 8px;
   overflow: hidden;
@@ -673,25 +740,25 @@ code, pre {
 
 .compare-tag {
   position: absolute;
-  top: 12px;
+  top: 10px;
   z-index: 4;
   font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.04em;
-  padding: 4px 8px;
+  padding: 3px 7px;
   border-radius: 4px;
   pointer-events: none;
 }
 
 .tag-left {
-  left: 12px;
+  left: 10px;
   background: rgba(10, 10, 10, 0.72);
   color: #ffffff;
 }
 
 .tag-right {
-  right: 12px;
+  right: 10px;
   background: #0a0a0a;
   color: #ffffff;
 }
@@ -708,6 +775,8 @@ code, pre {
 }
 
 .compare-sidebar {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -717,10 +786,13 @@ code, pre {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .preset-card {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   text-align: left;
   background: var(--bg);
   border: 1px solid var(--border);
@@ -749,23 +821,27 @@ code, pre {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .preset-card-top code {
   font-size: 12.5px;
   font-weight: 650;
+  overflow-wrap: anywhere;
 }
 
 .preset-ms {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-muted);
+  flex-shrink: 0;
 }
 
 .preset-desc {
   font-size: 12.5px;
   color: var(--ink-secondary);
   line-height: 1.4;
+  overflow-wrap: break-word;
 }
 
 .compare-telemetry {
@@ -777,6 +853,8 @@ code, pre {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tel-grid {
@@ -797,7 +875,7 @@ code, pre {
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 650;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .tel-cmd {
@@ -806,33 +884,34 @@ code, pre {
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .tel-cmd code {
+  display: block;
+  max-width: 100%;
   font-size: 11.5px;
   background: var(--surface);
   border: 1px solid var(--border);
   padding: 7px 9px;
   border-radius: 5px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   white-space: nowrap;
 }
 
-/* Device Showcase */
-.device-showcase {
+/* Device Showcase (2 Mac Desktop + 3 iPhone Mobile) */
+.device-mac-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
-  gap: 20px;
-  align-items: start;
-}
-
-.device-col-mac {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-bottom: 20px;
 }
 
 .device-card {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -845,6 +924,7 @@ code, pre {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -855,14 +935,16 @@ code, pre {
   height: auto;
 }
 
-.device-col-phones {
+.device-phones-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
 }
 
 .phone-card {
   margin: 0;
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
@@ -892,6 +974,7 @@ code, pre {
   flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 20px;
+  max-width: 100%;
 }
 
 .pill-btn {
@@ -904,6 +987,9 @@ code, pre {
   border-radius: var(--radius-sm);
   cursor: pointer;
   text-align: left;
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
   transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
 }
 
@@ -933,6 +1019,7 @@ code, pre {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .flow-step {
@@ -946,6 +1033,7 @@ code, pre {
   font-size: 15px;
   font-weight: 600;
   line-height: 1.4;
+  overflow-wrap: break-word;
 }
 
 .flow-meta {
@@ -975,6 +1063,7 @@ code, pre {
   margin: 0;
   font-size: 13px;
   color: var(--ink-secondary);
+  overflow-wrap: break-word;
 }
 
 .flow-cli {
@@ -984,6 +1073,8 @@ code, pre {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .mono-label {
@@ -1000,7 +1091,9 @@ code, pre {
   padding: 6px 8px;
   border-radius: 4px;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   display: block;
+  max-width: 100%;
 }
 
 .code-block {
@@ -1013,6 +1106,8 @@ code, pre {
   font-size: 11.5px;
   line-height: 1.45;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  max-width: 100%;
   flex: 1;
 }
 
@@ -1032,6 +1127,7 @@ code, pre {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 5px;
+  overflow-wrap: anywhere;
 }
 
 .flow-guarantee {
@@ -1045,7 +1141,9 @@ code, pre {
 /* Benchmarks Table */
 .table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -1081,14 +1179,17 @@ code, pre {
   border-bottom: none;
 }
 
-/* Privacy Grid */
+/* Privacy Grid & Honest Boundary Figure */
 .privacy-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+  align-items: start;
 }
 
 .privacy-card {
+  min-width: 0;
+  max-width: 100%;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 24px;
@@ -1114,6 +1215,27 @@ code, pre {
   color: var(--ink);
 }
 
+.honest-figure {
+  margin: 18px 0 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.honest-figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.honest-figure figcaption {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--ink-secondary);
+}
+
 /* Star History & Related Projects */
 .stars-grid {
   display: grid;
@@ -1122,15 +1244,23 @@ code, pre {
   align-items: start;
 }
 
+.stars-main,
+.ecosystem-col {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .star-chart-card {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 240px;
+  min-height: 220px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface);
   padding: 16px;
+  max-width: 100%;
+  overflow: hidden;
   transition: border-color 120ms ease;
 }
 
@@ -1184,6 +1314,7 @@ code, pre {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-muted);
+  flex-shrink: 0;
 }
 
 .eco-item p {
@@ -1218,7 +1349,7 @@ code, pre {
 .footer-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 18px;
+  gap: 16px;
 }
 
 .footer-links a:hover {
@@ -1232,7 +1363,8 @@ code, pre {
   .hero-grid,
   .section-head-split,
   .compare-layout,
-  .device-showcase,
+  .device-mac-row,
+  .device-phones-row,
   .flow-grid,
   .privacy-grid,
   .stars-grid {
@@ -1243,52 +1375,63 @@ code, pre {
   }
 }
 
-@media (max-width: 560px) {
+@media (max-width: 600px) {
   .container {
-    padding: 0 16px;
+    padding: 0 14px;
   }
   .nav-inner {
     padding: 8px 0;
     flex-wrap: wrap;
     gap: 8px;
   }
+  .nav-actions {
+    gap: 6px;
+  }
   .btn-solid, .btn-outline, .theme-btn, .lang-btn {
     height: 30px;
     padding: 0 9px;
     font-size: 12px;
   }
+  .btn-lg {
+    height: 36px;
+    padding: 0 13px;
+    font-size: 13px;
+  }
   .hero {
-    padding: 32px 0 44px;
+    padding: 28px 0 42px;
+  }
+  .lead {
+    font-size: 15px;
   }
   .section {
-    padding: 46px 0;
+    padding: 44px 0;
   }
   .frame-chrome {
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
+    padding: 8px 10px;
+  }
+  .chrome-left {
+    width: 100%;
   }
   .chrome-right {
     width: 100%;
   }
   .shot-tabs {
     width: 100%;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .shot-tab {
-    text-align: center;
-    font-size: 10.5px;
-    padding: 4px;
+  .compare-stage-card {
+    padding: 8px;
   }
-  .device-col-phones {
-    grid-template-columns: minmax(0, 1fr);
+  .preset-card {
+    padding: 10px 12px;
   }
-  .tel-grid {
-    grid-template-columns: minmax(0, 1fr);
+  .privacy-card {
+    padding: 18px 14px;
   }
-  .pill-btn {
-    max-width: 100%;
-    white-space: normal;
-    word-break: break-word;
+  .star-chart-card {
+    padding: 10px;
+    min-height: 160px;
   }
 }

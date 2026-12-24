@@ -8,21 +8,21 @@
       "nav.benchmarks": "Benchmarks",
       "nav.privacy": "Privacy",
       "nav.releases": "Releases",
-      "hero.eyebrow": "PURE RUST · 5.55 MiB BINARY · ZERO PIXEL UPLOADS",
+      "hero.eyebrow": "PURE RUST · 5.76 MiB BINARY · ZERO PIXEL UPLOADS",
       "hero.title": "AI suggests.<br />Rust applies.",
       "hero.lead":
-        "Turn raw product shots, dim document photos, and wide portraits into delivery-ready assets in milliseconds. Draft recipes offline in English or 中文, audit deliverables against byte/upscale/EXIF gates, and run every pixel locally on 127.0.0.1.",
-      "hero.download": "Download v0.3.1",
+        "Turn raw product shots, dim document photos, and wide portraits into delivery-ready assets in milliseconds. Paste via ⌘V or drop files locally, draft EN/中文 recipes with target-KB size budgets and EXIF auto-orientation, and run every pixel on 127.0.0.1.",
+      "hero.download": "Download v0.4.0",
       "hero.tryCompare": "Inspect Real Outputs",
       "hero.docs": "Docs",
       "spec.binaryK": "Binary",
       "spec.binaryD": "CLI + embedded Studio + audit engine",
       "spec.speedK": "1080p Pipeline",
-      "spec.speedD": "Median wall time · 68.8 MiB peak RSS",
+      "spec.speedD": "marketplace-square median · 88.4 MiB RSS",
       "spec.auditK": "Read-Only Audit",
       "spec.auditD": "EXIF, byte budget & upscale CI gate",
       "spec.privacyK": "Network",
-      "spec.privacyD": "127.0.0.1 memory · EXIF stripped",
+      "spec.privacyD": "127.0.0.1 memory · EXIF auto-rotated & stripped",
       "shot.demo": "Live Workflow",
       "shot.workbench": "Desktop Light",
       "shot.dark": "Desktop Dark",
@@ -44,25 +44,26 @@
       "devices.kicker": "EMBEDDED ZERO-UPLOAD STUDIO",
       "devices.title": "Desktop precision, mobile-ready layout",
       "devices.sub":
-        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Same Rust engine on desktop (1440px light & obsidian dark) and mobile (390px)—zero bundlers, zero external CDNs.",
+        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Same Rust engine on desktop (1440px light & obsidian dark) and mobile (390px)—including 3:4 crop + target-KB compression and live audit gates.",
       "devices.macLight": "macOS Desktop · Light Studio (1440px)",
       "devices.macDark": "macOS Desktop · Obsidian Dark (1440px)",
       "devices.phoneCompare": "390px Mobile · Split Compare & Telemetry",
+      "devices.phoneXhs": "390px Mobile · 3:4 Crop & Target <=500KB",
       "devices.phoneExport": "390px Mobile · Export Pack & Audit Gate",
       "pipeline.kicker": "TRANSPARENT CONTRACT",
       "pipeline.title": "Review the recipe before a single pixel changes",
       "pipeline.sub":
-        "Suggestions are always marked <code>suggested_not_applied</code>. Pick a real English or Chinese prompt below to inspect the exact offline recipe PixelPatch builds.",
+        "Suggestions are always marked <code>suggested_not_applied</code>—and unsupported requests return explicit <code>unsupported_hints</code> instead of faking results.",
       "pipeline.step1": "01 · OFFLINE INTENT PARSER",
       "pipeline.step2": "02 · VERSIONED JSON RECIPE",
       "pipeline.step3": "03 · DETERMINISTIC RUST EXECUTION",
       "pipeline.cliLabel": "CLI command",
       "pipeline.guarantee":
-        "Same input + same recipe = <strong>bit-identical output</strong>. Zero model downloads, alpha preserved for PNG/WebP, EXIF/GPS stripped by default.",
+        "Same input + same recipe = <strong>bit-identical output</strong>. EXIF auto-rotated on decode, alpha preserved for PNG/WebP, EXIF/GPS stripped by default.",
       "bench.kicker": "MEASURED PERFORMANCE",
-      "bench.title": "Sub-120ms 1080p pipelines in a 5.55 MiB binary",
+      "bench.title": "Sub-130ms 1080p pipelines in a 5.76 MiB binary",
       "bench.sub":
-        "Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.3.1 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.",
+        "Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.4.0 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.",
       "bench.thWorkload": "Workload",
       "bench.thIO": "Input → Output",
       "bench.thSize": "Size Delta",
@@ -71,21 +72,23 @@
       "privacy.kicker": "PRIVACY & SECURITY",
       "privacy.title": "Your photos never leave localhost",
       "privacy.p1":
-        "<strong>Zero pixel uploads:</strong> All decoding, pixel transforms, metrics, and encoding run in local Rust memory.",
+        "<strong>Zero pixel uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in local Rust memory.",
       "privacy.p2":
         "<strong>Metadata stripped by default:</strong> Re-encoding removes EXIF, GPS, camera serials, IPTC, and PNG <code>tEXt</code> chunks unless <code>--keep-metadata</code> is used on pass-through files.",
       "privacy.p3":
         "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.",
       "privacy.p4":
-        "<strong>Checksum-verified installs:</strong> Every GitHub Release publishes per-archive <code>.sha256</code> files and a combined <code>checksums.txt</code>.",
+        "<strong>Strict input safety:</strong> Mutual exclusion of <code>--recipe</code>/<code>--preset</code>/<code>--prompt</code>, explicit errors on unsupported extensions, and SHA-256 verified releases.",
       "scope.kicker": "HONEST SCOPE & LIMITATIONS",
       "scope.title": "Clear boundaries, no hype",
       "scope.s1":
-        "<strong>Not a generative or layer suite:</strong> PixelPatch is a focused deterministic pipeline—no diffusion synthesis, background matting, layer masks, or PSD editing.",
+        "<strong>Honest <code>unsupported_hints</code>:</strong> Ask for AI portrait matting or blue ID-photo background replacement (<code>证件照换蓝底</code>) and PixelPatch clearly explains what it does not do instead of fabricating edits.",
       "scope.s2":
         "<strong>Lossless WebP output:</strong> WebP export uses pure-Rust <code>image-webp</code> lossless encoding to stay C-toolchain-free.",
       "scope.s3":
         "<strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.",
+      "scope.figCap":
+        "Real Studio response to <code>证件照换蓝底</code>: explicit <code>unsupported_hints</code> notice, disabled Apply button, untouched pixels.",
       "stars.kicker": "OPEN SOURCE MOMENTUM",
       "stars.title": "Star History",
       "stars.cta": "Star on GitHub",
@@ -110,21 +113,21 @@
       "nav.benchmarks": "实测性能",
       "nav.privacy": "隐私边界",
       "nav.releases": "版本下载",
-      "hero.eyebrow": "纯 RUST · 5.55 MiB 单二进制 · 图片 100% 零上传",
+      "hero.eyebrow": "纯 RUST · 5.76 MiB 单二进制 · 图片 100% 零上传",
       "hero.title": "AI 给配方，<br />Rust 做像素。",
       "hero.lead":
-        "毫秒级将发灰商品图、暗淡文档拍图和宽幅人像修成可交付素材。中英文离线解析自然语言配方，自带体积/放大/EXIF 交付门禁，所有像素仅在 127.0.0.1 本机内存执行。",
-      "hero.download": "下载 v0.3.1",
+        "毫秒级将发灰商品图、暗淡文档拍图和宽幅人像修成可交付素材。支持 ⌘V 剪贴板粘贴与拖图、离线中英文意图、目标体积压缩（--target-kb）与 EXIF 方向自动旋正，所有像素仅在 127.0.0.1 本机内存执行。",
+      "hero.download": "下载 v0.4.0",
       "hero.tryCompare": "查看真实前后对比",
       "hero.docs": "中文文档",
       "spec.binaryK": "单二进制体积",
       "spec.binaryD": "内嵌 CLI + Web 工作台 + 质检引擎",
       "spec.speedK": "1080p 管线耗时",
-      "spec.speedD": "5 次中位数 · 峰值内存 68.8 MiB",
+      "spec.speedD": "电商白底方图中位数 · 峰值 88.4 MiB",
       "spec.auditK": "独立只读审计",
       "spec.auditD": "EXIF / 体积预算 / 放大风险门禁",
       "spec.privacyK": "外网像素上传",
-      "spec.privacyD": "127.0.0.1 本地内存 · 默认剥离 EXIF",
+      "spec.privacyD": "127.0.0.1 本地内存 · EXIF 自动旋正并剥离",
       "shot.demo": "真实操作演示",
       "shot.workbench": "桌面亮色",
       "shot.dark": "桌面暗色",
@@ -146,25 +149,26 @@
       "devices.kicker": "内嵌零上传本地工作台",
       "devices.title": "桌面端精密掌控，移动端顺畅可用",
       "devices.sub":
-        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。桌面端（1440px 亮/暗双色）与移动端（390px）共用同一套纯 Rust 引擎，无前端构建链、无外部 CDN。",
+        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。桌面端（1440px 亮/暗双色）与移动端（390px）共用同一套纯 Rust 引擎，覆盖 3:4 裁切 + 目标体积压缩与质量门禁。",
       "devices.macLight": "macOS 桌面端 · 亮色工作台 (1440px)",
       "devices.macDark": "macOS 桌面端 · 黑曜石暗色 (1440px)",
       "devices.phoneCompare": "390px 移动端 · 分屏对比与遥测",
+      "devices.phoneXhs": "390px 移动端 · 3:4 裁切与 <=500KB 压缩",
       "devices.phoneExport": "390px 移动端 · 导出包与质量门禁",
       "pipeline.kicker": "透明可控的配方协议",
       "pipeline.title": "改任何一个像素前，先看清完整配方",
       "pipeline.sub":
-        "所有建议均显式标记 <code>suggested_not_applied</code>。点击下方真实中英文意图，查看离线规则引擎生成的确定性 JSON 配方。",
+        "所有建议均显式标记 <code>suggested_not_applied</code>；遇到不支持的能力会诚实返回 <code>unsupported_hints</code>，绝不硬编或胡改。",
       "pipeline.step1": "01 · 离线自然语言意图解析",
       "pipeline.step2": "02 · 版本化 JSON 配方",
       "pipeline.step3": "03 · 纯 RUST 确定性像素执行",
       "pipeline.cliLabel": "对应 CLI 命令",
       "pipeline.guarantee":
-        "相同输入 + 相同配方 = <strong>比特级一致输出</strong>。无需下载模型权重，PNG/WebP 保留透明通道，默认剥离 EXIF/GPS。",
+        "相同输入 + 相同配方 = <strong>比特级一致输出</strong>。解码自动按 EXIF 旋正，PNG/WebP 保留透明通道，默认剥离 EXIF/GPS。",
       "bench.kicker": "CARGO 实测性能与内存",
-      "bench.title": "5.55 MiB 二进制，1080p 管线 120ms 内完成",
+      "bench.title": "5.76 MiB 二进制，1080p 管线 130ms 内完成",
       "bench.sub":
-        "使用 <code>python3 scripts/benchmark.py</code> 在 Apple Silicon（<code>Darwin arm64</code>、<code>rustc 1.100.1</code>）实测 <code>./target/release/pixelpatch</code> v0.3.1：1 次预热 + 5 次取中位数，峰值内存由 <code>/usr/bin/time -l</code> 测得。",
+        "使用 <code>python3 scripts/benchmark.py</code> 在 Apple Silicon（<code>Darwin arm64</code>、<code>rustc 1.100.1</code>）实测 <code>./target/release/pixelpatch</code> v0.4.0：1 次预热 + 5 次取中位数，峰值内存由 <code>/usr/bin/time -l</code> 测得。",
       "bench.thWorkload": "测试负载",
       "bench.thIO": "输入 → 输出",
       "bench.thSize": "体积变化",
@@ -173,21 +177,23 @@
       "privacy.kicker": "隐私与安全边界",
       "privacy.title": "你的照片永远停留在 localhost",
       "privacy.p1":
-        "<strong>零像素上传：</strong>所有解码、像素运算、指标统计与编码均在本机 Rust 内存中完成。",
+        "<strong>零像素上传：</strong>解码、EXIF 自动旋正、像素运算、目标体积压缩与编码均在本机 Rust 内存中完成。",
       "privacy.p2":
         "<strong>默认剥离敏感元数据：</strong>重编码自动移除 EXIF、GPS、相机序列号、IPTC 与 PNG <code>tEXt</code> 块（直通未改图时可用 <code>--keep-metadata</code> 保留）。",
       "privacy.p3":
         "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。",
       "privacy.p4":
-        "<strong>SHA-256 校验发布：</strong>每个 GitHub Release 均附带 <code>.sha256</code> 与汇总 <code>checksums.txt</code>。",
+        "<strong>严格输入防护：</strong><code>--recipe</code>/<code>--preset</code>/<code>--prompt</code> 互斥校验、不支持扩展名显式报错、全平台 SHA-256 校验发布。",
       "scope.kicker": "清晰的能力边界",
-      "scope.title": "不做噱头，诚实说明范围",
+      "scope.title": "不吹牛，诚实说明范围",
       "scope.s1":
-        "<strong>非生成式 / 非图层软件：</strong>专注确定性像素管线，不包含文生图、AI 抠图、图层蒙版或 PSD 编辑。",
+        "<strong>诚实的 <code>unsupported_hints</code> 提示：</strong>输入 <code>证件照换蓝底</code> 等 AI 抠图需求时，直接明确告知不含人像分割模型，禁用应用按钮且绝不胡改像素。",
       "scope.s2":
         "<strong>WebP 无损输出：</strong>为保持零 C 工具链编译，WebP 导出当前使用纯 Rust <code>image-webp</code> 无损模式。",
       "scope.s3":
         "<strong>社区未签名构建：</strong>预编译发布包目前未做代码签名，可通过 SHA-256 校验或使用 <code>cargo install</code> 本地自编译。",
+      "scope.figCap":
+        "输入 <code>证件照换蓝底</code> 的工作台实拍：明确输出 <code>unsupported_hints</code>，按钮置灰，原图零改动。",
       "stars.kicker": "开源社区增长",
       "stars.title": "Star History",
       "stars.cta": "去 GitHub 点 Star",
@@ -222,7 +228,7 @@
       },
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.1",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.0",
       note: {
         en: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
         zh: "直接从源码原生编译（需 Rust 1.85+），零 C 工具链依赖。",
@@ -233,15 +239,15 @@
   const HERO_SHOTS = {
     demo: {
       src: "assets/studio-demo.webp",
-      alt: "Real PixelPatch v0.3.1 studio workflow recording: drop image, type Chinese intent, review suggestion, apply in Rust, and export",
+      alt: "Real PixelPatch v0.4.0 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
       caption: {
-        en: 'Real recording of <code>pixelpatch serve</code>: drop photo → type <code>去灰提亮，做成电商白底方图</code> → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
-        zh: '<code>pixelpatch serve</code> 真实操作录屏：拖入图片 → 输入 <code>去灰提亮，做成电商白底方图</code> → 审阅 <code>SUGGESTED · UNAPPLIED</code> → 纯 Rust 应用 → 分屏对比 → 导出。',
+        en: 'Real recording of <code>pixelpatch serve</code> (v0.4.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
+        zh: '<code>pixelpatch serve</code>（v0.4.0）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
       },
     },
     workbench: {
       src: "assets/studio-screenshot.png",
-      alt: "PixelPatch v0.3.1 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
+      alt: "PixelPatch v0.4.0 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
       caption: {
         en: 'Real 1440px light capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review, Undo/Redo history, and live JSON recipe.',
         zh: '<code>pixelpatch serve</code> 1440px 亮色实拍：前后分屏对比、离线中英文配方审阅、非破坏撤销重做历史与实时 JSON 配方。',
@@ -249,7 +255,7 @@
     },
     dark: {
       src: "assets/mac-studio-dark.png",
-      alt: "PixelPatch v0.3.1 obsidian dark local browser studio inside a macOS window frame",
+      alt: "PixelPatch v0.4.0 obsidian dark local browser studio inside a macOS window frame",
       caption: {
         en: 'Obsidian dark mode (<code>#0B0B0E</code>) capture of <code>pixelpatch serve</code> with crisp silver-white typography and identical Rust telemetry.',
         zh: '黑曜石暗色模式（<code>#0B0B0E</code>）实拍，银白高对比排版与实时 Rust 像素遥测。',
@@ -257,7 +263,7 @@
     },
     pack: {
       src: "assets/studio-batch-screenshot.png",
-      alt: "PixelPatch v0.3.1 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
+      alt: "PixelPatch v0.4.0 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
       caption: {
         en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, Audit JSON, and a pure-Rust contact sheet.',
         zh: '<strong>导出包与质量审计</strong>：单图一键生成 3 规格 <code>ecommerce-pack</code>、实时 <code>PASS</code>/<code>WARN</code> 门禁卡片、Audit JSON 与纯 Rust 联系表。',
@@ -271,7 +277,7 @@
       after: "assets/compare/marketplace-square-after.png",
       dims: "1200×800 → 1080×1080",
       size: "458.9 KB → 685.9 KB",
-      time: "59.8 ms",
+      time: "58.2 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset marketplace-square",
     },
     "clean-product": {
@@ -279,7 +285,7 @@
       after: "assets/compare/clean-product-after.png",
       dims: "1200×800",
       size: "250.6 KB → 274.8 KB",
-      time: "54.8 ms",
+      time: "54.0 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset clean-product",
     },
     "document-scan": {
@@ -287,7 +293,7 @@
       after: "assets/compare/document-scan-after.png",
       dims: "1200×800",
       size: "505.9 KB → 701.0 KB",
-      time: "51.5 ms",
+      time: "50.4 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset document-scan",
     },
     "social-avatar": {
@@ -295,12 +301,58 @@
       after: "assets/compare/social-avatar-after.png",
       dims: "1200×800 → 512×512",
       size: "263.5 KB → 166.3 KB (-36.9%)",
-      time: "17.7 ms",
+      time: "17.0 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset social-avatar",
     },
   };
 
   const FLOW_EXAMPLES = {
+    marketplace: {
+      prompt: "去灰提亮，做成电商白底方图",
+      confidence: "offline_rules · 91%",
+      rationale:
+        "Offline rule match: framed 1080x1080 white padded marketplace square without cropping edges; removed haziness via auto-level, midtone contrast, and micro-clarity; lifted exposure for brighter midtones.",
+      cli: 'pixelpatch suggest --prompt "去灰提亮，做成电商白底方图"',
+      recipe: {
+        version: 1,
+        strip_metadata: true,
+        operations: [
+          { op: "auto_level", clip_percent: 1.2 },
+          { op: "exposure", stops: 0.45 },
+          { op: "brightness", delta: 0.03 },
+          { op: "contrast", amount: 0.18 },
+          { op: "saturation", amount: 0.08 },
+          { op: "sharpen", amount: 0.45, radius: 1.0 },
+          { op: "pad_square", size: 1080, padding_percent: 8.0, background: [255, 255, 255, 255] },
+        ],
+      },
+      ops: [
+        "1. auto_level (1.2%) + exposure (+0.45 EV) + brightness (+0.03)",
+        "2. contrast (+0.18) + saturation (+0.08) + sharpen (0.45)",
+        "3. pad_square (1080×1080 white #FFFFFF, 8% margin — no edge crop)",
+        "4. EXIF auto-orient on decode + strip metadata on export",
+      ],
+    },
+    xhs: {
+      prompt: "小红书封面 3:4，压到 500KB 以内",
+      confidence: "offline_rules · 86%",
+      rationale:
+        "Offline rule match: center-cropped to 3:4; configured target file size budget <= 500 KB (JPEG).",
+      cli: 'pixelpatch apply -i cover.png -o xhs.jpg --prompt "小红书封面 3:4，压到 500KB 以内"',
+      recipe: {
+        version: 1,
+        strip_metadata: true,
+        suggested_target_kb: 500,
+        suggested_format: "jpeg",
+        operations: [{ op: "center_crop", aspect_w: 3, aspect_h: 4 }],
+      },
+      ops: [
+        "1. center_crop 3:4 vertical cover framing",
+        "2. pure-Rust JPEG quality binary search <= 500 KB",
+        "3. fallback proportional downscale if needed to hit budget",
+        "4. strip EXIF / GPS / PNG text chunks",
+      ],
+    },
     "cn-product": {
       prompt: "清理产品图，提亮，稍微锐化，导出 1200px",
       confidence: "offline_rules · 96%",
@@ -324,80 +376,27 @@
         "1. resize 1200x1200 (contain · Lanczos3)",
         "2. auto_level (1.0% percentile stretch)",
         "3. exposure (+0.29 EV linear-light) + brightness (+0.02)",
-        "4. contrast (+0.10) + saturation (+0.05)",
-        "5. sharpen (unsharp mask 0.36, radius 1.1) + strip EXIF",
+        "4. contrast (+0.10) + saturation (+0.05) + sharpen (0.36)",
       ],
     },
-    marketplace: {
-      prompt: "去灰提亮，做成电商白底方图",
-      confidence: "offline_rules · 91%",
+    unsupported: {
+      prompt: "证件照换蓝底",
+      confidence: "offline_rules · 20%",
       rationale:
-        "Offline rule match: framed 1080x1080 white padded marketplace square; lifted exposure for brighter midtones; center-cropped 1:1.",
-      cli: 'pixelpatch suggest --prompt "去灰提亮，做成电商白底方图"',
+        "暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。支持白底留白方图（电商白底方图）、比例裁切（如 3:4 / 1:1）及亮度/白平衡调整。",
+      cli: 'pixelpatch suggest --prompt "证件照换蓝底"',
       recipe: {
         version: 1,
         strip_metadata: true,
-        operations: [
-          { op: "center_crop", aspect_w: 1, aspect_h: 1 },
-          { op: "auto_level", clip_percent: 1.0 },
-          { op: "exposure", stops: 0.45 },
-          { op: "brightness", delta: 0.03 },
-          { op: "contrast", amount: 0.1 },
-          { op: "sharpen", amount: 0.45, radius: 1.0 },
-          { op: "pad_square", size: 1080, padding_percent: 8.0, background: [255, 255, 255, 255] },
+        unsupported_hints: [
+          "暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。",
         ],
+        operations: [],
       },
       ops: [
-        "1. center_crop 1:1 + auto_level (1.0%)",
-        "2. exposure (+0.45 EV) + brightness (+0.03)",
-        "3. contrast (+0.10) + sharpen (0.45)",
-        "4. pad_square (1080×1080 white #FFFFFF, 8% margin) + strip EXIF",
-      ],
-    },
-    docscan: {
-      prompt: "文档扫描件",
-      confidence: "offline_rules · 81%",
-      rationale: "Offline rule match: high-legibility monochrome document scan cleanup.",
-      cli: "pixelpatch apply --input photo.jpg --output scan.png --preset document-scan",
-      recipe: {
-        version: 1,
-        strip_metadata: true,
-        operations: [
-          { op: "auto_level", clip_percent: 2.5 },
-          { op: "grayscale" },
-          { op: "exposure", stops: 0.18 },
-          { op: "contrast", amount: 0.36 },
-          { op: "sharpen", amount: 0.55, radius: 1.0 },
-        ],
-      },
-      ops: [
-        "1. auto_level (2.5% clip to snap paper white)",
-        "2. grayscale (Rec. 709 monochrome)",
-        "3. exposure (+0.18 EV) + contrast (+0.36)",
-        "4. sharpen (0.55) + strip EXIF",
-      ],
-    },
-    avatar: {
-      prompt: "social avatar 1:1",
-      confidence: "offline_rules · 86%",
-      rationale: "Offline rule match: framed 1:1 512px avatar with subtle tonal polish and stripped metadata.",
-      cli: "pixelpatch apply --input photo.png --output avatar.png --preset social-avatar",
-      recipe: {
-        version: 1,
-        strip_metadata: true,
-        operations: [
-          { op: "center_crop", aspect_w: 1, aspect_h: 1 },
-          { op: "resize", width: 512, height: 512, fit: "cover" },
-          { op: "auto_level", clip_percent: 0.8 },
-          { op: "contrast", amount: 0.08 },
-          { op: "sharpen", amount: 0.35, radius: 1.0 },
-        ],
-      },
-      ops: [
-        "1. center_crop 1:1 square",
-        "2. resize 512x512 (cover · Lanczos3)",
-        "3. auto_level (0.8%) + contrast (+0.08)",
-        "4. sharpen (0.35) + strip EXIF",
+        "1. Returns explicit unsupported_hints instead of fabricating edits",
+        "2. Studio disables Apply button and leaves pixels 100% untouched",
+        "3. Suggests real supported workflows (pad_square, 3:4 / 1:1 crop, tone)",
       ],
     },
   };
@@ -636,5 +635,5 @@
   applyTheme(initialTheme);
   applyLang(activeLang);
   selectComparePreset("marketplace-square");
-  renderFlow("cn-product");
+  renderFlow("marketplace");
 })();

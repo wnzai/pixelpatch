@@ -4,12 +4,13 @@
  *
  * Generates:
  *  1. Framed Mac window screenshots (1440px light & dark) -> docs/mac-studio-{light,dark}.png
- *  2. Fresh raw v0.3.1 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
- *  3. Framed iPhone screenshots (390px mobile: compare & recipe/export) -> docs/iphone-{compare,export}.png
- *  4. Real before/after preset comparison pairs (4 presets) -> site/assets/compare/*.png
- *     and combined 2x2 showcase wall -> docs/presets-before-after.png
- *  5. Real Studio interactive workflow animated WebP (<=3MB) -> docs/studio-demo.webp
- *  6. Refreshed 1200x630 OG preview card -> site/assets/og-preview.png
+ *  2. Fresh raw v0.4.0 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
+ *  3. Framed iPhone screenshots (390px mobile: compare, export, Xiaohongshu 3:4 + target_kb) -> docs/iphone-{compare,export,xhs-targetkb}.png
+ *  4. Honest unsupported_hints capture ("证件照换蓝底") -> docs/studio-unsupported-hint.png
+ *  5. Real before/after preset comparison pairs (4 presets) -> site/assets/compare/*.png
+ *     and compact 2x2 showcase wall -> docs/presets-before-after.png
+ *  6. Real Studio interactive workflow animated WebP (<=3MB, Cmd+V paste + no-crop pad_square) -> docs/studio-demo.webp
+ *  7. Refreshed 1200x630 OG preview card -> site/assets/og-preview.png
  *
  * All "After" images are genuine unmodified outputs of `./target/release/pixelpatch apply`.
  */
@@ -383,7 +384,7 @@ function buildAvatarFixtureHtml() {
 // 2. Clean SVG/CSS Device Frame Wrappers (Mac Window & iPhone)
 // ---------------------------------------------------------------------------
 
-async function renderMacFrame(browser, screenshotPath, outPath, { theme = "light", urlLabel }) {
+async function renderMacFrame(browser, screenshotPath, outPath, { theme = "light", urlLabel, innerWidth = 1440, innerHeight = 900 }) {
   const isDark = theme === "dark";
   const pageBg = isDark ? "#0B0B0E" : "#F8FAFC";
   const winBorder = isDark ? "#2A2E39" : "#CBD5E1";
@@ -397,19 +398,23 @@ async function renderMacFrame(browser, screenshotPath, outPath, { theme = "light
     ? "0 32px 80px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255,255,255,0.04)"
     : "0 24px 64px rgba(10, 10, 10, 0.12), 0 4px 16px rgba(10, 10, 10, 0.05)";
   const imgUri = toDataUri(screenshotPath);
+  const padX = 96;
+  const padY = 80;
+  const outerW = innerWidth + padX;
+  const outerH = innerHeight + 40 + padY;
 
   const html = `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    width: 1536px; height: 1020px;
+    width: ${outerW}px; height: ${outerH}px;
     background: ${pageBg};
     display: flex; align-items: center; justify-content: center;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
     -webkit-font-smoothing: antialiased;
   }
   .mac-window {
-    width: 1440px;
+    width: ${innerWidth}px;
     border-radius: 14px;
     overflow: hidden;
     border: 1px solid ${winBorder};
@@ -460,8 +465,8 @@ async function renderMacFrame(browser, screenshotPath, outPath, { theme = "light
   }
   .mac-body img {
     display: block;
-    width: 1440px;
-    height: 900px;
+    width: ${innerWidth}px;
+    height: ${innerHeight}px;
   }
 </style></head><body>
   <div class="mac-window">
@@ -475,7 +480,7 @@ async function renderMacFrame(browser, screenshotPath, outPath, { theme = "light
 </body></html>`;
 
   const page = await browser.newPage({
-    viewport: { width: 1536, height: 1020 },
+    viewport: { width: outerW, height: outerH },
     deviceScaleFactor: 1,
   });
   await page.setContent(html, { waitUntil: "load" });
@@ -641,20 +646,20 @@ async function renderPresetsWall(browser, items, outPath) {
 <html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    width: 1440px; height: 980px;
+    width: 1440px; height: 736px;
     background: #FFFFFF;
     color: #0A0A0A;
-    padding: 36px 40px 34px;
+    padding: 26px 34px 26px;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", sans-serif;
     -webkit-font-smoothing: antialiased;
-    display: flex; flex-direction: column; gap: 20px;
+    display: flex; flex-direction: column; gap: 16px;
   }
   .wall-head {
     display: flex; justify-content: space-between; align-items: baseline;
-    border-bottom: 1px solid #E5E7EB; padding-bottom: 14px;
+    border-bottom: 1px solid #E5E7EB; padding-bottom: 12px;
   }
   .wall-head h1 {
-    font-size: 24px; font-weight: 700; letter-spacing: -0.03em;
+    font-size: 22px; font-weight: 700; letter-spacing: -0.03em;
   }
   .wall-head p {
     font-family: "SF Mono", ui-monospace, Menlo, monospace;
@@ -663,16 +668,15 @@ async function renderPresetsWall(browser, items, outPath) {
   .grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: repeat(2, minmax(0, 1fr));
-    gap: 20px;
-    flex: 1;
+    gap: 16px;
+    align-items: start;
   }
   .card {
     border: 1px solid #E5E7EB;
     border-radius: 12px;
     background: #F8FAFC;
-    padding: 14px 16px 16px;
-    display: flex; flex-direction: column; gap: 12px;
+    padding: 12px 14px 14px;
+    display: flex; flex-direction: column; gap: 10px;
   }
   .card-head {
     display: flex; flex-direction: column; gap: 6px;
@@ -707,16 +711,15 @@ async function renderPresetsWall(browser, items, outPath) {
   }
   .pane {
     position: relative;
-    height: 100%;
     border-radius: 8px;
     border: 1px solid #E2E8F0;
     background: #EEF2F6;
     overflow: hidden;
     display: flex; align-items: center; justify-content: center;
-    padding: 10px;
+    padding: 32px 10px 10px;
   }
   .img-box {
-    width: 100%; height: 320px;
+    width: 100%; height: 196px;
     display: flex; align-items: center; justify-content: center;
   }
   .img-box img {
@@ -726,10 +729,10 @@ async function renderPresetsWall(browser, items, outPath) {
     box-shadow: 0 2px 10px rgba(10,10,10,0.08);
   }
   .pill {
-    position: absolute; top: 10px; left: 10px; z-index: 2;
+    position: absolute; top: 8px; left: 8px; z-index: 2;
     font-family: "SF Mono", ui-monospace, Menlo, monospace;
-    font-size: 10px; font-weight: 600; letter-spacing: 0.04em;
-    padding: 3px 7px; border-radius: 4px;
+    font-size: 9.5px; font-weight: 600; letter-spacing: 0.04em;
+    padding: 2.5px 6.5px; border-radius: 4px;
   }
   .pill-before { background: rgba(15, 23, 42, 0.72); color: #F8FAFC; }
   .pill-after { background: #0A0A0A; color: #FFFFFF; }
@@ -741,7 +744,7 @@ async function renderPresetsWall(browser, items, outPath) {
 </style></head><body>
   <div class="wall-head">
     <h1>Real Deterministic Pipeline Outputs · 4 Built-In Presets</h1>
-    <p>Unmodified pixelpatch v0.3.1 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
+    <p>Unmodified pixelpatch v0.4.0 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
   </div>
   <div class="grid">
     ${cardsHtml}
@@ -749,7 +752,7 @@ async function renderPresetsWall(browser, items, outPath) {
 </body></html>`;
 
   const page = await browser.newPage({
-    viewport: { width: 1440, height: 980 },
+    viewport: { width: 1440, height: 736 },
     deviceScaleFactor: 1,
   });
   await page.setContent(html, { waitUntil: "load" });
@@ -783,29 +786,28 @@ async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath
   await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
   await page.waitForSelector("#emptyStage");
 
-  // 1. Empty drop stage
-  await snap(900);
+  // 1. Empty drop stage (clearly showing Cmd+V Paste image shortcut)
+  await snap(950);
 
-  // 2. Highlight drop zone as if dragging a photo over Studio
-  await page.evaluate(() => {
-    const stage = document.getElementById("dropStage");
-    if (stage) stage.classList.add("drag-over");
-  });
-  await snap(500);
-
-  // 3. Drop the real PNG file into Studio (triggers real file load via #fileInput + clears drag-over)
-  await page.evaluate(() => {
-    const stage = document.getElementById("dropStage");
-    if (stage) stage.classList.remove("drag-over");
-  });
-  await page.setInputFiles("#fileInput", sampleImgPath);
+  // 2. Real Clipboard Paste (Cmd+V) loading the studio PNG via window paste event
+  const imgB64 = fs.readFileSync(sampleImgPath).toString("base64");
+  await page.evaluate((b64) => {
+    const raw = atob(b64);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    const file = new File([bytes], "studio-camera.png", { type: "image/png" });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
+    window.dispatchEvent(ev);
+  }, imgB64);
   await page.waitForSelector("#compareViewport:not(.hidden)");
   await page.waitForFunction(() => {
     const img = document.getElementById("afterImg");
     return img && img.complete && img.naturalWidth > 0;
   });
-  await page.waitForTimeout(250);
-  await snap(850);
+  await page.waitForTimeout(220);
+  await snap(950);
 
   // 4. Focus intent input and progressively type Chinese prompt: "去灰提亮，做成电商白底方图"
   const fullPrompt = "去灰提亮，做成电商白底方图";
@@ -936,12 +938,12 @@ async function renderOgCard(browser, macLightPath, outPath) {
         <rect x="17" y="17" width="9" height="9" rx="2" fill="#FFFFFF"/>
       </svg>
       <span>PixelPatch</span>
-      <span class="tag">v0.3.1</span>
+      <span class="tag">v0.4.0</span>
     </div>
     <h1>AI suggests.<br/>Rust applies.</h1>
-    <p>Local-first deterministic image repair CLI &amp; zero-upload browser studio. Offline EN/中文 recipes, export packs &amp; quality audit gates.</p>
+    <p>Local-first deterministic image repair CLI &amp; zero-upload browser studio. Offline EN/中文 recipes, target-KB compression &amp; quality audit gates.</p>
     <div class="chips">
-      <span class="chip chip-dark">5.6 MB Binary</span>
+      <span class="chip chip-dark">5.76 MiB Binary</span>
       <span class="chip">Zero Upload</span>
       <span class="chip">Bit-Identical</span>
     </div>
@@ -1041,20 +1043,49 @@ async function main() {
 
     await renderMacFrame(browser, rawLight, path.join(DOCS, "mac-studio-light.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.3.1",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.0",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "mac-studio-light.png"));
 
     await renderMacFrame(browser, rawDark, path.join(DOCS, "mac-studio-dark.png"), {
       theme: "dark",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.3.1",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.0",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-dark.png"), path.join(SITE_ASSETS, "mac-studio-dark.png"));
 
-    // --- B. Mobile 390px iPhone Studio Captures (2 distinct views) ---
-    console.log("Capturing 390px mobile Studio views (compare + recipe/export)...");
+    // --- A2. Honest unsupported_hints Capture ("证件照换蓝底") ---
+    console.log("Capturing honest unsupported_hints panel (证件照换蓝底)...");
+    const rawUnsupported = path.join(tmpDir, "studio-unsupported-raw.png");
+    {
+      const page = await browser.newPage({ viewport: { width: 1120, height: 640 }, deviceScaleFactor: 1 });
+      await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
+      await page.click("#emptySampleBtn");
+      await page.waitForSelector("#compareViewport:not(.hidden)");
+      await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
+      await page.fill("#intentInput", "证件照换蓝底");
+      await page.click("#suggestBtn");
+      await page.waitForSelector("#suggestionBox:not(.hidden)");
+      await page.waitForSelector("#suggestionHints:not(.hidden)");
+      await page.waitForTimeout(250);
+      await page.screenshot({ path: rawUnsupported, type: "png" });
+      await page.close();
+    }
+    await renderMacFrame(browser, rawUnsupported, path.join(DOCS, "studio-unsupported-hint.png"), {
+      theme: "light",
+      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.4.0)",
+      innerWidth: 1120,
+      innerHeight: 640,
+    });
+    fs.copyFileSync(
+      path.join(DOCS, "studio-unsupported-hint.png"),
+      path.join(SITE_ASSETS, "studio-unsupported-hint.png")
+    );
+
+    // --- B. Mobile 390px iPhone Studio Captures (3 distinct views) ---
+    console.log("Capturing 390px mobile Studio views (compare + export + Xiaohongshu 3:4 <=500KB)...");
     const rawMobCompare = path.join(tmpDir, "mobile-compare-raw.png");
     const rawMobExport = path.join(tmpDir, "mobile-export-raw.png");
+    const rawMobXhs = path.join(tmpDir, "mobile-xhs-raw.png");
 
     {
       const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
@@ -1075,13 +1106,45 @@ async function main() {
       await page.waitForSelector("#packResults:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("packSheetImg")?.naturalWidth > 0);
       await page.waitForTimeout(250);
-      // Scroll slightly down so the Export Pack + Audit result cards & contact sheet are hero-framed
       await page.evaluate(() => {
         const target = document.getElementById("packResults");
         if (target) target.scrollIntoView({ behavior: "instant", block: "start" });
       });
       await page.waitForTimeout(200);
       await page.screenshot({ path: rawMobExport, type: "png" });
+      await page.close();
+    }
+
+    // Generate fixtures first so iPhone #3 can load a realistic studio image (~459KB PNG -> 3:4 JPEG <=500KB)
+    const mktBeforeEarly = path.join(COMPARE_DIR, "marketplace-square-before.png");
+    await renderHtmlFixture(browser, buildProductFixtureHtml(), 1200, 800, mktBeforeEarly);
+
+    {
+      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
+      await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
+      await page.setInputFiles("#fileInput", mktBeforeEarly);
+      await page.waitForSelector("#compareViewport:not(.hidden)");
+      await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
+      await page.fill("#intentInput", "小红书封面 3:4，压到 500KB 以内");
+      await page.click("#suggestBtn");
+      await page.waitForSelector("#suggestionBox:not(.hidden)");
+      await page.click("#applySuggestionBtn");
+      await page.waitForSelector("#suggestionBox", { state: "hidden" });
+      await page.waitForFunction(() => {
+        const dims = document.getElementById("metricDims")?.textContent || "";
+        return dims.includes("600×800");
+      });
+      // Switch to History tab so bottom half shows the Chinese prompt history + Applied Pipeline (center_crop 3:4)
+      await page.click('.itab[data-tab="history"]');
+      // Re-open the suggestion panel so the 390px view clearly shows BOTH the 3:4 compressed size telemetry AND the <=500KB suggestion card
+      await page.click("#suggestBtn");
+      await page.waitForSelector("#suggestionBox:not(.hidden)");
+      await page.evaluate(() => {
+        const tel = document.getElementById("telemetryBar");
+        if (tel) tel.scrollIntoView({ behavior: "instant", block: "start" });
+      });
+      await page.waitForTimeout(250);
+      await page.screenshot({ path: rawMobXhs, type: "png" });
       await page.close();
     }
 
@@ -1097,15 +1160,20 @@ async function main() {
     });
     fs.copyFileSync(path.join(DOCS, "iphone-export.png"), path.join(SITE_ASSETS, "iphone-export.png"));
 
+    await renderIphoneFrame(browser, rawMobXhs, path.join(DOCS, "iphone-xhs-targetkb.png"), {
+      theme: "light",
+      caption: "390px Mobile · 3:4 Crop & Target <=500KB",
+    });
+    fs.copyFileSync(path.join(DOCS, "iphone-xhs-targetkb.png"), path.join(SITE_ASSETS, "iphone-xhs-targetkb.png"));
+
     // --- C. Real Before/After Comparisons (4 Real Presets) ---
     console.log("Generating deterministic fixtures & running real pixelpatch apply presets...");
     const cleanBefore = path.join(COMPARE_DIR, "clean-product-before.png");
     const cleanAfter = path.join(COMPARE_DIR, "clean-product-after.png");
     execFileSync(BIN, ["sample", "--output", cleanBefore, "--width", "1200", "--height", "800"]);
 
-    const mktBefore = path.join(COMPARE_DIR, "marketplace-square-before.png");
+    const mktBefore = mktBeforeEarly;
     const mktAfter = path.join(COMPARE_DIR, "marketplace-square-after.png");
-    await renderHtmlFixture(browser, buildProductFixtureHtml(), 1200, 800, mktBefore);
 
     const docBefore = path.join(COMPARE_DIR, "document-scan-before.png");
     const docAfter = path.join(COMPARE_DIR, "document-scan-after.png");
@@ -1148,10 +1216,6 @@ async function main() {
     }
 
     await renderPresetsWall(browser, presetMetrics, path.join(DOCS, "presets-before-after.png"));
-    fs.copyFileSync(
-      path.join(DOCS, "presets-before-after.png"),
-      path.join(SITE_ASSETS, "presets-before-after.png")
-    );
 
     // --- D. Real Studio Interactive Workflow Animated WebP ---
     console.log("Recording real Studio workflow animated WebP...");
@@ -1161,7 +1225,7 @@ async function main() {
     console.log(`Generated ${demoWebp} (${fmtKb(webpBytes)})`);
 
     // --- E. Refresh 1200x630 OG Preview ---
-    console.log("Rendering fresh v0.3.1 OG preview card...");
+    console.log("Rendering fresh v0.4.0 OG preview card...");
     await renderOgCard(browser, path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "og-preview.png"));
 
     console.log(

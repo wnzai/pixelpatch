@@ -2173,6 +2173,11 @@ fn batch_rerun_counts_existing_outputs_as_skipped_not_failed() {
     let recipe = find_preset("clean-product").unwrap().recipe;
     let first = run_batch(&options, &recipe).unwrap();
     assert_eq!((first.succeeded, first.skipped, first.failed), (3, 0, 0));
+    assert!(
+        first.bytes_line().starts_with("Total bytes: "),
+        "{}",
+        first.bytes_line()
+    );
     assert_eq!(first.counts_line(), "3 written · 0 failed");
 
     let kept = std::fs::read(output_dir.join("a.png")).unwrap();
@@ -2183,6 +2188,7 @@ fn batch_rerun_counts_existing_outputs_as_skipped_not_failed() {
         second.counts_line(),
         "1 written · 2 skipped (already exist, pass --overwrite) · 0 failed"
     );
+    assert!(second.bytes_line().starts_with("Total bytes: "));
     assert!(second.items.iter().all(|item| item.error.is_none()));
     assert_eq!(second.audit.as_ref().unwrap().failed, 0);
     assert_eq!(std::fs::read(output_dir.join("a.png")).unwrap(), kept);
@@ -2214,7 +2220,11 @@ fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
             .output()
             .expect("run batch")
     };
-    assert!(run().status.success());
+    let first = run();
+    let stdout = String::from_utf8_lossy(&first.stdout);
+    assert!(first.status.success(), "{stdout}");
+    assert!(stdout.contains("  Total bytes: "), "{stdout}");
+    assert!(!stdout.contains("No new files written"), "{stdout}");
 
     let rerun = run();
     let stdout = String::from_utf8_lossy(&rerun.stdout);
@@ -2223,6 +2233,9 @@ fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
         stdout.contains("0 written · 1 skipped (already exist, pass --overwrite) · 0 failed"),
         "{stdout}"
     );
+    // An all-skipped rerun must not print the confusing `0 B -> 0 B`.
+    assert!(stdout.contains("  No new files written\n"), "{stdout}");
+    assert!(!stdout.contains("Total bytes"), "{stdout}");
 
     std::fs::write(input_dir.join("broken.png"), b"not an image").unwrap();
     let broken = run();

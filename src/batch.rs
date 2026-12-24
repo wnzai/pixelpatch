@@ -351,6 +351,19 @@ impl BatchSummary {
         line.push_str(&format!(" · {} failed", self.failed));
         line
     }
+
+    /// Second summary line. When this run wrote nothing (every file skipped
+    /// or failed), say so plainly instead of the misleading `0 B -> 0 B`.
+    pub fn bytes_line(&self) -> String {
+        if self.succeeded == 0 {
+            "No new files written".into()
+        } else {
+            format!(
+                "Total bytes: {} B -> {} B",
+                self.total_bytes_before, self.total_bytes_after
+            )
+        }
+    }
 }
 
 pub fn is_supported_image(path: &Path) -> bool {

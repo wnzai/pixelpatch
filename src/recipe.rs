@@ -18,6 +18,14 @@ fn default_clip_percent() -> f32 {
     1.0
 }
 
+fn default_pad_percent() -> f32 {
+    8.0
+}
+
+fn default_white_rgba() -> [u8; 4] {
+    [255, 255, 255, 255]
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ResizeFit {
@@ -71,6 +79,14 @@ pub enum Operation {
     },
     /// Aspect-ratio centered crop (e.g. 1:1, 16:9, 4:5).
     CenterCrop { aspect_w: u32, aspect_h: u32 },
+    /// Fit image inside a centered square canvas with padding (e.g. marketplace white square).
+    PadSquare {
+        size: u32,
+        #[serde(default = "default_pad_percent")]
+        padding_percent: f32,
+        #[serde(default = "default_white_rgba")]
+        background: [u8; 4],
+    },
 }
 
 impl Operation {
@@ -87,6 +103,7 @@ impl Operation {
             Self::Resize { .. } => "resize",
             Self::Crop { .. } => "crop",
             Self::CenterCrop { .. } => "center_crop",
+            Self::PadSquare { .. } => "pad_square",
         }
     }
 
@@ -140,6 +157,19 @@ impl Operation {
                     });
                 }
                 Ok(())
+            }
+            Self::PadSquare {
+                size,
+                padding_percent,
+                ..
+            } => {
+                if !(32..=16_384).contains(&size) {
+                    return Err(PixelPatchError::InvalidParameter {
+                        name: "pad_square.size",
+                        reason: format!("expected size in [32, 16384], got {size}"),
+                    });
+                }
+                check_range("pad_square.padding_percent", padding_percent, 0.0, 35.0)
             }
         }
     }
@@ -285,6 +315,62 @@ pub fn builtin_presets() -> Vec<Preset> {
                     Operation::Contrast { amount: 0.08 },
                     Operation::Sharpen {
                         amount: 0.35,
+                        radius: 1.0,
+                    },
+                ],
+            },
+        },
+        Preset {
+            id: "marketplace-square".into(),
+            label: "Marketplace Square 1:1".into(),
+            summary: "1080x1080 crisp white padded catalog frame without cropping product edges."
+                .into(),
+            category: "Studio".into(),
+            recipe: Recipe {
+                version: 1,
+                name: Some("Marketplace Square 1:1".into()),
+                description: Some(
+                    "E-commerce catalog square: auto-level, subtle lift, crisp detail, and 8% white padding."
+                        .into(),
+                ),
+                strip_metadata: true,
+                operations: vec![
+                    Operation::AutoLevel { clip_percent: 1.0 },
+                    Operation::Exposure { stops: 0.14 },
+                    Operation::Contrast { amount: 0.10 },
+                    Operation::Sharpen {
+                        amount: 0.45,
+                        radius: 1.0,
+                    },
+                    Operation::PadSquare {
+                        size: 1080,
+                        padding_percent: 8.0,
+                        background: [255, 255, 255, 255],
+                    },
+                ],
+            },
+        },
+        Preset {
+            id: "document-scan".into(),
+            label: "Document Scan Clean".into(),
+            summary: "High-legibility monochrome scan cleanup: whiten paper, deepen ink, sharpen text."
+                .into(),
+            category: "Utility".into(),
+            recipe: Recipe {
+                version: 1,
+                name: Some("Document Scan Clean".into()),
+                description: Some(
+                    "Turns phone photos of receipts, contracts, or whiteboard notes into crisp monochrome scans."
+                        .into(),
+                ),
+                strip_metadata: true,
+                operations: vec![
+                    Operation::AutoLevel { clip_percent: 2.5 },
+                    Operation::Grayscale,
+                    Operation::Exposure { stops: 0.18 },
+                    Operation::Contrast { amount: 0.36 },
+                    Operation::Sharpen {
+                        amount: 0.55,
                         radius: 1.0,
                     },
                 ],

@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "Document Scan Clean",
+  "description": "High-legibility monochrome scan cleanup: whiten paper background, deepen ink, sharpen text, and strip metadata.",
+  "strip_metadata": true,
+  "operations": [
+    { "op": "auto_level", "clip_percent": 2.5 },
+    { "op": "grayscale" },
+    { "op": "exposure", "stops": 0.18 },
+    { "op": "contrast", "amount": 0.36 },
+    { "op": "sharpen", "amount": 0.55, "radius": 1.0 }
+  ]
+}

@@ -4,9 +4,10 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
+use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
-use crate::ops::{OutputFormat, process_file};
+use crate::ops::{OutputFormat, decode_rgba, process_file};
 use crate::recipe::Recipe;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
@@ -19,6 +20,7 @@ pub struct BatchOptions {
     pub overwrite: bool,
     pub format_override: Option<OutputFormat>,
     pub jpeg_quality: u8,
+    pub contact_sheet: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +42,8 @@ pub struct BatchSummary {
     pub total_bytes_before: usize,
     pub total_bytes_after: usize,
     pub total_duration_ms: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact_sheet: Option<String>,
     pub items: Vec<BatchItemResult>,
 }
 
@@ -81,6 +85,7 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
     let mut failed = 0usize;
     let mut total_before = 0usize;
     let mut total_after = 0usize;
+    let mut rendered_for_sheet = Vec::new();
 
     for input_path in files {
         let rel = input_path
@@ -117,6 +122,13 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
                 succeeded += 1;
                 total_before += report.before.bytes;
                 total_after += report.after.bytes;
+                if options.contact_sheet.is_some()
+                    && rendered_for_sheet.len() < 24
+                    && let Ok(bytes) = std::fs::read(&output_path)
+                    && let Ok((img, _)) = decode_rgba(&bytes)
+                {
+                    rendered_for_sheet.push(img);
+                }
                 items.push(BatchItemResult {
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
@@ -138,6 +150,34 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
         }
     }
 
+    let mut contact_sheet_written = None;
+    if let Some(sheet_path) = &options.contact_sheet
+        && !rendered_for_sheet.is_empty()
+    {
+        if sheet_path.exists() && !options.overwrite {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "contact sheet already exists: {} (pass --overwrite to replace)",
+                sheet_path.display()
+            )));
+        }
+        let sheet = build_contact_sheet(
+            &rendered_for_sheet,
+            &ContactSheetOptions {
+                columns: rendered_for_sheet.len().min(4) as u32,
+                tile_size: 240,
+                padding: 16,
+                ..ContactSheetOptions::default()
+            },
+        )?;
+        if let Some(parent) = sheet_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(sheet_path, &sheet.encoded_png)?;
+        contact_sheet_written = Some(sheet_path.display().to_string());
+    }
+
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Ok(BatchSummary {
@@ -147,6 +187,7 @@ pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary
         total_bytes_before: total_before,
         total_bytes_after: total_after,
         total_duration_ms,
+        contact_sheet: contact_sheet_written,
         items,
     })
 }

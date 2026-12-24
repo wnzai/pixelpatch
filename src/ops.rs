@@ -260,6 +260,11 @@ pub fn apply_operation(img: &RgbaImage, op: &Operation) -> Result<RgbaImage> {
             height,
         } => apply_crop(img, x, y, width, height),
         Operation::CenterCrop { aspect_w, aspect_h } => apply_center_crop(img, aspect_w, aspect_h),
+        Operation::PadSquare {
+            size,
+            padding_percent,
+            background,
+        } => apply_pad_square(img, size, padding_percent, background),
     }
 }
 
@@ -639,6 +644,73 @@ fn apply_center_crop(img: &RgbaImage, aspect_w: u32, aspect_h: u32) -> Result<Rg
     let x = (w - crop_w) / 2;
     let y = (h - crop_h) / 2;
     apply_crop(img, x, y, crop_w, crop_h)
+}
+
+fn apply_pad_square(
+    img: &RgbaImage,
+    size: u32,
+    padding_percent: f32,
+    background: [u8; 4],
+) -> Result<RgbaImage> {
+    let (src_w, src_h) = img.dimensions();
+    if src_w == 0 || src_h == 0 {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "pad_square",
+            reason: "cannot pad empty image".into(),
+        });
+    }
+
+    let pad_px = ((size as f32) * (padding_percent / 100.0)).round() as u32;
+    let inner = size.saturating_sub(pad_px * 2).max(16);
+
+    let scale = (inner as f64 / src_w as f64).min(inner as f64 / src_h as f64);
+    let target_w = ((src_w as f64 * scale).round() as u32).clamp(1, inner);
+    let target_h = ((src_h as f64 * scale).round() as u32).clamp(1, inner);
+
+    let filter = if target_w < src_w || target_h < src_h {
+        FilterType::Lanczos3
+    } else {
+        FilterType::CatmullRom
+    };
+    let fitted = image::imageops::resize(img, target_w, target_h, filter);
+
+    let mut canvas = RgbaImage::from_pixel(size, size, Rgba(background));
+    let off_x = (size - target_w) / 2;
+    let off_y = (size - target_h) / 2;
+
+    if background[3] == 0 {
+        // Transparent background: copy RGBA pixels directly to preserve alpha.
+        for (x, y, px) in fitted.enumerate_pixels() {
+            canvas.put_pixel(off_x + x, off_y + y, *px);
+        }
+    } else {
+        // Opaque/tinted canvas: alpha-composite source over background color.
+        let bg_a = background[3] as f32 / 255.0;
+        for (x, y, px) in fitted.enumerate_pixels() {
+            let [r, g, b, a] = px.0;
+            let af = a as f32 / 255.0;
+            let out_a = af + bg_a * (1.0 - af);
+            if out_a <= 1e-6 {
+                canvas.put_pixel(off_x + x, off_y + y, Rgba([0, 0, 0, 0]));
+            } else {
+                let rr = (r as f32 * af + background[0] as f32 * bg_a * (1.0 - af)) / out_a;
+                let gg = (g as f32 * af + background[1] as f32 * bg_a * (1.0 - af)) / out_a;
+                let bb = (b as f32 * af + background[2] as f32 * bg_a * (1.0 - af)) / out_a;
+                canvas.put_pixel(
+                    off_x + x,
+                    off_y + y,
+                    Rgba([
+                        clamp_u8(rr),
+                        clamp_u8(gg),
+                        clamp_u8(bb),
+                        clamp_u8(out_a * 255.0),
+                    ]),
+                );
+            }
+        }
+    }
+
+    Ok(canvas)
 }
 
 fn flatten_alpha_on_white(img: &RgbaImage) -> RgbImage {

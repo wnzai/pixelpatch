@@ -1,18 +1,21 @@
 use image::{Rgba, RgbaImage};
 
-use crate::error::Result;
+use crate::error::{PixelPatchError, Result};
 use crate::ops::{EncodeOptions, OutputFormat, encode_image};
 
-/// Generates a deterministic, studio-style slightly underexposed sample photograph.
-/// Useful for reproducible CLI/web demos, benchmarks, and automated tests without remote downloads.
+pub const MIN_SAMPLE_DIM: u32 = 16;
+pub const MAX_SAMPLE_DIM: u32 = 8_192;
+
+/// Generates a deterministic, studio-style slightly underexposed sample photograph
+/// at the exact requested dimensions (minimum 1x1).
 pub fn generate_sample_photo(width: u32, height: u32) -> RgbaImage {
-    let w = width.max(64);
-    let h = height.max(64);
+    let w = width.max(1);
+    let h = height.max(1);
     let mut img = RgbaImage::new(w, h);
 
     let cx = w as f32 * 0.44;
     let cy = h as f32 * 0.50;
-    let sphere_r = (w.min(h) as f32) * 0.27;
+    let sphere_r = ((w.min(h) as f32) * 0.27).max(1.0);
 
     let card_x0 = (w as f32 * 0.72) as u32;
     let card_x1 = (w as f32 * 0.91) as u32;
@@ -102,12 +105,16 @@ pub fn generate_sample_photo(width: u32, height: u32) -> RgbaImage {
                 let ch = (card_y1 - card_y0).max(1);
                 let rx = x - card_x0;
                 let ry = y - card_y0;
-                let pad = (cw / 10).max(4);
+                let pad = (cw / 10).clamp(1, (cw.min(ch) / 3).max(1));
 
                 rgb = [34.0, 36.0, 40.0];
 
-                if rx >= pad && rx < cw - pad && ry >= pad && ry < ch - pad {
-                    let inner_h = ch - 2 * pad;
+                if rx >= pad
+                    && rx < cw.saturating_sub(pad)
+                    && ry >= pad
+                    && ry < ch.saturating_sub(pad)
+                {
+                    let inner_h = ch.saturating_sub(2 * pad).max(1);
                     let rel_y = ry - pad;
                     let swatch_zone = (inner_h * 72) / 100;
 
@@ -117,7 +124,7 @@ pub fn generate_sample_photo(width: u32, height: u32) -> RgbaImage {
                             as usize;
                         let cell_h = (swatch_zone / swatches.len() as u32).max(1);
                         let local_y = rel_y % cell_h;
-                        if local_y >= 2 && local_y + 2 < cell_h {
+                        if cell_h <= 4 || (local_y >= 1 && local_y + 1 < cell_h) {
                             rgb = swatches[idx];
                         }
                     } else {
@@ -148,8 +155,8 @@ pub fn generate_sample_photo(width: u32, height: u32) -> RgbaImage {
 /// Generates a compact deterministic RGBA image containing transparent, semi-transparent,
 /// and opaque pixels for alpha-preservation verification.
 pub fn generate_alpha_fixture(width: u32, height: u32) -> RgbaImage {
-    let w = width.max(32);
-    let h = height.max(32);
+    let w = width.max(1);
+    let h = height.max(1);
     let mut img = RgbaImage::new(w, h);
     for y in 0..h {
         for x in 0..w {
@@ -170,6 +177,16 @@ pub fn generate_alpha_fixture(width: u32, height: u32) -> RgbaImage {
 }
 
 pub fn generate_sample_png_bytes(width: u32, height: u32) -> Result<Vec<u8>> {
+    if !(MIN_SAMPLE_DIM..=MAX_SAMPLE_DIM).contains(&width)
+        || !(MIN_SAMPLE_DIM..=MAX_SAMPLE_DIM).contains(&height)
+    {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "sample",
+            reason: format!(
+                "width and height must be in [{MIN_SAMPLE_DIM}, {MAX_SAMPLE_DIM}], got {width}x{height}"
+            ),
+        });
+    }
     let img = generate_sample_photo(width, height);
     let (bytes, _) = encode_image(
         &img,

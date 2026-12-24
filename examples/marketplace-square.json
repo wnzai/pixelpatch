@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "Marketplace Square 1:1",
+  "description": "E-commerce catalog square: auto-level, subtle lift, crisp edge detail, and 1080x1080 white padded frame without cropping product edges.",
+  "strip_metadata": true,
+  "operations": [
+    { "op": "auto_level", "clip_percent": 1.0 },
+    { "op": "exposure", "stops": 0.14 },
+    { "op": "contrast", "amount": 0.10 },
+    { "op": "sharpen", "amount": 0.45, "radius": 1.0 },
+    { "op": "pad_square", "size": 1080, "padding_percent": 8.0, "background": [255, 255, 255, 255] }
+  ]
+}

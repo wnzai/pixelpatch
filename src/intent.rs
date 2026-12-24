@@ -92,6 +92,7 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
 
     let mut strip_metadata = true;
     let mut center_crop: Option<(u32, u32)> = None;
+    let mut pad_square: Option<(u32, f32, [u8; 4])> = None;
     let mut resize: Option<(Option<u32>, Option<u32>, ResizeFit)> = None;
     let mut auto_level: Option<f32> = None;
     let mut exposure: Option<f32> = None;
@@ -184,6 +185,53 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         contrast.get_or_insert(0.08);
         sharpen.get_or_insert((0.35, 1.0));
         notes.push("framed 1:1 512px avatar with subtle tonal polish".into());
+    }
+
+    if contains_any(
+        &lower,
+        &[
+            "marketplace square",
+            "marketplace",
+            "catalog square",
+            "white square",
+            "pad square",
+            "电商白底",
+            "白底方图",
+            "商品方图",
+            "电商方图",
+        ],
+    ) {
+        matched.push("marketplace_square".into());
+        auto_level.get_or_insert(1.0);
+        exposure.get_or_insert(0.14);
+        contrast.get_or_insert(0.10);
+        sharpen.get_or_insert((0.45, 1.0));
+        pad_square = Some((1080, 8.0, [255, 255, 255, 255]));
+        notes
+            .push("framed 1080x1080 white padded marketplace square without cropping edges".into());
+    }
+
+    if contains_any(
+        &lower,
+        &[
+            "document scan",
+            "scan document",
+            "receipt scan",
+            "whiteboard",
+            "扫描件",
+            "文档扫描",
+            "合同清晰",
+            "纸质文档",
+            "发票清晰",
+        ],
+    ) {
+        matched.push("document_scan".into());
+        auto_level = Some(2.5);
+        grayscale = true;
+        exposure = Some(0.18);
+        contrast = Some(0.36);
+        sharpen = Some((0.55, 1.0));
+        notes.push("applied high-legibility monochrome document scan cleanup".into());
     }
 
     // Exposure / brightness (check darken before brighten so "降低亮度" does not match "亮度").
@@ -552,6 +600,13 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         ops.push(Operation::Sharpen {
             amount: round2_f32(amount),
             radius: round2_f32(radius),
+        });
+    }
+    if let Some((size, padding_percent, background)) = pad_square {
+        ops.push(Operation::PadSquare {
+            size,
+            padding_percent,
+            background,
         });
     }
 

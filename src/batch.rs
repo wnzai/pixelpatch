@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::audit::{
-    AuditPolicy, AuditSummary, audit_failed_item, audit_processed_item, summarize_audit,
+    AuditPolicy, AuditSummary, audit_encoded_bytes, audit_failed_item, audit_processed_item,
+    summarize_audit,
 };
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
@@ -109,7 +110,11 @@ pub fn run_batch_with_audit(
         .max_depth(max_depth)
         .into_iter()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_file() && is_supported_image(entry.path()))
+        .filter(|entry| {
+            entry.file_type().is_file()
+                && (is_supported_image(entry.path())
+                    || crate::ops::unsupported_camera_extension(entry.path()).is_some())
+        })
         .map(|entry| entry.into_path())
         .collect();
     files.sort();
@@ -178,8 +183,25 @@ pub fn run_batch_with_audit(
 
         if output_path.exists() && !options.overwrite {
             // Rerunning a batch must not report finished outputs as failures.
-            // The existing file is kept and left out of the audit of this run.
+            // The existing file is kept untouched, but it is still audited
+            // read-only so a `--fail-on` gate judges what is on disk instead
+            // of passing on an empty run.
             skipped += 1;
+            audit_items.push(match std::fs::read(&output_path) {
+                Ok(bytes) => audit_encoded_bytes(
+                    rel_display.clone(),
+                    fname.clone(),
+                    out_fname.clone(),
+                    &bytes,
+                    audit_policy,
+                ),
+                Err(err) => audit_failed_item(
+                    rel_display.clone(),
+                    fname.clone(),
+                    out_fname.clone(),
+                    PixelPatchError::path_io("read existing output", &output_path, err).to_string(),
+                ),
+            });
             items.push(BatchItemResult {
                 input: input_path.display().to_string(),
                 output: output_path.display().to_string(),

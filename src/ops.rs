@@ -97,10 +97,22 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
             reason: "image file is empty (0 bytes)".into(),
         });
     }
+    if let Some(kind) = sniff_unsupported_container(bytes) {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "input",
+            reason: unsupported_container_message(kind),
+        });
+    }
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(PixelPatchError::from)?;
     let guessed = reader.format();
+    if guessed.is_none() {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "input",
+            reason: "not a recognized image (supported inputs: PNG, JPEG, WebP, BMP, GIF)".into(),
+        });
+    }
     let mut decoder = reader.into_decoder()?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut dyn_img = DynamicImage::from_decoder(decoder)?;
@@ -108,6 +120,52 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
         dyn_img.apply_orientation(orientation);
     }
     Ok((dyn_img.to_rgba8(), guessed))
+}
+
+/// Human-readable reason for a known-but-unsupported container, shared by the
+/// CLI, batch, audit and Studio so every surface explains HEIC the same way.
+pub fn unsupported_container_message(kind: &str) -> String {
+    format!(
+        "{kind} images are not supported (PixelPatch decodes PNG, JPEG, WebP, BMP and GIF). \
+         Convert it to JPEG first, e.g. on macOS `sips -s format jpeg in.heic --out in.jpg`, \
+         or set iPhone Settings > Camera > Formats to Most Compatible"
+    )
+}
+
+/// Returns the container name if `path` has a HEIC/HEIF/AVIF extension.
+pub fn unsupported_camera_extension(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "heic" | "heif" | "hif" => Some("HEIC/HEIF"),
+        "avif" => Some("AVIF"),
+        _ => None,
+    }
+}
+
+/// Detects ISO-BMFF image containers (HEIC/HEIF/AVIF) by their `ftyp` brand,
+/// so a renamed `photo.jpg` that is really HEIC gets a clear error.
+pub fn sniff_unsupported_container(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let box_len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let end = box_len.clamp(12, bytes.len().min(64));
+    let mut brands = vec![&bytes[8..12]];
+    let mut i = 16;
+    while i + 4 <= end {
+        brands.push(&bytes[i..i + 4]);
+        i += 4;
+    }
+    let has = |set: &[&[u8; 4]]| brands.iter().any(|b| set.iter().any(|s| *b == &s[..]));
+    if has(&[b"avif", b"avis"]) {
+        Some("AVIF")
+    } else if has(&[
+        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1",
+    ]) {
+        Some("HEIC/HEIF")
+    } else {
+        None
+    }
 }
 
 /// Detects whether the encoded image bytes contain a multi-frame animation (GIF or WebP).
@@ -761,16 +819,19 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
         *k /= ksum;
     }
 
-    // Horizontal pass (alpha-weighted to avoid dark bleeding across transparent edges).
+    // Separable blur. The horizontal pass is alpha-weighted to avoid dark
+    // bleeding across transparent edges. Only the `2 * radius + 1` horizontal
+    // rows the vertical kernel needs are kept, in a ring buffer, instead of a
+    // full-frame f32 copy (16 bytes per pixel, ~800 MB for a 50 MP photo).
+    // The arithmetic and its order are unchanged, so output stays bit-identical.
     let src_raw = img.as_raw();
     let w_usize = w as usize;
     let h_usize = h as usize;
     let max_x = w as i32 - 1;
     let max_y = h as i32 - 1;
-    let mut horiz = vec![[0.0f32; 4]; w_usize * h_usize];
-    for y in 0..h_usize {
+    let horiz_row = |y: usize, row: &mut [[f32; 4]]| {
         let row_off = y * w_usize;
-        for x in 0..w_usize {
+        for (x, slot) in row.iter_mut().enumerate() {
             let mut r = 0.0f32;
             let mut g = 0.0f32;
             let mut b = 0.0f32;
@@ -787,13 +848,25 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
             }
             let inv = if wsum > 0.0 { 1.0 / wsum } else { 0.0 };
             let orig_a = src_raw[(row_off + x) * 4 + 3] as f32;
-            horiz[row_off + x] = [r * inv, g * inv, b * inv, orig_a];
+            *slot = [r * inv, g * inv, b * inv, orig_a];
         }
-    }
+    };
+
+    let ring_len = ((radius * 2 + 1) as usize).min(h_usize);
+    let mut ring = vec![[0.0f32; 4]; ring_len * w_usize];
+    let mut computed_through: Option<usize> = None;
 
     // Vertical pass.
     let mut out_raw = vec![0u8; w_usize * h_usize * 4];
     for y in 0..h_usize {
+        let need = (y as i32 + radius).min(max_y) as usize;
+        let first_new = computed_through.map_or(0, |c| c + 1);
+        for ry in first_new..=need {
+            let slot = (ry % ring_len) * w_usize;
+            horiz_row(ry, &mut ring[slot..slot + w_usize]);
+        }
+        computed_through = Some(need.max(computed_through.unwrap_or(0)));
+
         let row_off = y * w_usize;
         for x in 0..w_usize {
             let mut r = 0.0f32;
@@ -802,7 +875,7 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
             let mut wsum = 0.0f32;
             for k in -radius..=radius {
                 let sy = (y as i32 + k).clamp(0, max_y) as usize;
-                let hpx = horiz[sy * w_usize + x];
+                let hpx = ring[(sy % ring_len) * w_usize + x];
                 let alpha_w = (hpx[3] * (1.0 / 255.0)).max(0.001);
                 let wt = kernel[(k + radius) as usize] * alpha_w;
                 r += hpx[0] * wt;

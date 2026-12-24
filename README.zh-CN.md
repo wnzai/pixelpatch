@@ -170,7 +170,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - `500k`、`0.5MB`、`1.5 MB` 分别对应 500、512、1536 KB。预算是硬上限，无法满足时会报错。
 - `--save-recipe` 只保存像素操作，不保存 `--target-kb` 或提示词里的体积上限。复用配方时请再传一次 `--target-kb`。
 - 输出先写入临时文件，再重命名到目标路径。磁盘写满、无写权限或按 Ctrl+C 都不会在输出路径留下半成品；`--overwrite` 失败时保留原来的文件。
-- 重跑 `batch` 时，已存在的输出会被跳过，记为 skipped 而不是 failed，例如 `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`。只要没有真正失败的文件，退出码就是 0。批处理被中断时，已完成的文件都是完整的并会保留，正在处理的文件不会留下半成品。重跑同一条命令即可继续。
+- 重跑 `batch` 时，已存在的输出会被跳过，记为 skipped 而不是 failed，例如 `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`。只要没有真正失败的文件，退出码就是 0。被跳过的输出仍会只读审计，`--fail-on` 门禁每次都按磁盘上的实际文件判定。批处理被中断时，已完成的文件都是完整的并会保留，正在处理的文件不会留下半成品。重跑同一条命令即可继续。
 - 完全不支持的指令会在执行时失败。`suggest` 仍返回 `unsupported_hints` 供审阅。格式与输出后缀冲突，或图片与配方路径冲突时会报错。批处理写回输入目录须显式传入 `--overwrite`。递归批处理禁止将输出目录设为输入目录的子目录。
 
 **本地 Studio HTTP API（`127.0.0.1`）**：
@@ -215,6 +215,7 @@ python3 scripts/benchmark.py
 ## 支持平台与已知边界
 
 - **预编译目标**：`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`（社区未签名二进制，通过 SHA-256 校验；也支持 `cargo install` 从源码编译）。
+- **输入格式**：PNG、JPEG、WebP、BMP、GIF。不解码 HEIC/HEIF 与 AVIF（iPhone 默认格式），会报错并提示先转成 JPEG；`batch` 会把它们计为失败，不会悄悄忽略。
 - **WebP 无损模式**：为保持零 C 依赖编译，当前 WebP 编码使用纯 Rust `image-webp` 无损模式。 动图重新编码时只处理首帧并提示。
 - **浏览器批处理上限**：Web 端 `/api/batch` 与 `/api/audit` 单次上限 24 张；海量目录请使用 `pixelpatch batch` 或 `pixelpatch audit` CLI。
 - **不吹牛的诚实能力边界（`unsupported_hints`）**：不包含 AI 人像抠图、证件照换底色、文生图/重绘、图层蒙版或 PSD 编辑。当用户输入 `证件照换蓝底` 等超出确定性引擎范围的需求时，PixelPatch 会直接给出 `unsupported_hints` 诚实提示并禁用应用按钮，绝不胡改像素：

@@ -1090,7 +1090,24 @@
     }
   }
 
+  // HEIC/HEIF/AVIF from phones: Safari can preview them, but the Rust engine
+  // cannot decode them, so say so up front instead of "corrupted image".
+  function unsupportedCameraFormat(blob, filename) {
+    const ext = (String(filename || "").split(".").pop() || "").toLowerCase();
+    const type = String(blob?.type || "").toLowerCase();
+    if (["heic", "heif", "hif"].includes(ext) || /image\/hei[cf]/.test(type)) return "HEIC/HEIF";
+    if (ext === "avif" || type === "image/avif") return "AVIF";
+    return null;
+  }
+
   async function setSourceImage(blob, filename) {
+    const cameraFormat = unsupportedCameraFormat(blob, filename);
+    if (cameraFormat) {
+      showError(
+        `${filename}: ${cameraFormat} images are not supported. Convert it to JPEG first (macOS: sips -s format jpeg in.heic --out in.jpg), or set iPhone Settings > Camera > Formats to Most Compatible.`
+      );
+      return false;
+    }
     const tempUrl = URL.createObjectURL(blob);
     let dims;
     try {

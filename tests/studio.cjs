@@ -134,6 +134,17 @@ async function check(page, url) {
   console.log("server gone", lost);
   assert.match(lost, /Lost connection to the local PixelPatch server/);
   await page.unroute("**/api/suggest");
+
+  // iPhone HEIC: name the format and the fix instead of "corrupted image".
+  const heic = Buffer.concat([
+    Buffer.from([0, 0, 0, 24]), Buffer.from("ftypheic"), Buffer.alloc(4), Buffer.from("mif1heic"),
+  ]);
+  await el("fileInput").setInputFiles({name: "IMG_0001.HEIC", mimeType: "image/heic", buffer: heic});
+  await page.waitForFunction(() => /HEIC/.test(document.querySelector("#errorBannerText").textContent));
+  const heicMsg = await el("errorBannerText").innerText();
+  console.log("heic", heicMsg);
+  assert.match(heicMsg, /HEIC\/HEIF images are not supported/);
+  assert.match(heicMsg, /Convert it to JPEG/);
 }
 
 async function main() {

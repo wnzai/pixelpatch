@@ -591,6 +591,13 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
 }
 
 fn check_input_extension(path: &Path) -> anyhow::Result<()> {
+    if let Some(kind) = pixelpatch::ops::unsupported_camera_extension(path) {
+        bail!(
+            "cannot read {}: {}",
+            path.display(),
+            pixelpatch::ops::unsupported_container_message(kind)
+        );
+    }
     if path.extension().is_some() && !pixelpatch::batch::is_supported_image(path) {
         bail!("unsupported input image extension: {}", path.display());
     }

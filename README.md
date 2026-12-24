@@ -170,7 +170,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - `500k`, `0.5MB` and `1.5 MB` map to 500, 512 and 1536 KB. A size budget is a hard cap. Processing fails if it cannot be met.
 - `--save-recipe` stores pixel operations only. A size budget from `--target-kb` or the prompt is not saved, so pass `--target-kb` again when you reuse the recipe.
 - Outputs are written to a temporary file and renamed into place. A full disk, a permission error or Ctrl+C never leaves a partial file at the output path, and a failed `--overwrite` keeps the previous file.
-- Rerunning `batch` skips outputs that already exist and lists them as skipped, not failed: `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`. The exit code is 0 unless a file really fails. If a batch is interrupted, every file it finished is complete and kept, and the file in progress leaves nothing behind. Rerun the same command to continue.
+- Rerunning `batch` skips outputs that already exist and lists them as skipped, not failed: `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`. The exit code is 0 unless a file really fails. Skipped outputs are still audited read-only, so a `--fail-on` gate judges the files on disk on every run. If a batch is interrupted, every file it finished is complete and kept, and the file in progress leaves nothing behind. Rerun the same command to continue.
 - A wholly unsupported edit fails at execution. `suggest` returns `unsupported_hints` for review. Conflicting formats and output extensions or overlapping image and recipe paths fail validation. Batch output to the input directory requires `--overwrite`. Recursive batches reject output subdirectories inside the input tree.
 
 **Local Studio HTTP API (`127.0.0.1`)**:
@@ -215,6 +215,7 @@ python3 scripts/benchmark.py
 ## Supported Platforms & Known Limitations
 
 - **Prebuilt Release targets**: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` (unsigned community binaries verified via SHA-256; or build from source via `cargo install`).
+- **Inputs**: PNG, JPEG, WebP, BMP and GIF. HEIC/HEIF and AVIF (the iPhone default) are not decoded. They fail with a message telling you to convert to JPEG first, and `batch` counts them as failed instead of ignoring them.
 - **Lossless WebP only**: WebP export uses pure-Rust `image-webp` lossless mode to stay C-toolchain-free. Re-encoding animated images processes only the first frame and emits a warning.
 - **Web batch/audit cap**: Browser `/api/batch` and `/api/audit` cap requests at 24 files; use `pixelpatch batch` or `pixelpatch audit` CLI for large folders.
 - **Honest non-generative scope (`unsupported_hints`)**: No AI portrait matting, ID-photo background replacement, diffusion synthesis, layer stacks, or PSD editing. When asked for an unsupported task like `证件照换蓝底`, PixelPatch explicitly returns `unsupported_hints` and disables Apply rather than faking an edit:

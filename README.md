@@ -42,7 +42,7 @@ Heavy AI photo suites (including large Photoshop-style AI editors like PhotoCraf
   - **Metadata stripping**: Enabled by default; re-encoding strips EXIF, GPS, IPTC, XMP, and text chunks.
   - **Perceptual & size reporting**: Every run reports before/after dimensions, encoded byte delta, luminance/contrast/saturation stats, PSNR, windowed SSIM-like perceptual similarity, and per-step timing in milliseconds.
 - **Honest Offline Intent-to-Recipe Assistant**:
-  - Parses natural-language intents locally without network calls (e.g., *"clean product photo, warm tone, resize 1200x800"*, *"social avatar"*, *"brighten slightly and sharpen"*, *"black and white high contrast"*).
+  - Parses natural-language intents in English and Chinese locally without network calls (e.g., *"clean product photo, warm tone, resize 1200x800"*, *"social avatar"*, *"清理产品图，提亮，稍微锐化，导出 1200px"*, *"黑白，去元数据"*).
   - Suggestions are explicitly labeled `SUGGESTED · UNAPPLIED` until you review and apply them.
   - Optional OpenAI-compatible text endpoint (`PIXELPATCH_AI_URL` / UI drawer) for users who want LLM recipe drafting (Ollama, vLLM, OpenAI, etc.)—**sends only your text prompt and optional pixel dimensions, never image bytes**, and falls back deterministically to offline rules if unreachable.
 - **Local Web Studio (`pixelpatch serve`)**:

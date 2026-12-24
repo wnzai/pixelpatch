@@ -210,6 +210,148 @@ fn offline_intent_parser_handles_common_intents() {
 }
 
 #[test]
+fn offline_intent_parser_handles_chinese_keywords_and_mixed_prompts() {
+    // Regression test for Chinese product-photo repair prompt.
+    let product = suggest_recipe_offline("清理产品图，提亮，稍微锐化，导出 1200px");
+    assert_eq!(product.source, SuggestionSource::OfflineRules);
+    assert_eq!(product.status, "suggested_not_applied");
+    assert!(
+        product
+            .matched_intents
+            .iter()
+            .any(|m| m == "clean_product_photo")
+    );
+    assert!(product.matched_intents.iter().any(|m| m == "brighten"));
+    assert!(product.matched_intents.iter().any(|m| m == "sharpen"));
+    assert!(product.matched_intents.iter().any(|m| m == "resize"));
+    assert!(product.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::Resize {
+            width: Some(1200),
+            height: Some(1200),
+            ..
+        }
+    )));
+    assert!(
+        product
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::AutoLevel { .. }))
+    );
+    assert!(
+        product
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Exposure { stops } if *stops > 0.0))
+    );
+    assert!(
+        product
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Sharpen { amount, .. } if *amount > 0.0))
+    );
+
+    // 亮度 / 降低亮度 disambiguation.
+    let brighter = suggest_recipe_offline("提高亮度一点");
+    assert!(brighter.matched_intents.iter().any(|m| m == "brighten"));
+    assert!(
+        brighter
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Exposure { stops } if *stops > 0.0))
+    );
+
+    let darker = suggest_recipe_offline("降低亮度");
+    assert!(darker.matched_intents.iter().any(|m| m == "darken"));
+    assert!(
+        darker
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Exposure { stops } if *stops < 0.0))
+    );
+
+    // 黑白 + 去元数据.
+    let mono = suggest_recipe_offline("黑白高对比，去元数据");
+    assert!(mono.matched_intents.iter().any(|m| m == "grayscale"));
+    assert!(mono.matched_intents.iter().any(|m| m == "strip_metadata"));
+    assert!(mono.recipe.strip_metadata);
+    assert!(
+        mono.recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Grayscale))
+    );
+
+    // 清理元数据 must not falsely trigger clean_product_photo.
+    let meta_only = suggest_recipe_offline("清理元数据");
+    assert!(
+        meta_only
+            .matched_intents
+            .iter()
+            .any(|m| m == "strip_metadata")
+    );
+    assert!(
+        !meta_only
+            .matched_intents
+            .iter()
+            .any(|m| m == "clean_product_photo")
+    );
+    assert!(meta_only.recipe.operations.is_empty());
+
+    // 暖色 / 冷色 / 头像.
+    let warm_avatar = suggest_recipe_offline("头像，暖色，锐化");
+    assert!(
+        warm_avatar
+            .matched_intents
+            .iter()
+            .any(|m| m == "social_avatar")
+    );
+    assert!(warm_avatar.matched_intents.iter().any(|m| m == "warm"));
+    assert!(warm_avatar.matched_intents.iter().any(|m| m == "sharpen"));
+    assert!(warm_avatar.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::CenterCrop {
+            aspect_w: 1,
+            aspect_h: 1
+        }
+    )));
+    assert!(
+        warm_avatar
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Temperature { shift } if *shift > 0.0))
+    );
+
+    let cool = suggest_recipe_offline("冷色，清理，导出800x600");
+    assert!(cool.matched_intents.iter().any(|m| m == "cool"));
+    assert!(
+        cool.matched_intents
+            .iter()
+            .any(|m| m == "clean_product_photo")
+    );
+    assert!(
+        cool.recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Temperature { shift } if *shift < 0.0))
+    );
+    assert!(cool.recipe.operations.iter().any(|op| matches!(
+        op,
+        Operation::Resize {
+            width: Some(800),
+            height: Some(600),
+            ..
+        }
+    )));
+}
+
+#[test]
 fn batch_folder_mode_processes_images_and_guards_in_place_overwrite() {
     let tmp = tempfile::tempdir().unwrap();
     let in_dir = tmp.path().join("in");

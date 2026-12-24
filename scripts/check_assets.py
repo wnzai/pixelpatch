@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify PixelPatch local assets, links, DOM bindings, and version consistency.
+"""Verify PixelPatch local assets, links, anchors, DOM bindings, CLI examples, and version consistency.
 
 Zero external dependencies (Python 3 stdlib only).
 """
@@ -26,6 +26,41 @@ def extract_cargo_version() -> str:
     return m.group(1)
 
 
+def github_slug(heading: str) -> str:
+    text = re.sub(r"`([^`]*)`", r"\1", heading)
+    text = re.sub(r"\*\*([^*]*)\*\*", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = text.strip().lower()
+    out: list[str] = []
+    for ch in text:
+        if ch.isalnum() or ch in (" ", "-", "_") or "\u4e00" <= ch <= "\u9fff":
+            out.append(ch)
+    return "".join(out).replace(" ", "-")
+
+
+def extract_md_anchors(md_text: str) -> set[str]:
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    for line in md_text.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = re.match(r"^#{1,6}\s+(.+)$", line)
+        if not m:
+            continue
+        base = github_slug(m.group(1))
+        if base in counts:
+            counts[base] += 1
+            anchors.add(f"{base}-{counts[base]}")
+        else:
+            counts[base] = 0
+            anchors.add(base)
+    return anchors
+
+
 def check_file_non_empty(path: pathlib.Path, errors: list[str], context: str) -> None:
     if not path.exists():
         errors.append(f"[{context}] missing local asset/link: {path.relative_to(ROOT)}")
@@ -43,43 +78,72 @@ def check_file_non_empty(path: pathlib.Path, errors: list[str], context: str) ->
             errors.append(f"[{context}] invalid SVG markup: {path.relative_to(ROOT)}")
 
 
-def check_readme_links(errors: list[str]) -> None:
-    md = read_text("README.md")
-    # Markdown links & images: [text](target)
-    for target in re.findall(r"\]\(([^)]+)\)", md):
-        target = target.strip()
-        if target.startswith(("http://", "https://", "#", "mailto:")):
-            continue
-        clean = target.split("#", 1)[0]
-        if clean:
-            check_file_non_empty(ROOT / clean, errors, "README.md")
+def check_suggest_prompt_syntax(rel: str, text: str, errors: list[str]) -> None:
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if "pixelpatch suggest" in line and "--prompt" not in line and "--help" not in line:
+            errors.append(f"[{rel}:{line_no}] pixelpatch suggest example missing --prompt flag")
 
-    # HTML img/source attributes in README (<picture>, <img>)
-    for attr in re.findall(r'(?:src|srcset)="([^"]+)"', md):
-        attr = attr.strip()
-        if attr.startswith(("http://", "https://")):
-            continue
-        check_file_non_empty(ROOT / attr, errors, "README.md")
+
+def check_readme_links(errors: list[str]) -> None:
+    for rel in ("README.md", "README.zh-CN.md"):
+        md = read_text(rel)
+        anchors = extract_md_anchors(md)
+
+        # Markdown links & images: [text](target)
+        for target in re.findall(r"\]\(([^)]+)\)", md):
+            target = target.strip()
+            if target.startswith(("http://", "https://", "mailto:")):
+                continue
+            if target.startswith("#"):
+                if target[1:] not in anchors:
+                    errors.append(f"[{rel}] broken internal anchor: {target}")
+                continue
+            clean = target.split("#", 1)[0]
+            if clean:
+                check_file_non_empty(ROOT / clean, errors, rel)
+
+        # HTML img/source attributes in README (<picture>, <img>)
+        for attr in re.findall(r'(?:src|srcset)="([^"]+)"', md):
+            attr = attr.strip()
+            if attr.startswith(("http://", "https://")):
+                continue
+            check_file_non_empty(ROOT / attr, errors, rel)
+
+        # Verify <picture> blocks have both dark and light sources and non-empty alt
+        for idx, block in enumerate(re.findall(r"<picture>.*?</picture>", md, re.DOTALL), 1):
+            if "prefers-color-scheme: dark" not in block or "prefers-color-scheme: light" not in block:
+                errors.append(f"[{rel}] <picture> #{idx} missing light/dark media sources")
+            alt_m = re.search(r'alt="([^"]+)"', block)
+            if not alt_m:
+                errors.append(f"[{rel}] <picture> #{idx} missing non-empty alt attribute")
+
+        check_suggest_prompt_syntax(rel, md, errors)
 
 
 def check_site_assets(errors: list[str]) -> None:
     site_dir = ROOT / "site"
     html = read_text("site/index.html")
     js = read_text("site/app.js")
+    html_ids = set(re.findall(r'\bid="([^"]+)"', html))
 
     for target in re.findall(r'(?:href|src)="([^"]+)"', html):
-        if target.startswith(("http://", "https://", "#", "mailto:")):
+        if target.startswith(("http://", "https://", "mailto:")):
+            continue
+        if target.startswith("#"):
+            if target != "#" and target[1:] not in html_ids:
+                errors.append(f"[site/index.html] broken internal anchor: {target}")
             continue
         check_file_non_empty(site_dir / target, errors, "site/index.html")
 
-    for target in re.findall(r'src:\s*"(assets/[^"]+)"', js):
+    for target in sorted(set(re.findall(r'"(assets/[^"]+)"', js))):
         check_file_non_empty(site_dir / target, errors, "site/app.js")
 
     # Verify every getElementById in site/app.js exists in site/index.html
-    html_ids = set(re.findall(r'\bid="([^"]+)"', html))
     for js_id in sorted(set(re.findall(r'getElementById\("([^"]+)"\)', js))):
         if js_id not in html_ids:
             errors.append(f"[site/app.js] references missing DOM id #{js_id}")
+
+    check_suggest_prompt_syntax("site/app.js", js, errors)
 
 
 def check_web_assets_and_bindings(errors: list[str]) -> None:
@@ -109,6 +173,7 @@ def check_version_consistency(version: str, errors: list[str]) -> None:
     expected_tag = f"v{version}"
     checked_files = [
         "README.md",
+        "README.zh-CN.md",
         "site/index.html",
         "site/app.js",
         "web/index.html",

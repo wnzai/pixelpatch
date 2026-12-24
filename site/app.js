@@ -1,6 +1,9 @@
 (() => {
   const I18N = {
     en: {
+      pageTitle: "PixelPatch — AI suggests. Rust applies.",
+      pageDesc:
+        "Local-first deterministic Rust image repair CLI and zero-upload browser studio with undo/redo recipe history, target-KB compression, EXIF auto-orientation, multi-size export packs, deterministic quality audit gates, and visual contact sheets.",
       skip: "Skip to content",
       "nav.compare": "Before / After",
       "nav.devices": "Studio",
@@ -8,12 +11,12 @@
       "nav.benchmarks": "Benchmarks",
       "nav.privacy": "Privacy",
       "nav.releases": "Releases",
-      "hero.eyebrow": "PURE RUST · 5.76 MiB BINARY · ZERO PIXEL UPLOADS",
+      "hero.eyebrow": "PURE RUST · 5.76 MiB · ZERO UPLOADS",
       "hero.title": "AI suggests.<br />Rust applies.",
       "hero.lead":
         "Turn raw product shots, dim document photos, and wide portraits into delivery-ready assets in milliseconds. Paste via ⌘V or drop files locally, draft EN/中文 recipes with target-KB size budgets and EXIF auto-orientation, and run every pixel on 127.0.0.1.",
       "hero.download": "Download v0.4.0",
-      "hero.tryCompare": "Inspect Real Outputs",
+      "hero.tryCompare": "Inspect Outputs",
       "hero.docs": "Docs",
       "spec.binaryK": "Binary",
       "spec.binaryD": "CLI + embedded Studio + audit engine",
@@ -55,7 +58,7 @@
       "pipeline.sub":
         "Suggestions are always marked <code>suggested_not_applied</code>—and unsupported requests return explicit <code>unsupported_hints</code> instead of faking results.",
       "pipeline.step1": "01 · OFFLINE INTENT PARSER",
-      "pipeline.step2": "02 · VERSIONED JSON RECIPE",
+      "pipeline.step2": "02 · VERSIONED JSON OUTPUT",
       "pipeline.step3": "03 · DETERMINISTIC RUST EXECUTION",
       "pipeline.cliLabel": "CLI command",
       "pipeline.guarantee":
@@ -63,7 +66,7 @@
       "bench.kicker": "MEASURED PERFORMANCE",
       "bench.title": "Sub-130ms 1080p pipelines in a 5.76 MiB binary",
       "bench.sub":
-        "Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.4.0 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.",
+        "Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.4.0 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>, 5.76 MiB; GitHub Release macOS arm64 binary is 5.73 MiB / 2.81 MiB <code>.tar.gz</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.",
       "bench.thWorkload": "Workload",
       "bench.thIO": "Input → Output",
       "bench.thSize": "Size Delta",
@@ -106,6 +109,9 @@
       "footer.contributing": "Contributing",
     },
     zh: {
+      pageTitle: "PixelPatch — AI 给配方，Rust 做像素。",
+      pageDesc:
+        "本地优先的确定性 Rust 图像修复 CLI 与零上传浏览器工作台：中英文离线配方建议、--target-kb 目标体积压缩、EXIF 自动旋正剥离、多尺寸导出包与交付质量门禁。",
       skip: "跳到正文",
       "nav.compare": "前后对比",
       "nav.devices": "工作台",
@@ -113,12 +119,12 @@
       "nav.benchmarks": "实测性能",
       "nav.privacy": "隐私边界",
       "nav.releases": "版本下载",
-      "hero.eyebrow": "纯 RUST · 5.76 MiB 单二进制 · 图片 100% 零上传",
+      "hero.eyebrow": "纯 RUST · 5.76 MiB · 零像素上传",
       "hero.title": "AI 给配方，<br />Rust 做像素。",
       "hero.lead":
         "毫秒级将发灰商品图、暗淡文档拍图和宽幅人像修成可交付素材。支持 ⌘V 剪贴板粘贴与拖图、离线中英文意图、目标体积压缩（--target-kb）与 EXIF 方向自动旋正，所有像素仅在 127.0.0.1 本机内存执行。",
       "hero.download": "下载 v0.4.0",
-      "hero.tryCompare": "查看真实前后对比",
+      "hero.tryCompare": "查看前后对比",
       "hero.docs": "中文文档",
       "spec.binaryK": "单二进制体积",
       "spec.binaryD": "内嵌 CLI + Web 工作台 + 质检引擎",
@@ -160,7 +166,7 @@
       "pipeline.sub":
         "所有建议均显式标记 <code>suggested_not_applied</code>；遇到不支持的能力会诚实返回 <code>unsupported_hints</code>，绝不硬编或胡改。",
       "pipeline.step1": "01 · 离线自然语言意图解析",
-      "pipeline.step2": "02 · 版本化 JSON 配方",
+      "pipeline.step2": "02 · 版本化 JSON 输出",
       "pipeline.step3": "03 · 纯 RUST 确定性像素执行",
       "pipeline.cliLabel": "对应 CLI 命令",
       "pipeline.guarantee":
@@ -168,7 +174,7 @@
       "bench.kicker": "CARGO 实测性能与内存",
       "bench.title": "5.76 MiB 二进制，1080p 管线 130ms 内完成",
       "bench.sub":
-        "使用 <code>python3 scripts/benchmark.py</code> 在 Apple Silicon（<code>Darwin arm64</code>、<code>rustc 1.100.1</code>）实测 <code>./target/release/pixelpatch</code> v0.4.0：1 次预热 + 5 次取中位数，峰值内存由 <code>/usr/bin/time -l</code> 测得。",
+        "使用 <code>python3 scripts/benchmark.py</code> 在 Apple Silicon（<code>Darwin arm64</code>、<code>rustc 1.100.1</code>，5.76 MiB；GitHub Release macOS arm64 预编译包解压为 5.73 MiB / 压缩包 2.81 MiB）实测 <code>./target/release/pixelpatch</code> v0.4.0：1 次预热 + 5 次取中位数，峰值内存由 <code>/usr/bin/time -l</code> 测得。",
       "bench.thWorkload": "测试负载",
       "bench.thIO": "输入 → 输出",
       "bench.thSize": "体积变化",
@@ -239,6 +245,8 @@
   const HERO_SHOTS = {
     demo: {
       src: "assets/studio-demo.webp",
+      width: 1120,
+      height: 690,
       alt: "Real PixelPatch v0.4.0 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
       caption: {
         en: 'Real recording of <code>pixelpatch serve</code> (v0.4.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
@@ -247,6 +255,8 @@
     },
     workbench: {
       src: "assets/studio-screenshot.png",
+      width: 1440,
+      height: 900,
       alt: "PixelPatch v0.4.0 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
       caption: {
         en: 'Real 1440px light capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review, Undo/Redo history, and live JSON recipe.',
@@ -255,6 +265,8 @@
     },
     dark: {
       src: "assets/mac-studio-dark.png",
+      width: 1536,
+      height: 1020,
       alt: "PixelPatch v0.4.0 obsidian dark local browser studio inside a macOS window frame",
       caption: {
         en: 'Obsidian dark mode (<code>#0B0B0E</code>) capture of <code>pixelpatch serve</code> with crisp silver-white typography and identical Rust telemetry.',
@@ -263,6 +275,8 @@
     },
     pack: {
       src: "assets/studio-batch-screenshot.png",
+      width: 1440,
+      height: 900,
       alt: "PixelPatch v0.4.0 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
       caption: {
         en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, Audit JSON, and a pure-Rust contact sheet.',
@@ -275,6 +289,10 @@
     "marketplace-square": {
       before: "assets/compare/marketplace-square-before.png",
       after: "assets/compare/marketplace-square-after.png",
+      beforeW: 1200,
+      beforeH: 800,
+      afterW: 1080,
+      afterH: 1080,
       dims: "1200×800 → 1080×1080",
       size: "458.9 KB → 685.9 KB",
       time: "58.2 ms",
@@ -283,6 +301,10 @@
     "clean-product": {
       before: "assets/compare/clean-product-before.png",
       after: "assets/compare/clean-product-after.png",
+      beforeW: 1200,
+      beforeH: 800,
+      afterW: 1200,
+      afterH: 800,
       dims: "1200×800",
       size: "250.6 KB → 274.8 KB",
       time: "54.0 ms",
@@ -291,6 +313,10 @@
     "document-scan": {
       before: "assets/compare/document-scan-before.png",
       after: "assets/compare/document-scan-after.png",
+      beforeW: 1200,
+      beforeH: 800,
+      afterW: 1200,
+      afterH: 800,
       dims: "1200×800",
       size: "505.9 KB → 701.0 KB",
       time: "50.4 ms",
@@ -299,6 +325,10 @@
     "social-avatar": {
       before: "assets/compare/social-avatar-before.png",
       after: "assets/compare/social-avatar-after.png",
+      beforeW: 1200,
+      beforeH: 800,
+      afterW: 512,
+      afterH: 512,
       dims: "1200×800 → 512×512",
       size: "263.5 KB → 166.3 KB (-36.9%)",
       time: "17.0 ms",
@@ -306,14 +336,15 @@
     },
   };
 
+  // Verified verbatim against v0.4.0 Release binary (`pixelpatch suggest --prompt "..." --json`)
   const FLOW_EXAMPLES = {
     marketplace: {
       prompt: "去灰提亮，做成电商白底方图",
       confidence: "offline_rules · 91%",
       rationale:
         "Offline rule match: framed 1080x1080 white padded marketplace square without cropping edges; removed haziness via auto-level, midtone contrast, and micro-clarity; lifted exposure for brighter midtones.",
-      cli: 'pixelpatch suggest --prompt "去灰提亮，做成电商白底方图"',
-      recipe: {
+      cli: 'pixelpatch suggest --prompt "去灰提亮，做成电商白底方图" --output recipe.json',
+      json: {
         version: 1,
         strip_metadata: true,
         operations: [
@@ -326,12 +357,20 @@
           { op: "pad_square", size: 1080, padding_percent: 8.0, background: [255, 255, 255, 255] },
         ],
       },
-      ops: [
-        "1. auto_level (1.2%) + exposure (+0.45 EV) + brightness (+0.03)",
-        "2. contrast (+0.18) + saturation (+0.08) + sharpen (0.45)",
-        "3. pad_square (1080×1080 white #FFFFFF, 8% margin — no edge crop)",
-        "4. EXIF auto-orient on decode + strip metadata on export",
-      ],
+      ops: {
+        en: [
+          "1. auto_level (1.2%) + exposure (+0.45 EV) + brightness (+0.03)",
+          "2. contrast (+0.18) + saturation (+0.08) + sharpen (0.45)",
+          "3. pad_square (1080×1080 white #FFFFFF, 8% margin — no edge crop)",
+          "4. EXIF auto-orient on decode + strip metadata on export",
+        ],
+        zh: [
+          "1. auto_level (1.2%) + 曝光 (+0.45 EV) + 亮度 (+0.03)",
+          "2. 对比度 (+0.18) + 饱和度 (+0.08) + 锐化 (0.45)",
+          "3. pad_square（1080×1080 纯白 #FFFFFF，8% 留白不裁切边缘）",
+          "4. 解码自动 EXIF 旋正，导出默认剥离元数据",
+        ],
+      },
     },
     xhs: {
       prompt: "小红书封面 3:4，压到 500KB 以内",
@@ -339,27 +378,38 @@
       rationale:
         "Offline rule match: center-cropped to 3:4; configured target file size budget <= 500 KB (JPEG).",
       cli: 'pixelpatch apply -i cover.png -o xhs.jpg --prompt "小红书封面 3:4，压到 500KB 以内"',
-      recipe: {
-        version: 1,
-        strip_metadata: true,
+      json: {
+        status: "suggested_not_applied",
         suggested_target_kb: 500,
         suggested_format: "jpeg",
-        operations: [{ op: "center_crop", aspect_w: 3, aspect_h: 4 }],
+        recipe: {
+          version: 1,
+          strip_metadata: true,
+          operations: [{ op: "center_crop", aspect_w: 3, aspect_h: 4 }],
+        },
       },
-      ops: [
-        "1. center_crop 3:4 vertical cover framing",
-        "2. pure-Rust JPEG quality binary search <= 500 KB",
-        "3. fallback proportional downscale if needed to hit budget",
-        "4. strip EXIF / GPS / PNG text chunks",
-      ],
+      ops: {
+        en: [
+          "1. center_crop 3:4 vertical cover framing",
+          "2. pure-Rust JPEG quality binary search <= 500 KB",
+          "3. fallback proportional downscale if needed to hit budget",
+          "4. strip EXIF / GPS / PNG text chunks",
+        ],
+        zh: [
+          "1. center_crop 3:4 竖版封面居中裁切",
+          "2. 纯 Rust JPEG 质量二分搜索，精准压到 <= 500 KB",
+          "3. 仅当质量不足以达标时按比例无失真缩放",
+          "4. 自动剥离 EXIF / GPS / PNG 文本元数据块",
+        ],
+      },
     },
     "cn-product": {
       prompt: "清理产品图，提亮，稍微锐化，导出 1200px",
       confidence: "offline_rules · 96%",
       rationale:
-        "Offline rule match: balanced product cleanup (auto-level, lift, contrast, sharpen); lifted exposure for brighter midtones; unsharp-mask sharpening; resized target to 1200x1200 (Contain).",
-      cli: 'pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px"',
-      recipe: {
+        "Offline rule match: applied balanced product cleanup (auto-level, lift, contrast, sharpen); lifted exposure for brighter midtones; added unsharp-mask edge sharpening; resized target to 1200x1200 (Contain).",
+      cli: 'pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px" --output recipe.json',
+      json: {
         version: 1,
         strip_metadata: true,
         operations: [
@@ -372,32 +422,51 @@
           { op: "sharpen", amount: 0.36, radius: 1.1 },
         ],
       },
-      ops: [
-        "1. resize 1200x1200 (contain · Lanczos3)",
-        "2. auto_level (1.0% percentile stretch)",
-        "3. exposure (+0.29 EV linear-light) + brightness (+0.02)",
-        "4. contrast (+0.10) + saturation (+0.05) + sharpen (0.36)",
-      ],
+      ops: {
+        en: [
+          "1. resize 1200x1200 (contain · Lanczos3)",
+          "2. auto_level (1.0% percentile stretch)",
+          "3. exposure (+0.29 EV linear-light) + brightness (+0.02)",
+          "4. contrast (+0.10) + saturation (+0.05) + sharpen (0.36)",
+        ],
+        zh: [
+          "1. resize 1200×1200（contain · Lanczos3 缩放）",
+          "2. auto_level（1.0% 百分位色阶拉伸）",
+          "3. 曝光 (+0.29 EV 线性光) + 亮度 (+0.02)",
+          "4. 对比度 (+0.10) + 饱和度 (+0.05) + 锐化 (0.36)",
+        ],
+      },
     },
     unsupported: {
       prompt: "证件照换蓝底",
       confidence: "offline_rules · 20%",
       rationale:
         "暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。支持白底留白方图（电商白底方图）、比例裁切（如 3:4 / 1:1）及亮度/白平衡调整。",
-      cli: 'pixelpatch suggest --prompt "证件照换蓝底"',
-      recipe: {
-        version: 1,
-        strip_metadata: true,
+      cli: 'pixelpatch suggest --prompt "证件照换蓝底" --json',
+      json: {
+        status: "suggested_not_applied",
+        confidence: 0.2,
         unsupported_hints: [
-          "暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。",
+          "暂不支持 AI 抠图或更换证件照底色：PixelPatch 为纯本地确定性像素引擎，不含 AI 人像分割模型。支持白底留白方图（电商白底方图）、比例裁切（如 3:4 / 1:1）及亮度/白平衡调整。",
         ],
-        operations: [],
+        recipe: {
+          version: 1,
+          strip_metadata: true,
+          operations: [],
+        },
       },
-      ops: [
-        "1. Returns explicit unsupported_hints instead of fabricating edits",
-        "2. Studio disables Apply button and leaves pixels 100% untouched",
-        "3. Suggests real supported workflows (pad_square, 3:4 / 1:1 crop, tone)",
-      ],
+      ops: {
+        en: [
+          "1. Returns explicit unsupported_hints instead of fabricating edits",
+          "2. Studio disables Apply button and leaves pixels 100% untouched",
+          "3. Suggests real supported workflows (pad_square, 3:4 / 1:1 crop, tone)",
+        ],
+        zh: [
+          "1. 显式返回 unsupported_hints，绝不伪造不支持的修图",
+          "2. 工作台禁用应用按钮，原图像素 100% 保持不动",
+          "3. 明确指引可用能力（白底留白方图、3:4/1:1 裁切、影调修复）",
+        ],
+      },
     },
   };
 
@@ -405,6 +474,7 @@
   const params = new URLSearchParams(window.location.search);
   let activeInstallTab = "unix";
   let activeHeroShot = "demo";
+  let activeFlowKey = "marketplace";
   let activeLang = "en";
 
   const paramLang = params.get("lang");
@@ -423,7 +493,12 @@
   const themeBtn = document.getElementById("themeToggle");
   const themeLabel = document.getElementById("themeLabel");
   const themeIcon = document.getElementById("themeIcon");
+  const menuBtn = document.getElementById("menuToggle");
+  const menuIcon = document.getElementById("menuIcon");
+  const mobileDrawer = document.getElementById("mobileDrawer");
   const starHistoryImg = document.getElementById("starHistoryImg");
+  const heroDocsLink = document.getElementById("heroDocsLink");
+  const footerReadmeLink = document.getElementById("footerReadmeLink");
 
   const heroShotImg = document.getElementById("heroShotImg");
   const heroShotCaption = document.getElementById("heroShotCaption");
@@ -458,21 +533,26 @@
       ? paramTheme
       : savedTheme || (prefersDark ? "dark" : "light");
 
-  function syncThemeLabel(theme) {
+  function syncThemeControls(theme) {
     const isDark = theme === "dark";
     if (activeLang === "zh") {
-      themeLabel.textContent = isDark ? "亮色" : "暗色";
+      const label = isDark ? "亮色" : "暗色";
+      themeLabel.textContent = label;
+      themeBtn.setAttribute("aria-label", `${label}主题切换`);
+      themeBtn.title = isDark ? "切换到亮色模式" : "切换到黑曜石暗色模式";
     } else {
-      themeLabel.textContent = isDark ? "Light" : "Dark";
+      const label = isDark ? "Light" : "Dark";
+      themeLabel.textContent = label;
+      themeBtn.setAttribute("aria-label", `${label} mode`);
+      themeBtn.title = isDark ? "Switch to light mode" : "Switch to obsidian dark mode";
     }
   }
 
   function applyTheme(theme) {
     const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
-    syncThemeLabel(theme);
+    syncThemeControls(theme);
     themeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
-    themeBtn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
     themeIcon.innerHTML = isDark
       ? '<circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" /><path d="M8 1.75V3.1M8 12.9V14.25M1.75 8H3.1M12.9 8H14.25M3.6 3.6L4.55 4.55M11.45 11.45L12.4 12.4M12.4 3.6L11.45 4.55M4.55 11.45L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />'
       : '<path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />';
@@ -481,14 +561,73 @@
       : "https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date";
   }
 
+  // Mobile drawer handling
+  function setDrawerOpen(open) {
+    mobileDrawer.hidden = !open;
+    menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    menuBtn.setAttribute(
+      "aria-label",
+      open
+        ? activeLang === "zh" ? "关闭导航菜单" : "Close navigation menu"
+        : activeLang === "zh" ? "打开导航菜单" : "Open navigation menu"
+    );
+    menuIcon.innerHTML = open
+      ? '<path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />'
+      : '<path d="M2.5 4.25h11M2.5 8h11M2.5 11.75h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />';
+  }
+
+  menuBtn.addEventListener("click", () => {
+    setDrawerOpen(mobileDrawer.hidden);
+  });
+
+  mobileDrawer.querySelectorAll("a").forEach((link) => {
+    link.addEventListener("click", () => setDrawerOpen(false));
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !mobileDrawer.hidden) {
+      setDrawerOpen(false);
+      menuBtn.focus();
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 680 && !mobileDrawer.hidden) {
+      setDrawerOpen(false);
+    }
+  });
+
   // Language switching (persisted in localStorage)
   function applyLang(lang) {
     activeLang = lang === "zh" ? "zh" : "en";
-    document.documentElement.lang = activeLang === "zh" ? "zh-CN" : "en";
-    langLabel.textContent = activeLang === "zh" ? "EN" : "中文";
-    copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
-
     const dict = I18N[activeLang];
+
+    document.documentElement.lang = activeLang === "zh" ? "zh-CN" : "en";
+    document.title = dict.pageTitle;
+    const descMeta = document.querySelector('meta[name="description"]');
+    if (descMeta) descMeta.setAttribute("content", dict.pageDesc);
+
+    const nextLangText = activeLang === "zh" ? "EN" : "中文";
+    langLabel.textContent = nextLangText;
+    langBtn.setAttribute(
+      "aria-label",
+      activeLang === "zh" ? "EN — Switch to English" : "中文 — 切换至简体中文"
+    );
+
+    copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
+    copyBtn.setAttribute("aria-label", activeLang === "zh" ? "复制安装命令" : "Copy install command");
+
+    heroDocsLink.href =
+      activeLang === "zh"
+        ? "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md"
+        : "https://github.com/wnzai/pixelpatch#readme";
+
+    footerReadmeLink.href =
+      activeLang === "zh"
+        ? "https://github.com/wnzai/pixelpatch/blob/main/README.md"
+        : "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md";
+    footerReadmeLink.textContent = activeLang === "zh" ? "English README" : "中文 README";
+
     document.querySelectorAll("[data-i18n]").forEach((el) => {
       const key = el.getAttribute("data-i18n");
       if (dict[key] !== undefined) {
@@ -503,7 +642,9 @@
     const shot = HERO_SHOTS[activeHeroShot];
     heroShotCaption.innerHTML = shot.caption[activeLang];
 
-    syncThemeLabel(document.documentElement.getAttribute("data-theme") || initialTheme);
+    syncThemeControls(document.documentElement.getAttribute("data-theme") || initialTheme);
+    setDrawerOpen(!mobileDrawer.hidden);
+    renderFlow(activeFlowKey);
   }
 
   langBtn.addEventListener("click", () => {
@@ -532,6 +673,8 @@
       if (shot) {
         activeHeroShot = key;
         heroShotImg.src = shot.src;
+        heroShotImg.width = shot.width;
+        heroShotImg.height = shot.height;
         heroShotImg.alt = shot.alt;
         heroShotCaption.innerHTML = shot.caption[activeLang];
       }
@@ -578,7 +721,11 @@
     const preset = COMPARE_PRESETS[key];
     if (!preset) return;
     compareBeforeImg.src = preset.before;
+    compareBeforeImg.width = preset.beforeW;
+    compareBeforeImg.height = preset.beforeH;
     compareAfterImg.src = preset.after;
+    compareAfterImg.width = preset.afterW;
+    compareAfterImg.height = preset.afterH;
     compareDims.textContent = preset.dims;
     compareSize.textContent = preset.size;
     compareTime.textContent = preset.time;
@@ -605,14 +752,16 @@
 
   // Interactive recipe flow
   function renderFlow(key) {
+    activeFlowKey = key;
     const ex = FLOW_EXAMPLES[key];
     flowPrompt.textContent = `"${ex.prompt}"`;
     flowConfidence.textContent = ex.confidence;
     flowRationale.textContent = ex.rationale;
     flowCli.textContent = ex.cli;
-    flowJson.textContent = JSON.stringify(ex.recipe, null, 2);
+    flowJson.textContent = JSON.stringify(ex.json, null, 2);
     flowOps.innerHTML = "";
-    ex.ops.forEach((line) => {
+    const opsList = ex.ops[activeLang] || ex.ops.en;
+    opsList.forEach((line) => {
       const li = document.createElement("li");
       li.textContent = line;
       flowOps.appendChild(li);
@@ -635,5 +784,4 @@
   applyTheme(initialTheme);
   applyLang(activeLang);
   selectComparePreset("marketplace-square");
-  renderFlow("marketplace");
 })();

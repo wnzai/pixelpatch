@@ -170,7 +170,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.100.1`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.4.0`）：
 
-- **Strip 后单二进制体积**：**5.76 MiB**（`6,039,472` 字节）——已内嵌完整 CLI、Rust 像素管线、目标体积压缩器、EXIF 自动旋正解码器、质量审计引擎、联系表渲染器与 Web Studio 前端。
+- **Strip 后单二进制体积**：本地 `rustc 1.100.1` `cargo build --release --locked` 为 **5.76 MiB**（`6,039,472` 字节；GitHub Release `v0.4.0` `aarch64-apple-darwin` 预编译二进制解压后为 **5.73 MiB** / `6,006,736` 字节，压缩包 `2.81 MiB`）——已内嵌完整 CLI、Rust 像素管线、目标体积压缩器、EXIF 自动旋正解码器、质量审计引擎、联系表渲染器与 Web Studio 前端。
 - **测量方法**：每个用例先执行 1 次预热，再连续实测 **5 次取中位数**；测试输入均由 `pixelpatch sample` 确定性生成。总耗时包含进程启动、PNG 解码、像素处理、SSIM+PSNR 指标计算、审计检查与编码写盘；峰值常驻内存（Peak RSS）通过 `/usr/bin/time -l` 读取 `maximum resident set size`。
 
 | 测试负载 | 输入 → 输出 | 体积变化 | 中位总耗时 | 峰值内存 (RSS) |
@@ -283,7 +283,7 @@ python3 scripts/check_assets.py
 - [**qybaihe/skyphone**](https://github.com/qybaihe/skyphone) — 一句话配置电脑端，用语音通过 ChatGPT Skydive（WebRTC）实时控制 Android 手机；单二进制 Rust CLI、MCP 服务、桌面端与独立 Android APK（[skyphone.dev](https://skyphone.dev)）。
 - [**qybaihe/mu**](https://github.com/qybaihe/mu) — 编程 Agent 的大多数决策并不是写代码；将 40 类是非判断交给轻量小模型处理，显著减少 Token 浪费与无效中断（[usemu.dev](https://usemu.dev)）。
 - [**wnzai/magpie-rust**](https://github.com/wnzai/magpie-rust) — 超轻量 Rust 本地双向 OpenAI ↔ Anthropic 网关，面向 Claude Code、Codex 与 OpenCode，支持单任务预算、死循环熔断、故障转移与桌面托盘。
-- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — 将 Anthropic 的 Rattle 语言（`.rt`）转译为标准 Rust Cargo 工程，支持浏览器 WASM 与离线 CLI 逐行诊断迁移阻断点。
+- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — 将 Anthropic 的 Rattle 语言（`.rt`）转译为标准 Rust Cargo 工程，支持浏览器 WASM 与离线 CLI 逐行诊断迁移阻断点（[unrattle.online](https://unrattle.online)）。
 
 ## 开源协议
 

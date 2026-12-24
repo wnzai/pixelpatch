@@ -170,7 +170,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 Measured directly with [`scripts/benchmark.py`](scripts/benchmark.py) against `./target/release/pixelpatch` (`v0.4.0`, compiled with `cargo build --release --locked`, `lto = "thin"`, `strip = true`) on **Apple Silicon (`Darwin arm64`)**, **`rustc 1.100.1`**:
 
-- **Stripped Release Binary Size**: **5.76 MiB** (`6,039,472` bytes) — includes CLI, pixel engine, target-KB compressor, EXIF auto-orient decoder, audit engine, contact-sheet renderer, and embedded web studio.
+- **Stripped Release Binary Size**: **5.76 MiB** (`6,039,472` bytes) from local `rustc 1.100.1` `cargo build --release --locked` (the prebuilt GitHub Release `v0.4.0` `aarch64-apple-darwin` binary is **5.73 MiB** / `6,006,736` bytes, `2.81 MiB` `.tar.gz`) — includes CLI, pixel engine, target-KB compressor, EXIF auto-orient decoder, audit engine, contact-sheet renderer, and embedded web studio.
 - **Methodology**: 1 warmup run + **median of 5 runs** per workload against deterministic PNGs from `pixelpatch sample`. Wall time includes full process startup, PNG decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode; Peak RSS is measured via `/usr/bin/time -l` (`maximum resident set size`).
 
 | Workload | Input → Output | Output Size | Median Wall Time | Peak RSS Memory |
@@ -283,7 +283,7 @@ If you like fast, focused, local-first developer & AI tools, check out these pro
 - [**qybaihe/skyphone**](https://github.com/qybaihe/skyphone) — Control your Android phone by voice with ChatGPT Skydive over WebRTC; single-binary Rust CLI, MCP server, desktop app, and standalone Android APK ([skyphone.dev](https://skyphone.dev)).
 - [**qybaihe/mu**](https://github.com/qybaihe/mu) — Most of what a coding agent decides isn't code; hands 40 kinds of yes/no calls to a small model for fewer wasted tokens and interruptions ([usemu.dev](https://usemu.dev)).
 - [**wnzai/magpie-rust**](https://github.com/wnzai/magpie-rust) — Ultra-light Rust bidirectional OpenAI ↔ Anthropic local LLM gateway for Claude Code, Codex & OpenCode with per-task budgets, loop guard, failover, and desktop tray.
-- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — Transpile Anthropic's Rattle language (`.rt`) into standard Rust Cargo projects with line-level migration diagnostics in browser WASM or offline CLI.
+- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — Transpile Anthropic's Rattle language (`.rt`) into standard Rust Cargo projects with line-level migration diagnostics in browser WASM or offline CLI ([unrattle.online](https://unrattle.online)).
 
 ## License
 

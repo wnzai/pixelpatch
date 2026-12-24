@@ -5,9 +5,15 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PixelPatch — AI suggests. Rust applies.</title>
   <meta name="description" content="Local-first deterministic Rust image repair CLI and zero-upload browser studio with undo/redo recipe history, target-KB compression, EXIF auto-orientation, multi-size export packs, deterministic quality audit gates, and visual contact sheets." />
+  <link rel="canonical" href="https://wnzai.github.io/pixelpatch/" />
+  <link rel="alternate" hreflang="en" href="https://wnzai.github.io/pixelpatch/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://wnzai.github.io/pixelpatch/?lang=zh" />
+  <link rel="alternate" hreflang="x-default" href="https://wnzai.github.io/pixelpatch/" />
   <meta name="theme-color" content="#FFFFFF" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#0B0B0E" media="(prefers-color-scheme: dark)" />
   <meta property="og:type" content="website" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="zh_CN" />
   <meta property="og:site_name" content="PixelPatch" />
   <meta property="og:title" content="PixelPatch — AI suggests. Rust applies." />
   <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-rotate, non-destructive history, export packs, quality audit gates, and zero pixel uploads." />
@@ -24,14 +30,37 @@
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
+  <link rel="preload" as="image" href="assets/studio-demo.webp" fetchpriority="high" />
   <link rel="stylesheet" href="styles.css" />
+  <script>
+    (function(){try{var p=new URLSearchParams(location.search);var t=p.get("theme")||localStorage.getItem("pixelpatch_theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);var l=p.get("lang")||localStorage.getItem("pixelpatch_lang")||((navigator.language||"").toLowerCase().startsWith("zh")?"zh":"en");if(l==="zh")document.documentElement.lang="zh-CN";}catch(e){}})();
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "PixelPatch",
+    "softwareVersion": "v0.4.0",
+    "applicationCategory": "MultimediaApplication",
+    "operatingSystem": "macOS, Linux, Windows",
+    "url": "https://wnzai.github.io/pixelpatch/",
+    "downloadUrl": "https://github.com/wnzai/pixelpatch/releases/tag/v0.4.0",
+    "license": "https://github.com/wnzai/pixelpatch/blob/main/LICENSE-MIT",
+    "description": "Local-first deterministic Rust image repair CLI and zero-upload browser studio with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-orientation, export packs, and quality audit gates.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#main" data-i18n="skip">Skip to content</a>
 
   <header class="nav">
     <div class="container nav-inner">
-      <a href="#" class="brand" aria-label="PixelPatch home">
+      <a href="#" class="brand">
         <svg class="brand-mark-svg" width="24" height="24" viewBox="0 0 32 32" fill="none" aria-hidden="true">
           <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="var(--brand-bg)" stroke="var(--brand-stroke)" stroke-width="1" />
           <rect x="6" y="6" width="9" height="9" rx="2" fill="var(--brand-fg)" />
@@ -42,6 +71,7 @@
         </svg>
         <span class="brand-text">PixelPatch</span>
         <span class="version-tag">v0.4.0</span>
+        <span class="sr-only"> home</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
@@ -57,7 +87,7 @@
           type="button"
           class="lang-btn"
           id="langToggle"
-          aria-label="Switch language between English and Simplified Chinese"
+          aria-label="中文 — Switch language"
           title="Switch language (EN / 中文)"
         >
           <span id="langLabel">中文</span>
@@ -66,19 +96,47 @@
           type="button"
           class="theme-btn"
           id="themeToggle"
-          aria-label="Toggle dark mode"
+          aria-label="Dark — Toggle color theme"
           aria-pressed="false"
           title="Toggle obsidian dark mode"
         >
           <svg class="theme-icon" id="themeIcon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
           </svg>
-          <span id="themeLabel">Dark</span>
+          <span class="theme-label" id="themeLabel">Dark</span>
         </button>
-        <a class="btn-outline" href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener" data-i18n="nav.releases">Releases</a>
-        <a class="btn-solid" href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn-outline nav-ext" href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener" data-i18n="nav.releases">Releases</a>
+        <a class="btn-solid nav-ext" href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener">GitHub</a>
+        <button
+          type="button"
+          class="menu-btn"
+          id="menuToggle"
+          aria-label="Open navigation menu"
+          aria-expanded="false"
+          aria-controls="mobileDrawer"
+        >
+          <svg class="menu-icon" id="menuIcon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M2.5 4.25h11M2.5 8h11M2.5 11.75h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
+        </button>
       </div>
     </div>
+
+    <nav class="mobile-drawer" id="mobileDrawer" aria-label="Mobile navigation" hidden>
+      <div class="container mobile-drawer-inner">
+        <div class="mobile-drawer-links">
+          <a href="#compare" data-i18n="nav.compare">Before / After</a>
+          <a href="#devices" data-i18n="nav.devices">Studio</a>
+          <a href="#pipeline" data-i18n="nav.pipeline">Recipes</a>
+          <a href="#benchmarks" data-i18n="nav.benchmarks">Benchmarks</a>
+          <a href="#privacy" data-i18n="nav.privacy">Privacy</a>
+        </div>
+        <div class="mobile-drawer-actions">
+          <a class="btn-outline" href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener" data-i18n="nav.releases">Releases</a>
+          <a class="btn-solid" href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener">GitHub</a>
+        </div>
+      </div>
+    </nav>
   </header>
 
   <main id="main">
@@ -89,7 +147,7 @@
           <div class="hero-copy">
             <div class="eyebrow">
               <span class="dot" aria-hidden="true"></span>
-              <span data-i18n="hero.eyebrow">PURE RUST · 5.76 MiB BINARY · ZERO PIXEL UPLOADS</span>
+              <span class="eyebrow-text" data-i18n="hero.eyebrow">PURE RUST · 5.76 MiB · ZERO UPLOADS</span>
             </div>
             <h1 data-i18n="hero.title">AI suggests.<br />Rust applies.</h1>
             <p class="lead" data-i18n="hero.lead">
@@ -112,9 +170,9 @@
             </div>
 
             <div class="hero-links">
-              <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.4.0" target="_blank" rel="noopener" data-i18n="hero.download">Download v0.4.0</a>
-              <a class="btn-outline btn-lg" href="#compare" data-i18n="hero.tryCompare">Inspect Real Outputs</a>
-              <a class="btn-outline btn-lg" href="https://github.com/wnzai/pixelpatch#readme" target="_blank" rel="noopener" data-i18n="hero.docs">Docs</a>
+              <a class="btn-solid btn-lg cta-primary" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.4.0" target="_blank" rel="noopener" data-i18n="hero.download">Download v0.4.0</a>
+              <a class="btn-outline btn-lg cta-secondary" href="#compare" data-i18n="hero.tryCompare">Inspect Outputs</a>
+              <a class="btn-outline btn-lg cta-secondary" id="heroDocsLink" href="https://github.com/wnzai/pixelpatch#readme" target="_blank" rel="noopener" data-i18n="hero.docs">Docs</a>
             </div>
           </div>
 
@@ -163,6 +221,10 @@
             <img
               id="heroShotImg"
               src="assets/studio-demo.webp"
+              width="1120"
+              height="690"
+              fetchpriority="high"
+              decoding="async"
               alt="Real PixelPatch v0.4.0 studio workflow: paste via Cmd+V, type Chinese intent to dehaze and create a white-padded square without cropping, review suggestion, apply in Rust, and export"
             />
           </div>
@@ -189,9 +251,9 @@
         <div class="compare-layout">
           <div class="compare-stage-card">
             <div class="compare-stage" id="compareStage">
-              <img id="compareAfterImg" class="compare-img" src="assets/compare/marketplace-square-after.png" alt="Processed output after PixelPatch Rust pipeline" />
+              <img id="compareAfterImg" class="compare-img" src="assets/compare/marketplace-square-after.png" width="1080" height="1080" loading="lazy" decoding="async" alt="Processed output after PixelPatch Rust pipeline" />
               <div class="compare-before-wrap" id="compareBeforeWrap">
-                <img id="compareBeforeImg" class="compare-img" src="assets/compare/marketplace-square-before.png" alt="Original input before PixelPatch" />
+                <img id="compareBeforeImg" class="compare-img" src="assets/compare/marketplace-square-before.png" width="1200" height="800" loading="lazy" decoding="async" alt="Original input before PixelPatch" />
               </div>
               <div class="compare-divider" id="compareDivider" aria-hidden="true">
                 <div class="compare-knob">↔</div>
@@ -286,28 +348,28 @@
               <span class="device-label" data-i18n="devices.macLight">macOS Desktop · Light Studio (1440px)</span>
               <span class="mono-muted">v0.4.0</span>
             </div>
-            <img src="assets/mac-studio-light.png" alt="PixelPatch v0.4.0 light desktop studio inside a macOS window frame" loading="lazy" />
+            <img src="assets/mac-studio-light.png" width="1536" height="1020" alt="PixelPatch v0.4.0 light desktop studio inside a macOS window frame" loading="lazy" decoding="async" />
           </div>
           <div class="device-card">
             <div class="device-card-head">
               <span class="device-label" data-i18n="devices.macDark">macOS Desktop · Obsidian Dark (1440px)</span>
               <span class="mono-muted">?theme=dark</span>
             </div>
-            <img src="assets/mac-studio-dark.png" alt="PixelPatch v0.4.0 obsidian dark desktop studio inside a macOS window frame" loading="lazy" />
+            <img src="assets/mac-studio-dark.png" width="1536" height="1020" alt="PixelPatch v0.4.0 obsidian dark desktop studio inside a macOS window frame" loading="lazy" decoding="async" />
           </div>
         </div>
 
         <div class="device-phones-row">
           <figure class="phone-card">
-            <img src="assets/iphone-compare.png" alt="PixelPatch v0.4.0 390px mobile studio showing before and after split comparison inside an iPhone frame" loading="lazy" />
+            <img src="assets/iphone-compare.png" width="940" height="1920" alt="PixelPatch v0.4.0 390px mobile studio showing before and after split comparison inside an iPhone frame" loading="lazy" decoding="async" />
             <figcaption data-i18n="devices.phoneCompare">390px Mobile · Split Compare &amp; Telemetry</figcaption>
           </figure>
           <figure class="phone-card">
-            <img src="assets/iphone-xhs-targetkb.png" alt="PixelPatch v0.4.0 390px mobile studio showing Xiaohongshu 3:4 crop and target <=500KB compression suggestion and history inside an iPhone frame" loading="lazy" />
+            <img src="assets/iphone-xhs-targetkb.png" width="940" height="1920" alt="PixelPatch v0.4.0 390px mobile studio showing Xiaohongshu 3:4 crop and target <=500KB compression suggestion and history inside an iPhone frame" loading="lazy" decoding="async" />
             <figcaption data-i18n="devices.phoneXhs">390px Mobile · 3:4 Crop &amp; Target &lt;=500KB</figcaption>
           </figure>
           <figure class="phone-card">
-            <img src="assets/iphone-export.png" alt="PixelPatch v0.4.0 390px mobile studio dark mode showing export pack contact sheet and quality audit cards inside an iPhone frame" loading="lazy" />
+            <img src="assets/iphone-export.png" width="940" height="1920" alt="PixelPatch v0.4.0 390px mobile studio dark mode showing export pack contact sheet and quality audit cards inside an iPhone frame" loading="lazy" decoding="async" />
             <figcaption data-i18n="devices.phoneExport">390px Mobile · Export Pack &amp; Audit Gate</figcaption>
           </figure>
         </div>
@@ -348,7 +410,7 @@
           </div>
 
           <div class="flow-card">
-            <div class="flow-step" data-i18n="pipeline.step2">02 · VERSIONED JSON RECIPE</div>
+            <div class="flow-step" data-i18n="pipeline.step2">02 · VERSIONED JSON OUTPUT</div>
             <pre class="code-block"><code id="flowJson"></code></pre>
           </div>
 
@@ -370,7 +432,7 @@
           <span class="kicker" data-i18n="bench.kicker">MEASURED PERFORMANCE</span>
           <h2 data-i18n="bench.title">Sub-130ms 1080p pipelines in a 5.76 MiB binary</h2>
           <p class="section-sub" data-i18n="bench.sub">
-            Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.4.0 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.
+            Measured with <code>python3 scripts/benchmark.py</code> against <code>./target/release/pixelpatch</code> v0.4.0 on Apple Silicon (<code>Darwin arm64</code>, <code>rustc 1.100.1</code>, 5.76 MiB; GitHub Release macOS arm64 binary is 5.73 MiB / 2.81 MiB <code>.tar.gz</code>): 1 warmup + median of 5 runs; peak RSS via <code>/usr/bin/time -l</code>.
           </p>
         </div>
 
@@ -387,53 +449,53 @@
             </thead>
             <tbody>
               <tr>
-                <td><code>clean-product</code></td>
-                <td>760×500 → 760×500 PNG</td>
-                <td>128.0 KB → 144.6 KB</td>
-                <td><strong>27.9 ms</strong></td>
-                <td>18.4 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>clean-product</code></td>
+                <td data-col="io">760×500 → 760×500 PNG</td>
+                <td data-col="size">128.0 KB → 144.6 KB</td>
+                <td class="cell-time" data-col="time"><strong>27.9 ms</strong></td>
+                <td data-col="mem">18.4 MiB</td>
               </tr>
               <tr>
-                <td><code>clean-product</code></td>
-                <td>1920×1080 → 1920×1080 PNG</td>
-                <td>401.1 KB → 433.0 KB</td>
-                <td><strong>127.2 ms</strong></td>
-                <td>68.7 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>clean-product</code></td>
+                <td data-col="io">1920×1080 → 1920×1080 PNG</td>
+                <td data-col="size">401.1 KB → 433.0 KB</td>
+                <td class="cell-time" data-col="time"><strong>127.2 ms</strong></td>
+                <td data-col="mem">68.7 MiB</td>
               </tr>
               <tr>
-                <td><code>marketplace-square</code></td>
-                <td>1920×1080 → 1080×1080 white PNG</td>
-                <td>401.1 KB → 202.0 KB (-49.6%)</td>
-                <td><strong>119.7 ms</strong></td>
-                <td>88.4 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>marketplace-square</code></td>
+                <td data-col="io">1920×1080 → 1080×1080 white PNG</td>
+                <td data-col="size">401.1 KB → 202.0 KB (-49.6%)</td>
+                <td class="cell-time" data-col="time"><strong>119.7 ms</strong></td>
+                <td data-col="mem">88.4 MiB</td>
               </tr>
               <tr>
-                <td><code>document-scan</code></td>
-                <td>1920×1080 → 1920×1080 mono PNG</td>
-                <td>401.1 KB → 414.2 KB</td>
-                <td><strong>116.8 ms</strong></td>
-                <td>68.7 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>document-scan</code></td>
+                <td data-col="io">1920×1080 → 1920×1080 mono PNG</td>
+                <td data-col="size">401.1 KB → 414.2 KB</td>
+                <td class="cell-time" data-col="time"><strong>116.8 ms</strong></td>
+                <td data-col="mem">68.7 MiB</td>
               </tr>
               <tr>
-                <td><code>social-avatar</code></td>
-                <td>1920×1080 → 512×512 PNG</td>
-                <td>401.1 KB → 106.9 KB (-73.3%)</td>
-                <td><strong>35.3 ms</strong></td>
-                <td>36.6 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>social-avatar</code></td>
+                <td data-col="io">1920×1080 → 512×512 PNG</td>
+                <td data-col="size">401.1 KB → 106.9 KB (-73.3%)</td>
+                <td class="cell-time" data-col="time"><strong>35.3 ms</strong></td>
+                <td data-col="mem">36.6 MiB</td>
               </tr>
               <tr>
-                <td><code>export-pack</code> + <code>audit</code></td>
-                <td>1920×1080 → 3 sizes + sheet + JSON</td>
-                <td><code>ecommerce-pack</code> + <code>ecommerce</code></td>
-                <td><strong>407.6 ms</strong></td>
-                <td>118.1 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>export-pack</code> + <code>audit</code></td>
+                <td data-col="io">1920×1080 → 3 sizes + sheet + JSON</td>
+                <td data-col="size"><code>ecommerce-pack</code> + <code>ecommerce</code></td>
+                <td class="cell-time" data-col="time"><strong>407.6 ms</strong></td>
+                <td data-col="mem">118.1 MiB</td>
               </tr>
               <tr>
-                <td><code>audit</code> (standalone)</td>
-                <td>3-file folder → quality JSON</td>
-                <td>Read-only (no re-encode)</td>
-                <td><strong>11.5 ms</strong></td>
-                <td>13.2 MiB</td>
+                <td class="cell-workload" data-col="workload"><code>audit</code> (standalone)</td>
+                <td data-col="io">3-file folder → quality JSON</td>
+                <td data-col="size">Read-only (no re-encode)</td>
+                <td class="cell-time" data-col="time"><strong>11.5 ms</strong></td>
+                <td data-col="mem">13.2 MiB</td>
               </tr>
             </tbody>
           </table>
@@ -464,7 +526,7 @@
               <li data-i18n="scope.s3"><strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.</li>
             </ul>
             <figure class="honest-figure">
-              <img src="assets/studio-unsupported-hint.png" alt="PixelPatch v0.4.0 Studio showing honest unsupported_hints warning when asked for blue ID photo background replacement" loading="lazy" />
+              <img src="assets/studio-unsupported-hint.png" width="1216" height="760" alt="PixelPatch v0.4.0 Studio showing honest unsupported_hints warning when asked for blue ID photo background replacement" loading="lazy" decoding="async" />
               <figcaption data-i18n="scope.figCap">Real Studio response to <code>证件照换蓝底</code>: explicit <code>unsupported_hints</code> notice, disabled Apply button, untouched pixels.</figcaption>
             </figure>
           </div>
@@ -488,6 +550,10 @@
               <img
                 id="starHistoryImg"
                 src="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date"
+                width="800"
+                height="533"
+                loading="lazy"
+                decoding="async"
                 alt="Star History chart for wnzai/pixelpatch"
               />
             </a>
@@ -536,12 +602,12 @@
       <div class="footer-links">
         <a href="https://github.com/wnzai/pixelpatch" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/wnzai/pixelpatch/releases" target="_blank" rel="noopener" data-i18n="nav.releases">Releases</a>
-        <a href="https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md" target="_blank" rel="noopener">中文 README</a>
+        <a id="footerReadmeLink" href="https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md" target="_blank" rel="noopener">中文 README</a>
         <a href="https://github.com/wnzai/pixelpatch#contributing" target="_blank" rel="noopener" data-i18n="footer.contributing">Contributing</a>
       </div>
     </div>
   </footer>
 
-  <script src="app.js"></script>
+  <script src="app.js" defer></script>
 </body>
 </html>

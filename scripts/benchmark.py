@@ -59,12 +59,7 @@ def bench_case(name: str, cmd: list[str], json_time_key: str | None = None) -> d
         rss_samples.append(rss_b)
         last_stdout = out
         if json_time_key:
-            try:
-                data = json.loads(out)
-                if json_time_key in data:
-                    internal_samples.append(float(data[json_time_key]))
-            except json.JSONDecodeError:
-                pass
+            internal_samples.append(float(json.loads(out)[json_time_key]))
 
     return {
         "name": name,
@@ -99,7 +94,7 @@ def main() -> int:
         r = bench_case(
             "clean-product (760x500)",
             [str(BIN), "apply", "--input", str(s760), "--output", str(out1), "--preset", "clean-product", "--overwrite", "--json"],
-            "elapsed_ms",
+            "total_duration_ms",
         )
         r["input_kb"] = round(s760.stat().st_size / 1024, 1)
         r["output_kb"] = round(out1.stat().st_size / 1024, 1)
@@ -110,7 +105,7 @@ def main() -> int:
         r = bench_case(
             "clean-product (1920x1080)",
             [str(BIN), "apply", "--input", str(s1080), "--output", str(out2), "--preset", "clean-product", "--overwrite", "--json"],
-            "elapsed_ms",
+            "total_duration_ms",
         )
         r["input_kb"] = round(s1080.stat().st_size / 1024, 1)
         r["output_kb"] = round(out2.stat().st_size / 1024, 1)
@@ -121,7 +116,7 @@ def main() -> int:
         r = bench_case(
             "marketplace-square (1920x1080 -> 1080x1080)",
             [str(BIN), "apply", "--input", str(s1080), "--output", str(out3), "--preset", "marketplace-square", "--overwrite", "--json"],
-            "elapsed_ms",
+            "total_duration_ms",
         )
         r["input_kb"] = round(s1080.stat().st_size / 1024, 1)
         r["output_kb"] = round(out3.stat().st_size / 1024, 1)
@@ -132,7 +127,7 @@ def main() -> int:
         r = bench_case(
             "document-scan (1920x1080)",
             [str(BIN), "apply", "--input", str(s1080), "--output", str(out4), "--preset", "document-scan", "--overwrite", "--json"],
-            "elapsed_ms",
+            "total_duration_ms",
         )
         r["input_kb"] = round(s1080.stat().st_size / 1024, 1)
         r["output_kb"] = round(out4.stat().st_size / 1024, 1)
@@ -143,7 +138,7 @@ def main() -> int:
         r = bench_case(
             "social-avatar (1920x1080 -> 512x512)",
             [str(BIN), "apply", "--input", str(s1080), "--output", str(out5), "--preset", "social-avatar", "--overwrite", "--json"],
-            "elapsed_ms",
+            "total_duration_ms",
         )
         r["input_kb"] = round(s1080.stat().st_size / 1024, 1)
         r["output_kb"] = round(out5.stat().st_size / 1024, 1)
@@ -166,7 +161,7 @@ def main() -> int:
                 "--overwrite",
                 "--json",
             ],
-            "elapsed_ms",
+            "total_duration_ms",
         )
         results.append(r)
 
@@ -179,7 +174,6 @@ def main() -> int:
         r = bench_case(
             "audit standalone (3 files)",
             [str(BIN), "audit", "--input", str(audit_dir), "--profile", "ecommerce", "--json"],
-            "elapsed_ms",
         )
         results.append(r)
 

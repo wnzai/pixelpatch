@@ -1,3 +1,7 @@
+<p align="right">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
 <p>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logo-dark.svg" />
@@ -6,8 +10,9 @@
   </picture>
 </p>
 
-**AI suggests. Rust applies.**
-A local-first, deterministic Rust image repair CLI and zero-upload browser studio—with non-destructive recipe history, marketplace/document presets, multi-size export packs, deterministic delivery quality audit gates, and pure-Rust visual contact sheets.
+# AI suggests. Rust applies.
+
+**Turn raw product shots, dim document photos, and wide portraits into delivery-ready assets in milliseconds—100% locally in a single 5.76 MiB Rust binary with zero uploads.**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
@@ -16,307 +21,249 @@ A local-first, deterministic Rust image repair CLI and zero-upload browser studi
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-0A0A0A.svg)](#supported-platforms--known-limitations)
 [![Zero Upload](https://img.shields.io/badge/pixels-100%25%20localhost-0A0A0A.svg)](#privacy--security-boundary)
 
-**[Website](https://wnzai.github.io/pixelpatch/)** · **[Releases & Checksums](https://github.com/wnzai/pixelpatch/releases)** · **[Quick Try](#quick-try)** · **[中文说明](#中文说明)** · **[Measured Benchmarks](#measured-performance)**
+**[Website](https://wnzai.github.io/pixelpatch/)** · **[30-Second Quickstart](#30-second-quickstart)** · **[Before / After Wall](#before--after-real-rust-outputs)** · **[Benchmarks](#measured-performance)** · **[FAQ](#faq)** · **[简体中文](README.zh-CN.md)**
 
-![PixelPatch v0.3.1 local web studio workbench showing before/after split comparison, Chinese offline suggestion review, non-destructive recipe history, and JSON pipeline](docs/studio-screenshot.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/mac-studio-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/mac-studio-light.png" />
+  <img alt="PixelPatch v0.4.0 local web studio running on 127.0.0.1 with before/after split comparison, offline recipe suggestion review, undo/redo history, and versioned JSON pipeline" src="docs/mac-studio-light.png" width="100%" />
+</picture>
 
-*Real localhost capture of `pixelpatch serve` (`127.0.0.1:7860`): interactive split comparison, explicit `SUGGESTED · UNAPPLIED` offline EN/中文 recipe review, non-destructive Undo/Redo history timeline, applied pipeline, and live versioned JSON.*
+*Real headless capture of `pixelpatch serve` (`v0.4.0`, 1440px desktop, auto-switches light/dark with your GitHub theme): interactive before/after split compare, explicit `SUGGESTED · UNAPPLIED` offline EN/中文 recipe review, non-destructive Undo/Redo history, and live versioned JSON.*
 
-> Single ~5.6 MB native binary · Zero cloud credentials · Zero image uploads · Bit-identical JSON recipes · Undo/Redo history · Multi-size export packs, quality audit gates & contact sheets · EXIF/GPS stripped by default.
+> **5.76 MiB native binary** · **Zero pixel uploads** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **⌘V clipboard paste** · **Multi-size export packs, contact sheets & CI quality audit gates**
 
 ---
 
-## Install
+## Live Studio Workflow (⌘V Paste → Natural Language → Apply → Export)
 
-### macOS & Linux (prebuilt binary + SHA-256 verification)
+Paste an image directly with `⌘V` (or drag & drop) into `pixelpatch serve`, describe the edit in Chinese or English (e.g. `去灰提亮，做成电商白底方图`), review the explicit `SUGGESTED · UNAPPLIED` no-crop `pad_square` recipe, apply it in Rust, scrub the before/after split, and export—without a single byte leaving `127.0.0.1`:
+
+![Real PixelPatch v0.4.0 studio workflow: paste via Cmd+V, enter Chinese intent to dehaze and create a white-padded marketplace square without cropping, review suggestion, apply deterministically in Rust, compare split, and export](docs/studio-demo.webp)
+
+---
+
+## 30-Second Quickstart
+
+### 1. Install
+
+**macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | sh
 ```
 
-Detects macOS (`arm64` / `x86_64`) or Linux (`x86_64`), downloads the matching release archive, verifies SHA-256, installs to `~/.local/bin`, and runs `pixelpatch --version`.
-
-### Windows (PowerShell)
+**Windows (PowerShell)**:
 
 ```powershell
 irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 ```
 
-### Build from source (all Rust targets)
+**From source (Rust 1.85+, zero C toolchain)**:
 
 ```sh
-cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.1
+cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.0
 ```
 
-Or download archives and `.sha256` / `checksums.txt` directly from [GitHub Releases](https://github.com/wnzai/pixelpatch/releases).
-
-> **Note on binaries:** Prebuilt GitHub Release binaries are currently **unsigned** community builds verified via SHA-256 checksums (`checksums.txt`). You can also build locally from source with `cargo install`.
-
----
-
-## Quick Try
-
-Try the full deterministic workflow locally in under a minute (no sample downloads or accounts required):
+### 2. Run a full local pipeline in 30 seconds
 
 ```sh
 # 1. Verify binary & self-test the Rust pixel engine
 pixelpatch doctor
-pixelpatch version --json
 
-# 2. Generate a deterministic local studio sample PNG
+# 2. Generate a deterministic local sample PNG (no downloads needed)
 pixelpatch sample --output product.png --width 1200 --height 800
 
 # 3. Draft an offline recipe from natural language (never mutates pixels until applied)
-pixelpatch suggest --prompt "clean product photo, brighten slightly, resize 1080px" --output recipe.json
+pixelpatch suggest --prompt "去灰提亮，做成电商白底方图" --output recipe.json
 
-# 4. Apply a built-in preset or generate an audited 3-size e-commerce export pack + contact sheet
-pixelpatch apply --input product.png --output mkt.png --preset marketplace-square --json
+# 4. Apply a preset, compress under a strict KB budget, or export an audited 3-size pack + contact sheet
+pixelpatch apply --input product.png --output square.png --preset marketplace-square --json
+pixelpatch apply --input product.png --output xhs.jpg --prompt "小红书封面 3:4，压到 500KB 以内" --json
+pixelpatch apply --input product.png --output web.jpg --preset clean-product --target-kb 180 --json
 pixelpatch export-pack --input product.png --output-dir ./pack --template ecommerce-pack --preset clean-product --audit-profile ecommerce --audit-report ./pack/audit.json --contact-sheet ./pack/sheet.png
 
-# 5. Audit any existing folder of images for EXIF leaks, byte budgets, or dimension gates
-pixelpatch audit --input ./pack --profile ecommerce --fail-on fail --json
-
-# 6. Launch the embedded zero-upload browser studio on localhost
+# 5. Launch the embedded zero-upload browser studio on localhost (supports drag-drop & Cmd/Ctrl+V paste)
 pixelpatch serve --port 7860
 ```
 
 ---
 
-## Capability Matrix (v0.3.1)
+## Before / After: Real Rust Outputs
 
-| Workflow | CLI | Local Web Studio (`pixelpatch serve`) | Determinism & Privacy |
+Every **After** image below is the **unmodified output of `./target/release/pixelpatch apply --preset <id>`** (`v0.4.0`) on deterministic, zero-copyright studio fixtures (reproducible via [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs))—zero manual retouching:
+
+![Real deterministic before and after outputs from PixelPatch v0.4.0 for clean-product, marketplace-square, document-scan, and social-avatar presets](docs/presets-before-after.png)
+
+| Preset | What It Does | Dimensions | Size Delta | Wall Time | CLI Command |
+| --- | --- | --- | --- | --- | --- |
+| `clean-product` | Auto-level, +0.16 EV lift, crisp micro-contrast & sharpen | `1200×800` | `250.6 KB → 274.8 KB` | **54.0 ms** | `pixelpatch apply -i in.png -o out.png --preset clean-product` |
+| `marketplace-square` | Tonal cleanup + centered `1080×1080` `#FFFFFF` 8% white pad (no edge crop) | `1200×800 → 1080×1080` | `458.9 KB → 685.9 KB` | **58.2 ms** | `pixelpatch apply -i in.png -o out.png --preset marketplace-square` |
+| `document-scan` | 2.5% auto-level snap, Rec. 709 monochrome, high contrast & sharpen | `1200×800` | `505.9 KB → 701.0 KB` | **50.4 ms** | `pixelpatch apply -i in.png -o out.png --preset document-scan` |
+| `social-avatar` | 1:1 center crop, Lanczos3 resize to `512×512`, subtle tonal polish | `1200×800 → 512×512` | `263.5 KB → 166.3 KB` (`-36.9%`) | **17.0 ms** | `pixelpatch apply -i in.png -o out.png --preset social-avatar` |
+
+Ready-to-run JSON recipes live in [`examples/clean-product.json`](examples/clean-product.json), [`examples/marketplace-square.json`](examples/marketplace-square.json), [`examples/document-scan.json`](examples/document-scan.json), and [`examples/social-avatar.json`](examples/social-avatar.json).
+
+---
+
+## Mobile Studio, Target-KB Compression & Delivery Quality Audit
+
+The embedded web studio adapts cleanly to 390px mobile viewports and shares the exact same Rust engine as the CLI—supporting split comparison, 3:4 social framing with `--target-kb` compression (`小红书封面 3:4，压到 500KB 以内`), multi-size export packs, pure-Rust contact sheets, and quality audit gates:
+
+<p align="center">
+  <img src="docs/iphone-compare.png" alt="PixelPatch v0.4.0 390px mobile studio showing before/after split comparison and telemetry" width="265" />
+  &nbsp;&nbsp;
+  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.4.0 390px mobile studio showing 3:4 Xiaohongshu cover crop, target <=500KB compression suggestion, and 38.7 KB compressed output" width="265" />
+  &nbsp;&nbsp;
+  <img src="docs/iphone-export.png" alt="PixelPatch v0.4.0 390px mobile studio dark mode showing export pack contact sheet and PASS/WARN quality audit cards" width="265" />
+</p>
+
+<details>
+<summary><strong>View full 1440px Desktop Export Pack &amp; Audit view</strong></summary>
+
+<br />
+
+![PixelPatch v0.4.0 desktop Export Pack and Quality Audit view showing 3 e-commerce deliverables, pure-Rust contact sheet, and PASS/WARN upscale checks](docs/studio-batch-screenshot.png)
+
+</details>
+
+---
+
+## Capability Matrix (`v0.4.0`)
+
+| Workflow | CLI (`pixelpatch`) | Local Web Studio (`pixelpatch serve`) | Determinism & Safety |
 | --- | --- | --- | --- |
-| **Non-destructive recipes** | `--recipe` / `--save-recipe` | Recipe History **Undo/Redo** (`⌘Z`/`⌘⇧Z`), timeline jump, Save/Load `.json` | Versioned JSON schema (`version: 1`), validated by Rust |
-| **Core product presets** | `--preset clean-product \| social-avatar \| marketplace-square \| document-scan` (+6 more) | Presets tab with instant preview & history recording | Bit-identical RGBA output; alpha preserved on PNG/WebP |
-| **Multi-size export packs** | `pixelpatch export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` | **Export Pack & Audit** view with one-click variant downloads | Applies base recipe once, derives every size deterministically |
-| **Delivery quality audit gates** | `pixelpatch audit` & inline `--audit-profile`, `--max-kb`, `--audit-report`, `--fail-on warn\|fail` | Live `PASS`/`WARN`/`FAIL` review cards, attention filter, standalone file audit, downloadable Audit JSON | Pure-Rust upscale, byte budget, min-dim, alpha, clipping & EXIF/XMP/PNG chunk checks |
-| **Visual contact sheets** | `pixelpatch contact-sheet` and `--contact-sheet` on `batch` & `export-pack` | Rendered live & downloadable as PNG in Export Pack and Batch views | Pure Rust grid layout, zero external fonts or uploads |
-| **Batch processing** | `pixelpatch batch --input-dir ... --output-dir ... [--recursive]` | Multi-file local batch (up to 24 files/run) with inline audit & byte-delta summary | Safe overwrite guard on CLI; stateless in-memory on Web |
-| **Offline intent suggestions** | `pixelpatch suggest --prompt "..."` (EN + 中文) | Top `⌘K` intent bar with explicit `SUGGESTED · UNAPPLIED` review banner | 100% offline rules by default; optional text-only AI endpoint |
+| **Non-destructive recipes** | `--recipe` / `--preset` / `--prompt` (strictly mutually exclusive) + `--save-recipe` | Undo/Redo (`⌘Z`/`⌘⇧Z`), clickable history timeline, Save/Load `.json` | Versioned JSON schema (`version: 1`), Rust-validated |
+| **Target-KB compression** | `--target-kb <KB>` on `apply` & `batch` (or auto-suggested via `--prompt`) | **Target Max Size (KB)** + JPEG quality controls; `target_kb` on `/api/process` & `/api/batch` | Pure-Rust JPEG quality binary search + proportional downscale fallback |
+| **EXIF auto-orientation & strip** | Automatic EXIF orientation rotation on decode; strips EXIF/GPS/IPTC/PNG chunks by default | Automatic on every upload/paste; visible in telemetry (`METADATA: Stripped`) | Phone photos stay upright while private EXIF tags are removed |
+| **Aspect crops & framing** | `--center-crop` (`1:1`, `3:4`, `4:5`, `4:3`, `3:2`, `2:3`, `16:9`, `9:16`), `--crop`, `--pad-square` | Aspect Crop selector (`3:4 Xiaohongshu`, `9:16 Vertical`, `3:2`, `2:3`, etc.) & white square pad | Alpha-safe RGBA transforms; unsupported extensions fail explicitly |
+| **Multi-size export packs** | `export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` | **Export Pack & Audit** surface with one-click variant downloads | Applies base recipe once, derives all variants deterministically |
+| **Delivery quality audit gates** | `audit` & inline `--audit-profile`, `--max-kb`, `--audit-report`, `--fail-on warn\|fail` | Live `PASS`/`WARN`/`FAIL` review cards, attention filter, downloadable Audit JSON | Pure-Rust upscale, byte-budget, min-dim, alpha, clipping & EXIF/XMP/PNG chunk checks |
+| **Visual contact sheets** | `contact-sheet` and `--contact-sheet` on `batch` & `export-pack` | Rendered live & downloadable as PNG in Export Pack and Batch views | Pure-Rust grid layout, zero external fonts or network calls |
+| **Fast input & batching** | `batch --input-dir ... --output-dir ... [--recursive] [--target-kb <KB>]` | Drag-drop, file picker, global **`⌘V` / `Ctrl+V` clipboard paste**, multi-file batch (≤24/run) | Safe overwrite guard on CLI; stateless in-memory on Web |
+| **Offline EN/中文 intent parser** | `suggest --prompt "..."` (outputs `suggested_target_kb`, `suggested_format`, `unsupported_hints`) | Top `⌘K` intent bar with `SUGGESTED · UNAPPLIED` review & honest `unsupported_hints` banner | 100% offline rules by default; optional text-only OpenAI/Ollama endpoint |
 
-![PixelPatch v0.3.1 multi-size export pack, delivery quality audit review cards, and deterministic contact sheet preview](docs/studio-batch-screenshot.png)
-
-*Real localhost capture of **Export Pack & Audit**: `ecommerce-pack` renders 3 deliverables + a pure-Rust contact sheet and flags real delivery risks (`upscale_risk` when scaling a 760×500 source to 1600px) with `PASS`/`WARN` badges, filter pills, and downloadable Audit JSON.*
-
----
-
-## Why PixelPatch? (Honest Positioning)
-
-Broad creative suites and node-based generative pipelines excel at interactive layers, matting, or diffusion synthesis. PixelPatch draws inspiration from their workflow ergonomics—non-destructive history, marketplace square framing, inspectable pipelines, and contact sheets—**without claiming parity with generative AI or full layer editors**:
-
-| Dimension | Broad Creative / Generative Suites | PixelPatch (`v0.3.1`) |
-| --- | --- | --- |
-| **Pixel execution** | Interactive layers / generative diffusion | Deterministic Rust RGBA math (`bit-identical` runs) |
-| **Local zero-upload guarantee** | Often cloud-backed or account-gated | 100% localhost; zero pixel uploads |
-| **Model downloads** | Multi-GB weights / GPU VRAM | None (single ~5.6 MB native binary) |
-| **Batch & multi-size repeatability** | Manual exports or heavy graph setup | Diffable JSON recipes + `export-pack` + `batch` + `audit` CI gates |
-| **Role of AI** | Directly synthesizes/rewrites pixels | **Suggests** a reviewable recipe (`suggested_not_applied`) |
-| **Diffusion / matting / layers / PSD** | Full creative suite | Intentionally out of scope in default binary (see [Roadmap](#roadmap)) |
-
----
-
-## CLI & Recipe Reference
-
-CLI and Web Studio share the exact same Rust engine, presets, export templates, and JSON recipe schema.
-
-### 1. Generate an exact-dimension local sample (no remote fixtures)
-
-`pixelpatch sample` honors exact dimensions in `[16, 8192]` and rejects out-of-range sizes instead of silently clamping:
+### CLI & API Quick Reference (`v0.4.0`)
 
 ```sh
-pixelpatch sample --output sample-64x48.png --width 64 --height 48
-pixelpatch inspect --input sample-64x48.png
-# Dimensions : 64x48
+# Target-KB compression on single file or recursive batch folder
+pixelpatch apply -i raw.jpg -o ready.jpg --preset clean-product --target-kb 300 --overwrite
+pixelpatch batch --input-dir ./raw --output-dir ./dist --preset clean-product --format jpeg --target-kb 500 --audit-profile web-delivery --fail-on fail
+
+# Aspect crops (1:1, 3:4, 4:5, 4:3, 3:2, 2:3, 16:9, 9:16) & white padded square
+pixelpatch apply -i photo.jpg -o cover.jpg --center-crop 3:4 --target-kb 500
+pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
+
+# Strict CLI safety guarantees:
+# - --recipe, --preset, and --prompt are mutually exclusive (clap rejects conflicting combinations)
+# - Unsupported output/input extensions return explicit validation errors instead of silent fallback
+# - Phone JPEG EXIF orientation (1–8) is automatically normalized on decode before any crop/transform
 ```
 
-### 2. Built-in presets & offline EN/中文 recipe suggestions
-
-```sh
-# List all 10 curated presets (including clean-product, social-avatar, marketplace-square, document-scan)
-pixelpatch presets
-
-# Offline Chinese or English suggestion (clearly labeled suggested_not_applied)
-pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px" --output product.json
-pixelpatch suggest --prompt "电商白底方图"
-pixelpatch suggest --prompt "文档扫描件"
-
-# Apply preset or saved recipe JSON
-pixelpatch apply --input sample.png --output mkt.png --preset marketplace-square
-pixelpatch apply --input sample.png --output scan.png --recipe examples/document-scan.json --json
-```
-
-Ready-to-run JSON recipes live in:
-- [`examples/clean-product.json`](examples/clean-product.json)
-- [`examples/social-avatar.json`](examples/social-avatar.json)
-- [`examples/marketplace-square.json`](examples/marketplace-square.json)
-- [`examples/document-scan.json`](examples/document-scan.json)
-
-### 3. Multi-size export packs, batch folders, quality audit gates & contact sheets
-
-```sh
-# List built-in multi-size export templates
-pixelpatch templates
-
-# Export 3 e-commerce variants + contact sheet + quality audit gate (writes audit.json, fails CI on violations)
-pixelpatch export-pack \
-  --input product.png \
-  --output-dir ./dist-pack \
-  --template ecommerce-pack \
-  --preset clean-product \
-  --audit-profile ecommerce \
-  --audit-report ./dist-pack/audit.json \
-  --contact-sheet ./dist-pack/contact-sheet.png \
-  --fail-on fail \
-  --json
-
-# Batch-process a folder + inline delivery audit + contact sheet
-pixelpatch batch \
-  --input-dir ./raw \
-  --output-dir ./web-ready \
-  --preset clean-product \
-  --format webp \
-  --audit-profile web-delivery \
-  --max-kb 250 \
-  --audit-report ./web-ready/batch-audit.json \
-  --contact-sheet ./web-ready/sheet.png \
-  --recursive
-
-# Standalone read-only audit of any image file or folder (checks EXIF/XMP/PNG text chunks, byte budget, dims, clipping)
-pixelpatch audit --input ./web-ready --profile web-delivery --fail-on warn --json
-
-# Build a standalone contact sheet from any image folder
-pixelpatch contact-sheet --input-dir ./web-ready --output ./review-sheet.png --columns 4 --tile-size 260
-```
-
-Built-in quality audit profiles (`balanced`, `ecommerce`, `web-delivery`, `strict`) share the exact same Rust policy engine across CLI (`audit`, `export-pack`, `batch`) and Web Studio (`/api/audit`, `/api/export-pack`, `/api/batch`).
-
-### 4. Recipe JSON Schema (`version: 1`)
-
-```json
-{
-  "version": 1,
-  "name": "Marketplace Square 1:1",
-  "strip_metadata": true,
-  "operations": [
-    { "op": "auto_level", "clip_percent": 1.0 },
-    { "op": "exposure", "stops": 0.14 },
-    { "op": "contrast", "amount": 0.10 },
-    { "op": "sharpen", "amount": 0.45, "radius": 1.0 },
-    { "op": "pad_square", "size": 1080, "padding_percent": 8.0, "background": [255, 255, 255, 255] }
-  ]
-}
-```
-
-Supported `op` types (12 deterministic operations): `exposure` (`stops` -4..4), `brightness` (`delta` -1..1), `contrast` (`amount` -1..1), `saturation` (`amount` -1..2), `temperature` (`shift` -1..1), `sharpen` (`amount` 0..3, `radius` 0.5..5), `grayscale`, `auto_level` (`clip_percent` 0..10), `resize` (`width?`, `height?`, `fit`: `contain|cover|exact`), `crop` (`x`, `y`, `width`, `height`), `center_crop` (`aspect_w`, `aspect_h`), `pad_square` (`size` 32..16384, `padding_percent` 0..35, `background` RGBA).
-
----
-
-## 中文说明
-
-**PixelPatch v0.3.1** 是一个轻量、本地、确定性的纯 Rust 修图与交付质检工具（CLI + 内嵌零上传 Web 工作台）：**AI 只负责建议配方（Recipe），确定性 Rust 代码执行像素计算与交付审计，图片永不上传外网。**
-
-### 核心能力
-- **交付质量审计门禁**：内置 `balanced`、`ecommerce`、`web-delivery`、`strict` 四个纯 Rust 审计档位，支持 `pixelpatch audit` 独立只读扫描，也内嵌在 `export-pack` 与 `batch`（CLI 及 Web Studio 同源）。自动检测**过度放大风险（upscale）**、**体积预算超标（`--max-kb`）**、**最小尺寸不足**、**透明通道被拍平**、**低对比度/暗部或高光裁切**以及 **EXIF/XMP/PNG 文本元数据残留**，可导出机器可读 `Audit JSON` 并在 CI 中通过 `--fail-on warn|fail` 自动拦截。
-- **非破坏配方历史（Undo/Redo）**：Web 工作台记录每一步修图操作，支持 `⌘Z` / `⌘⇧Z` 撤销重做、点击历史时间轴回退、以及配方 `.json` 文件的本地保存与导入校验。
-- **10 个内置确定性预设**：含 `clean-product`（清洁产品图）、`social-avatar`（1:1 512px 头像）、`marketplace-square`（1080×1080 白底留白电商方图，不裁切商品边缘）、`document-scan`（高对比黑白文档扫描清理），外加 6 个色调与隐私预设。
-- **多尺寸导出模板 + 联系表（Contact Sheet）**：一条命令或一次点击，从单图确定性导出多规格产物（`ecommerce-pack`、`social-pack`、`web-responsive`、`document-pack`）并生成纯 Rust 网格联系表 PNG；批处理模式也支持同步生成联系表。
-- **中英文离线意图解析**：支持 `清理产品图，提亮，稍微锐化，导出 1200px`、`电商白底方图`、`文档扫描件`、`黑白高对比，去元数据` 等常见中文表达，明确标注 `SUGGESTED · UNAPPLIED`，需用户确认后才应用。
-
-### 快速体验
-
-```sh
-# 1. 安装并运行内置自检
-curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | sh
-pixelpatch doctor
-
-# 2. 启动本地 Web 工作台（默认仅监听 127.0.0.1，支持桌面 1440px 与移动 390px）
-pixelpatch serve --port 7860
-
-# 3. 命令行一键生成电商多尺寸包 + 联系表 + 质量审计报告
-pixelpatch sample --output product.png --width 1920 --height 1080
-pixelpatch export-pack --input product.png --output-dir ./out --template ecommerce-pack --preset clean-product --audit-profile ecommerce --audit-report ./out/audit.json --contact-sheet ./out/sheet.png
-
-# 4. 独立审计已有输出目录（支持 --fail-on fail 接入 CI）
-pixelpatch audit --input ./out --profile ecommerce --fail-on fail --json
-```
+**Local Studio HTTP API (`127.0.0.1`)**:
+- `POST /api/suggest` → returns `recipe`, `status: "suggested_not_applied"`, `confidence`, `rationale`, `suggested_target_kb`, `suggested_format`, and `unsupported_hints`.
+- `POST /api/process` & `POST /api/batch` → accept multipart `target_kb` (`1..=50000`), `quality` (`1..=100`), `format` (`png|jpeg|webp`), and `recipe` JSON.
 
 ---
 
 ## Measured Performance
 
-Measured using `./target/release/pixelpatch` v0.3.1 (stripped ~5.6 MB release binary on Apple Silicon `aarch64-apple-darwin`) against deterministic PNGs from `pixelpatch sample`. Timings include decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode:
+Measured directly with [`scripts/benchmark.py`](scripts/benchmark.py) against `./target/release/pixelpatch` (`v0.4.0`, compiled with `cargo build --release --locked`, `lto = "thin"`, `strip = true`) on **Apple Silicon (`Darwin arm64`)**, **`rustc 1.100.1`**:
 
-| Workload | Input → Output | Pipeline | Size Change | Wall Time |
+- **Stripped Release Binary Size**: **5.76 MiB** (`6,039,472` bytes) — includes CLI, pixel engine, target-KB compressor, EXIF auto-orient decoder, audit engine, contact-sheet renderer, and embedded web studio.
+- **Methodology**: 1 warmup run + **median of 5 runs** per workload against deterministic PNGs from `pixelpatch sample`. Wall time includes full process startup, PNG decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode; Peak RSS is measured via `/usr/bin/time -l` (`maximum resident set size`).
+
+| Workload | Input → Output | Output Size | Median Wall Time | Peak RSS Memory |
 | --- | --- | --- | --- | --- |
-| `clean-product` | `760×500` PNG → `760×500` PNG | 5 ops | `128 KB → 145 KB` (`+12.98%`) | **28.48 ms** |
-| `clean-product` | `1920×1080` PNG → `1920×1080` PNG | 5 ops | `401 KB → 433 KB` (`+7.95%`) | **115.62 ms** |
-| `marketplace-square` | `1920×1080` PNG → `1080×1080` white padded PNG | 5 ops (`pad_square`) | `401 KB → 202 KB` (`-49.63%`) | **116.44 ms** |
-| `document-scan` | `1920×1080` PNG → `1920×1080` monochrome PNG | 5 ops | `401 KB → 414 KB` (`+3.26%`) | **119.47 ms** |
-| `social-avatar` | `1920×1080` PNG → `512×512` PNG | 5 ops (1:1 cover) | `401 KB → 107 KB` (`-73.36%`) | **29.80 ms** |
-| `export-pack` + `audit` | `1920×1080` PNG → 3 variants + sheet + audit | `ecommerce-pack` + `ecommerce` gate | `104 KB + 205 KB + 47 KB` | **397.78 ms** |
-| `audit` (standalone) | 3-file folder → JSON quality report | EXIF scan + tone + budget gate | Read-only (no re-encode) | **16.13 ms** |
+| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **27.9 ms** | **18.4 MiB** |
+| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **127.2 ms** | **68.7 MiB** |
+| `marketplace-square` | `1920×1080` → `1080×1080` white PNG | `401.1 KB → 202.0 KB` (`-49.6%`) | **119.7 ms** | **88.4 MiB** |
+| `document-scan` | `1920×1080` → `1920×1080` mono PNG | `401.1 KB → 414.2 KB` | **116.8 ms** | **68.7 MiB** |
+| `social-avatar` | `1920×1080` → `512×512` PNG | `401.1 KB → 106.9 KB` (`-73.3%`) | **35.3 ms** | **36.6 MiB** |
+| `export-pack` + `audit` + sheet | `1920×1080` → 3 sizes + contact sheet + JSON | `ecommerce-pack` + `ecommerce` gate | **407.6 ms** | **118.1 MiB** |
+| `audit` (standalone) | 3-file folder → JSON quality report | Read-only (no re-encode) | **11.5 ms** | **13.2 MiB** |
+
+Reproduce on your machine:
+
+```sh
+cargo build --release --locked
+python3 scripts/benchmark.py
+```
 
 ---
 
 ## Privacy & Security Boundary
 
-- **Zero pixel uploads**: CLI and `pixelpatch serve` process every byte locally in Rust memory. The web server binds to `127.0.0.1` by default and stays stateless (history and recipes live in your browser session).
-- **Metadata stripped by default**: Re-encoded outputs remove EXIF, GPS, camera serials, IPTC, and PNG `tEXt` chunks unless `--keep-metadata` is set on unchanged pass-through files.
-- **Optional text-only AI endpoint**: Configuring `PIXELPATCH_AI_URL` (or the UI **AI** popover) sends only your text prompt and optional `width x height` string to `{base_url}/chat/completions`—never image pixels—with automatic fallback to offline rules on error.
+- **Zero pixel uploads**: Every decode, EXIF auto-rotation, transform, target-KB compression, audit check, and encode runs locally in Rust memory. `pixelpatch serve` binds to `127.0.0.1` by default and keeps zero server-side state.
+- **Metadata stripped by default**: Re-encoded outputs strip EXIF, GPS coordinates, camera serials, IPTC, and PNG `tEXt` chunks unless `--keep-metadata` is passed on unchanged pass-through files.
+- **Optional text-only AI endpoint**: If you configure `PIXELPATCH_AI_URL` (or the Studio **AI** drawer) for Ollama or an OpenAI-compatible API, PixelPatch sends **only your text prompt and optional `WxH` dimensions**—never image bytes—and automatically falls back to offline rules on failure.
+- **Checksum-verified releases**: Every release publishes per-archive `.sha256` files and a combined `checksums.txt`.
 
 ## Supported Platforms & Known Limitations
 
-- **Prebuilt GitHub Release targets**: `aarch64-apple-darwin` (`macos-15`), `x86_64-apple-darwin` (`macos-15-intel`), `x86_64-unknown-linux-gnu` (`ubuntu-latest`), `x86_64-pc-windows-msvc` (`windows-latest`), each with `.sha256` and combined `checksums.txt`.
-- **Unsigned community binaries**: Release artifacts are unsigned and verified via SHA-256.
-- **Lossless WebP only**: WebP encoding currently uses pure-Rust `image-webp` lossless mode to stay C-toolchain-free.
-- **Web batch & audit limit**: Browser `/api/batch` and `/api/audit` cap each request at 24 files; use `pixelpatch batch` or `pixelpatch audit` CLI for large folders.
-- **Not a generative/layer suite**: No AI background removal, diffusion synthesis, layer stacks, or PSD editing.
+- **Prebuilt Release targets**: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` (unsigned community binaries verified via SHA-256; or build from source via `cargo install`).
+- **Lossless WebP only**: WebP export uses pure-Rust `image-webp` lossless mode to stay C-toolchain-free.
+- **Web batch/audit cap**: Browser `/api/batch` and `/api/audit` cap requests at 24 files; use `pixelpatch batch` or `pixelpatch audit` CLI for large folders.
+- **Honest non-generative scope (`unsupported_hints`)**: No AI portrait matting, ID-photo background replacement, diffusion synthesis, layer stacks, or PSD editing. When asked for an unsupported task like `证件照换蓝底`, PixelPatch explicitly returns `unsupported_hints` and disables Apply rather than faking an edit:
 
-## Architecture
+![PixelPatch v0.4.0 Studio showing honest unsupported_hints notice when prompted for blue ID photo background replacement, leaving pixels untouched](docs/studio-unsupported-hint.png)
 
-```text
-pixelpatch/
-├── src/
-│   ├── lib.rs           # Public Rust library exports
-│   ├── main.rs          # clap CLI (apply, batch, export-pack, audit, contact-sheet, templates, suggest, presets, inspect, sample, serve, doctor, version)
-│   ├── recipe.rs        # Versioned JSON Recipe schema, validation, and 10 curated presets
-│   ├── ops.rs           # Deterministic alpha-safe RGBA transforms (incl. pad_square) + PNG/JPEG/WebP encoders
-│   ├── audit.rs         # Pure-Rust quality audit gates (upscale, byte budget, dims, clipping, EXIF/XMP/PNG chunk scan)
-│   ├── export_pack.rs   # Multi-size export templates + inline audit shared by CLI and Web API
-│   ├── contact_sheet.rs # Pure-Rust deterministic studio contact sheet PNG generator
-│   ├── metrics.rs       # Tonal stats, MAE/RMSE/PSNR, windowed SSIM perceptual similarity
-│   ├── intent.rs        # Offline EN/中文 intent parser + optional text-only OpenAI-compatible adapter
-│   ├── batch.rs         # Safe recursive batch-folder runner with optional contact sheet & quality audit
-│   ├── fixture.rs       # Exact-dimension deterministic sample & alpha test generators
-│   └── server.rs        # Stateless Axum HTTP server + embedded 2-zone web studio & icons
-├── web/                 # Dependency-free HTML/CSS/JS studio embedded via include_str!
-├── site/                # Standalone static product site & icons deployed to GitHub Pages
-├── docs/                # Light/dark brand SVG lockups and real localhost studio screenshots
-├── examples/            # 4 ready-to-run JSON recipe examples
-├── scripts/             # Zero-dependency asset, link, and version consistency checker
-├── tests/               # Unit, CLI smoke, and Axum API integration tests
-└── .github/workflows/   # CI, 4-target Release, and GitHub Pages workflows
-```
+---
 
-## Related Projects & Inspirations
+## FAQ
 
-PixelPatch stands on the shoulders of mature open-source imaging ecosystems while staying intentionally small and focused:
+<details>
+<summary><strong>Does PixelPatch send my images to any AI or cloud server?</strong></summary>
 
-- [**`image-rs`**](https://github.com/image-rs/image) — Pure-Rust image decoding/encoding crate powering PixelPatch's zero-C-toolchain foundation.
-- [**ImageMagick**](https://imagemagick.org/) & [**libvips**](https://www.libvips.org/) — Industry standards for scripted batch image manipulation; PixelPatch narrows the scope to a single self-contained binary with a versioned JSON recipe schema and embedded browser studio.
-- [**darktable**](https://www.darktable.org/) & [**RawTherapee**](https://rawtherapee.com/) — Inspiration for non-destructive edit history and repeatable tonal pipelines.
-- [**ComfyUI**](https://github.com/comfyanonymous/ComfyUI) & modern creative suites — Inspiration for inspectable pipelines, marketplace square framing, and visual contact sheets, while PixelPatch remains strictly deterministic, CPU-only, and non-generative.
+Never. By default, PixelPatch runs 100% offline with zero network requests. Even if you opt in to `PIXELPATCH_AI_URL` (such as local Ollama or an OpenAI-compatible model), only your text prompt and optional pixel dimensions are sent to draft a JSON recipe—image pixels never leave your machine.
 
-## Roadmap
+</details>
 
-- Optional external / ONNX plugin hook (opt-in local CLI/plugin boundary for background removal or upscaling without bundling heavy models into the core binary).
-- Additional deterministic ops: rotate/flip, highlight/shadow recovery, and tone curves.
-- Optional lossy WebP / AVIF encoding behind Cargo feature flags.
-- Signed release artifacts and Homebrew / Scoop manifests.
+<details>
+<summary><strong>Does it support AI background removal, ID-photo color swap, or Photoshop layers?</strong></summary>
+
+No. PixelPatch is intentionally a fast, deterministic, CPU-only Rust pipeline for tonal repair, resizing, white-padded marketplace framing (`pad_square`), document scan cleanup, `--target-kb` compression, EXIF auto-orientation & stripping, multi-size export packs, and CI quality gates. Keeping multi-GB model weights out is why the entire CLI + Web Studio fits in 5.76 MiB and runs in milliseconds—and asking for `证件照换蓝底` returns an explicit `unsupported_hints` notice instead of faking results.
+
+</details>
+
+<details>
+<summary><strong>How does <code>--target-kb</code> hit strict file size limits?</strong></summary>
+
+For JPEG outputs, PixelPatch runs a deterministic pure-Rust binary search over JPEG quality (`1..=100`) to maximize visual quality under your KB cap, falling back to proportional downscaling only if quality alone cannot meet the budget. For lossless PNG/WebP, it preserves lossless fidelity and downscales proportionally when needed.
+
+</details>
+
+<details>
+<summary><strong>How do I wire PixelPatch into CI to catch oversized images or EXIF leaks?</strong></summary>
+
+Run `pixelpatch audit --input ./dist-images --profile ecommerce --fail-on fail --json` (or pass `--audit-profile ecommerce --fail-on fail` directly to `export-pack` or `batch`). PixelPatch returns a non-zero exit code when any image violates your byte budget, minimum dimensions, upscale threshold, alpha preservation, or EXIF/XMP/PNG metadata policy.
+
+</details>
+
+<details>
+<summary><strong>Are prebuilt binaries code-signed?</strong></summary>
+
+Not yet—GitHub Release binaries are currently unsigned community builds verified with SHA-256 checksums (`checksums.txt`). If you prefer building from audited source, run `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.0`.
+
+</details>
+
+---
+
+## Star History
+
+<a href="https://www.star-history.com/#wnzai/pixelpatch&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date" />
+    <img alt="Star History Chart for wnzai/pixelpatch" src="https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date" width="100%" />
+  </picture>
+</a>
+
+---
 
 ## Contributing
 
-Contributions, bug reports, and recipe presets are welcome. Please keep the zero-external-build-chain philosophy (no npm bundler or heavy runtime dependencies) and run the full check suite locally before opening a PR:
+Issues, preset ideas, and PRs are welcome! Please keep the zero-external-build-chain philosophy (no npm bundler or heavy runtime dependencies) and verify locally before opening a PR:
 
 ```sh
 cargo fmt --all -- --check
@@ -325,13 +272,19 @@ cargo test --all-targets
 python3 scripts/check_assets.py
 ```
 
-See [RELEASING.md](RELEASING.md) for release packaging and tag instructions.
+See [RELEASING.md](RELEASING.md) for release packaging instructions.
+
+---
+
+## Related Projects
+
+If you like fast, focused, local-first developer & AI tools, check out these projects from our ecosystem:
+
+- [**qybaihe/skyphone**](https://github.com/qybaihe/skyphone) — Control your Android phone by voice with ChatGPT Skydive over WebRTC; single-binary Rust CLI, MCP server, desktop app, and standalone Android APK ([skyphone.dev](https://skyphone.dev)).
+- [**qybaihe/mu**](https://github.com/qybaihe/mu) — Most of what a coding agent decides isn't code; hands 40 kinds of yes/no calls to a small model for fewer wasted tokens and interruptions ([usemu.dev](https://usemu.dev)).
+- [**wnzai/magpie-rust**](https://github.com/wnzai/magpie-rust) — Ultra-light Rust bidirectional OpenAI ↔ Anthropic local LLM gateway for Claude Code, Codex & OpenCode with per-task budgets, loop guard, failover, and desktop tray.
+- [**wnzai/unrattle**](https://github.com/wnzai/unrattle) — Transpile Anthropic's Rattle language (`.rt`) into standard Rust Cargo projects with line-level migration diagnostics in browser WASM or offline CLI.
 
 ## License
 
-Dual-licensed under either:
-
-- **MIT License** ([LICENSE-MIT](LICENSE-MIT))
-- **Apache License, Version 2.0** ([LICENSE-APACHE](LICENSE-APACHE))
-
-at your option.
+Dual-licensed under either [MIT License](LICENSE-MIT) or [Apache License, Version 2.0](LICENSE-APACHE), at your option.

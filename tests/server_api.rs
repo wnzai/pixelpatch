@@ -153,3 +153,158 @@ async fn web_process_multipart_endpoint_returns_repaired_image_and_report() {
     assert!(body["report"]["after"]["mean_saturation"].as_f64().unwrap() < 0.001);
     assert!(!body["image_base64"].as_str().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn web_v02_endpoints_templates_validate_export_pack_and_batch() {
+    let app = build_router(AppState::default());
+
+    // GET /api/export-templates
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/export-templates")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let tpls: Vec<serde_json::Value> =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(tpls.len() >= 4);
+
+    // POST /api/recipe/validate — valid and invalid error payload
+    let valid_recipe = r#"{"version":1,"strip_metadata":true,"operations":[{"op":"pad_square","size":1080,"padding_percent":8}]}"#;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/recipe/validate")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(valid_recipe))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let val_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(val_body["valid"], true);
+    assert_eq!(val_body["operation_count"], 1);
+
+    let bad_recipe = r#"{"version":1,"operations":[{"op":"exposure","stops":99}]}"#;
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/recipe/validate")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(bad_recipe))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let err_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        err_body["error"]
+            .as_str()
+            .unwrap()
+            .contains("exposure.stops")
+    );
+
+    // POST /api/export-pack
+    let sample_png = generate_sample_png_bytes(120, 80).unwrap();
+    let boundary = "----PixelPatchPackBoundary99";
+    let mut payload = Vec::new();
+    payload.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"cup.png\"\r\nContent-Type: image/png\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(&sample_png);
+    payload.extend_from_slice(b"\r\n");
+    payload.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"template\"\r\n\r\necommerce-pack\r\n"
+        )
+        .as_bytes(),
+    );
+    payload.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/export-pack")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let pack_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(pack_body["variants"].as_array().unwrap().len(), 3);
+    assert!(
+        !pack_body["contact_sheet_base64"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+
+    // POST /api/batch with 2 images
+    let b2 = "----PixelPatchBatchBoundary88";
+    let mut batch_payload = Vec::new();
+    for fname in ["one.png", "two.png"] {
+        batch_payload.extend_from_slice(
+            format!(
+                "--{b2}\r\nContent-Disposition: form-data; name=\"images\"; filename=\"{fname}\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        batch_payload.extend_from_slice(&sample_png);
+        batch_payload.extend_from_slice(b"\r\n");
+    }
+    batch_payload.extend_from_slice(
+        format!("--{b2}\r\nContent-Disposition: form-data; name=\"format\"\r\n\r\npng\r\n")
+            .as_bytes(),
+    );
+    batch_payload.extend_from_slice(format!("--{b2}--\r\n").as_bytes());
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/batch")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b2}"),
+                )
+                .body(Body::from(batch_payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let batch_body: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(batch_body["total_files"], 2);
+    assert_eq!(batch_body["succeeded"], 2);
+    assert!(
+        !batch_body["contact_sheet_base64"]
+            .as_str()
+            .unwrap()
+            .is_empty()
+    );
+}

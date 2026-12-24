@@ -1,11 +1,15 @@
 use std::process::Command;
 
 use pixelpatch::batch::{BatchOptions, run_batch};
+use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use pixelpatch::export_pack::{find_export_template, render_export_pack};
 use pixelpatch::fixture::{
     generate_alpha_fixture, generate_sample_photo, generate_sample_png_bytes,
 };
 use pixelpatch::intent::{SuggestionSource, suggest_recipe_offline};
-use pixelpatch::ops::{EncodeOptions, OutputFormat, apply_operation, encode_image, process_bytes};
+use pixelpatch::ops::{
+    EncodeOptions, OutputFormat, apply_operation, decode_rgba, encode_image, process_bytes,
+};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, find_preset};
 
 #[test]
@@ -374,12 +378,14 @@ fn batch_folder_mode_processes_images_and_guards_in_place_overwrite() {
             overwrite: false,
             format_override: None,
             jpeg_quality: 90,
+            contact_sheet: None,
         },
         &recipe,
     );
     assert!(conflict.is_err());
 
-    // Valid batch run processes only the 2 images.
+    // Valid batch run processes only the 2 images and writes contact sheet when requested.
+    let sheet_path = tmp.path().join("batch-sheet.png");
     let summary = run_batch(
         &BatchOptions {
             input_dir: in_dir.clone(),
@@ -388,6 +394,7 @@ fn batch_folder_mode_processes_images_and_guards_in_place_overwrite() {
             overwrite: false,
             format_override: Some(OutputFormat::Webp),
             jpeg_quality: 90,
+            contact_sheet: Some(sheet_path.clone()),
         },
         &recipe,
     )
@@ -398,6 +405,8 @@ fn batch_folder_mode_processes_images_and_guards_in_place_overwrite() {
     assert_eq!(summary.failed, 0);
     assert!(out_dir.join("a.webp").exists());
     assert!(out_dir.join("b.webp").exists());
+    assert!(sheet_path.exists());
+    assert!(summary.contact_sheet.is_some());
 }
 
 #[test]
@@ -479,4 +488,163 @@ fn cli_binary_smoke_sample_apply_suggest_and_batch() {
     let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
     assert_eq!(doc_json["engine_self_test_ok"], true);
     assert_eq!(doc_json["name"], "pixelpatch");
+}
+
+#[test]
+fn sample_command_honors_exact_dimensions_and_rejects_out_of_range() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let sample_64x48 = tmp.path().join("sample-64x48.png");
+
+    // Regression test: 64x48 must produce exact 64x48 (not silently clamped to 64x64).
+    let out = Command::new(bin)
+        .args([
+            "sample",
+            "--output",
+            sample_64x48.to_str().unwrap(),
+            "--width",
+            "64",
+            "--height",
+            "48",
+        ])
+        .output()
+        .expect("run sample 64x48");
+    assert!(out.status.success());
+    let bytes = std::fs::read(&sample_64x48).unwrap();
+    let (img, _) = decode_rgba(&bytes).unwrap();
+    assert_eq!(img.dimensions(), (64, 48));
+
+    // Invalid dimension (< 16) must fail cleanly instead of mutating output size.
+    let bad = Command::new(bin)
+        .args([
+            "sample",
+            "--output",
+            tmp.path().join("bad.png").to_str().unwrap(),
+            "--width",
+            "8",
+            "--height",
+            "48",
+        ])
+        .output()
+        .expect("run sample invalid");
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn pad_square_marketplace_document_presets_and_export_pack() {
+    let sample = generate_sample_png_bytes(160, 100).unwrap();
+
+    // Marketplace square preset produces exact 1080x1080 with crisp white corner padding.
+    let mkt = find_preset("marketplace-square").expect("marketplace-square preset exists");
+    let mkt_out = process_bytes(&sample, &mkt.recipe, EncodeOptions::default()).unwrap();
+    assert_eq!(
+        (mkt_out.report.after.width, mkt_out.report.after.height),
+        (1080, 1080)
+    );
+    assert_eq!(mkt_out.image.get_pixel(4, 4).0, [255, 255, 255, 255]);
+
+    // Document scan preset outputs monochrome high-contrast image.
+    let doc = find_preset("document-scan").expect("document-scan preset exists");
+    let doc_out = process_bytes(&sample, &doc.recipe, EncodeOptions::default()).unwrap();
+    assert!(doc_out.report.after.mean_saturation < 0.001);
+
+    // Offline intents map both EN and Chinese phrases for marketplace square & document scan.
+    let s_mkt = suggest_recipe_offline("电商白底方图");
+    assert!(
+        s_mkt
+            .matched_intents
+            .iter()
+            .any(|m| m == "marketplace_square")
+    );
+    assert!(
+        s_mkt
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::PadSquare { size: 1080, .. }))
+    );
+
+    let s_doc = suggest_recipe_offline("文档扫描件");
+    assert!(s_doc.matched_intents.iter().any(|m| m == "document_scan"));
+    assert!(
+        s_doc
+            .recipe
+            .operations
+            .iter()
+            .any(|op| matches!(op, Operation::Grayscale))
+    );
+
+    // Transparent pad_square preserves alpha.
+    let alpha_src = generate_alpha_fixture(80, 50);
+    let padded_alpha = apply_operation(
+        &alpha_src,
+        &Operation::PadSquare {
+            size: 120,
+            padding_percent: 10.0,
+            background: [0, 0, 0, 0],
+        },
+    )
+    .unwrap();
+    assert_eq!(padded_alpha.dimensions(), (120, 120));
+    assert_eq!(padded_alpha.get_pixel(2, 2).0[3], 0);
+
+    // Export pack renders all 3 ecommerce variants + deterministic contact sheet PNG.
+    let tpl = find_export_template("ecommerce-pack").unwrap();
+    let pack = render_export_pack(&sample, "mug", &Recipe::default(), &tpl, true).unwrap();
+    assert_eq!(pack.variants.len(), 3);
+    let sheet_bytes = pack
+        .contact_sheet_png
+        .expect("contact sheet should be generated");
+    assert_eq!(&sheet_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    // Empty contact sheet input returns a clean error.
+    assert!(build_contact_sheet(&[], &ContactSheetOptions::default()).is_err());
+
+    // CLI export-pack & contact-sheet smoke test.
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let tmp = tempfile::tempdir().unwrap();
+    let in_file = tmp.path().join("product.png");
+    let pack_dir = tmp.path().join("pack");
+    let pack_sheet = tmp.path().join("pack-sheet.png");
+    std::fs::write(&in_file, &sample).unwrap();
+
+    let ep = Command::new(bin)
+        .args([
+            "export-pack",
+            "--input",
+            in_file.to_str().unwrap(),
+            "--output-dir",
+            pack_dir.to_str().unwrap(),
+            "--template",
+            "ecommerce-pack",
+            "--preset",
+            "clean-product",
+            "--contact-sheet",
+            pack_sheet.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run export-pack");
+    assert!(ep.status.success());
+    let ep_json: serde_json::Value = serde_json::from_slice(&ep.stdout).unwrap();
+    assert_eq!(ep_json["variants"].as_array().unwrap().len(), 3);
+    assert!(pack_sheet.exists());
+
+    let cs_out = tmp.path().join("dir-sheet.png");
+    let cs = Command::new(bin)
+        .args([
+            "contact-sheet",
+            "--input-dir",
+            pack_dir.to_str().unwrap(),
+            "--output",
+            cs_out.to_str().unwrap(),
+            "--columns",
+            "3",
+            "--tile-size",
+            "180",
+        ])
+        .output()
+        .expect("run contact-sheet");
+    assert!(cs.status.success());
+    assert!(cs_out.exists());
 }

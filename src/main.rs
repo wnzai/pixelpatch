@@ -1,0 +1,620 @@
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use clap::{Args, Parser, Subcommand};
+
+use pixelpatch::batch::{BatchOptions, run_batch};
+use pixelpatch::fixture::generate_sample_png_bytes;
+use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
+use pixelpatch::metrics::compute_image_stats;
+use pixelpatch::ops::{OutputFormat, decode_rgba, process_file};
+use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "pixelpatch",
+    version,
+    about = "Local-first deterministic Rust image repair pipeline with offline recipe suggestions and a zero-upload web studio."
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+enum Commands {
+    /// Apply a deterministic recipe, preset, intent, or flags to a single image.
+    Apply(ApplyArgs),
+    /// Process all supported images in a directory using one deterministic recipe.
+    Batch(BatchArgs),
+    /// Suggest a recipe from natural language (offline by default; never uploads pixels).
+    Suggest(SuggestArgs),
+    /// List built-in curated presets.
+    Presets {
+        /// Output presets as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect an image's dimensions, alpha presence, file size, and tonal summary.
+    Inspect {
+        /// Path to the input image.
+        #[arg(short, long)]
+        input: PathBuf,
+        /// Output inspection stats as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate a deterministic studio sample PNG locally (no remote download needed).
+    Sample {
+        /// Output PNG path.
+        #[arg(short, long, default_value = "sample.png")]
+        output: PathBuf,
+        /// Image width in pixels.
+        #[arg(long, default_value_t = 760)]
+        width: u32,
+        /// Image height in pixels.
+        #[arg(long, default_value_t = 500)]
+        height: u32,
+    },
+    /// Launch the local-only PixelPatch web studio.
+    Serve {
+        /// Bind host address.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// Bind port.
+        #[arg(short, long, default_value_t = 7860)]
+        port: u16,
+    },
+}
+
+#[derive(Args, Debug, Clone)]
+struct RecipeFlags {
+    /// Path to a JSON recipe file.
+    #[arg(short, long)]
+    recipe: Option<PathBuf>,
+
+    /// Built-in preset ID (run `pixelpatch presets` to list).
+    #[arg(long)]
+    preset: Option<String>,
+
+    /// Natural-language intent parsed into a recipe (offline by default).
+    #[arg(long)]
+    prompt: Option<String>,
+
+    /// Exposure adjustment in EV stops (-4.0 to +4.0).
+    #[arg(long, allow_hyphen_values = true)]
+    exposure: Option<f32>,
+
+    /// Additive brightness delta (-1.0 to +1.0).
+    #[arg(long, allow_hyphen_values = true)]
+    brightness: Option<f32>,
+
+    /// Contrast adjustment (-1.0 to +1.0).
+    #[arg(long, allow_hyphen_values = true)]
+    contrast: Option<f32>,
+
+    /// Saturation adjustment (-1.0 to +2.0).
+    #[arg(long, allow_hyphen_values = true)]
+    saturation: Option<f32>,
+
+    /// Color temperature shift (-1.0 cool to +1.0 warm).
+    #[arg(long, allow_hyphen_values = true)]
+    temperature: Option<f32>,
+
+    /// Unsharp mask sharpen amount (0.0 to 3.0).
+    #[arg(long)]
+    sharpen: Option<f32>,
+
+    /// Sharpen blur radius (0.5 to 5.0).
+    #[arg(long, default_value_t = 1.1)]
+    sharpen_radius: f32,
+
+    /// Convert to Rec. 709 grayscale (preserves alpha).
+    #[arg(long)]
+    grayscale: bool,
+
+    /// Apply percentile auto-level normalization (optional clip %, default 1.0).
+    #[arg(long, num_args = 0..=1, default_missing_value = "1.0")]
+    auto_level: Option<f32>,
+
+    /// Resize target: `WxH` (e.g. 1200x800) or single max dimension (e.g. 1200).
+    #[arg(long)]
+    resize: Option<String>,
+
+    /// Resize fit mode: contain, cover, or exact.
+    #[arg(long, default_value = "contain")]
+    fit: String,
+
+    /// Exact pixel crop: `X,Y,W,H`.
+    #[arg(long)]
+    crop: Option<String>,
+
+    /// Aspect center crop: `W:H` (e.g. 1:1, 16:9, 4:5).
+    #[arg(long)]
+    center_crop: Option<String>,
+
+    /// Keep metadata when possible (by default EXIF/GPS/container metadata is stripped).
+    #[arg(long)]
+    keep_metadata: bool,
+}
+
+#[derive(Args, Debug)]
+struct ApplyArgs {
+    /// Input image path.
+    #[arg(short, long)]
+    input: PathBuf,
+
+    /// Output image path.
+    #[arg(short, long)]
+    output: PathBuf,
+
+    #[command(flatten)]
+    flags: RecipeFlags,
+
+    /// Override output format (png, jpeg, webp). Defaults to output extension.
+    #[arg(long)]
+    format: Option<String>,
+
+    /// JPEG quality (1-100).
+    #[arg(long, default_value_t = 90)]
+    quality: u8,
+
+    /// Allow overwriting an existing output file (including in-place edits).
+    #[arg(long)]
+    overwrite: bool,
+
+    /// Save the resolved deterministic JSON recipe to a file.
+    #[arg(long)]
+    save_recipe: Option<PathBuf>,
+
+    /// Print full machine-readable JSON report.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct BatchArgs {
+    /// Source directory containing images.
+    #[arg(short = 'i', long)]
+    input_dir: PathBuf,
+
+    /// Destination directory for repaired images.
+    #[arg(short = 'o', long)]
+    output_dir: PathBuf,
+
+    #[command(flatten)]
+    flags: RecipeFlags,
+
+    /// Recurse into subdirectories.
+    #[arg(long)]
+    recursive: bool,
+
+    /// Allow overwriting existing files or writing in-place.
+    #[arg(long)]
+    overwrite: bool,
+
+    /// Override output format for all files (png, jpeg, webp).
+    #[arg(long)]
+    format: Option<String>,
+
+    /// JPEG quality (1-100).
+    #[arg(long, default_value_t = 90)]
+    quality: u8,
+
+    /// Print full machine-readable JSON summary.
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Args, Debug)]
+struct SuggestArgs {
+    /// Natural-language repair intent.
+    #[arg(short, long)]
+    prompt: String,
+
+    /// Optional OpenAI-compatible base URL (text-only; falls back to offline rules on error).
+    #[arg(long)]
+    ai_url: Option<String>,
+
+    /// Optional model name for the OpenAI-compatible endpoint.
+    #[arg(long)]
+    ai_model: Option<String>,
+
+    /// Optional API key (or set PIXELPATCH_AI_KEY).
+    #[arg(long)]
+    ai_key: Option<String>,
+
+    /// Save the suggested recipe JSON to a file.
+    #[arg(short, long)]
+    output: Option<PathBuf>,
+
+    /// Print raw JSON suggestion.
+    #[arg(long)]
+    json: bool,
+}
+
+#[tokio::main]
+async fn main() {
+    if let Err(err) = run().await {
+        eprintln!("error: {err:#}");
+        std::process::exit(1);
+    }
+}
+
+async fn run() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+
+    match cli.command {
+        Commands::Apply(args) => cmd_apply(args).await,
+        Commands::Batch(args) => cmd_batch(args).await,
+        Commands::Suggest(args) => cmd_suggest(args).await,
+        Commands::Presets { json } => cmd_presets(json),
+        Commands::Inspect { input, json } => cmd_inspect(input, json),
+        Commands::Sample {
+            output,
+            width,
+            height,
+        } => cmd_sample(output, width, height),
+        Commands::Serve { host, port } => pixelpatch::server::serve(&host, port).await,
+    }
+}
+
+async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
+    if !args.input.exists() {
+        bail!("input file does not exist: {}", args.input.display());
+    }
+    if args.output.exists() && !args.overwrite {
+        bail!(
+            "output file already exists: {} (pass --overwrite to replace)",
+            args.output.display()
+        );
+    }
+
+    let recipe = resolve_recipe(&args.flags).await?;
+    if let Some(save_path) = &args.save_recipe {
+        std::fs::write(save_path, recipe.to_json_pretty()?)
+            .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
+    }
+
+    let fmt_override = args
+        .format
+        .as_deref()
+        .map(OutputFormat::parse)
+        .transpose()?;
+
+    let report = process_file(
+        &args.input,
+        &args.output,
+        &recipe,
+        fmt_override,
+        args.quality,
+    )?;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Applied {} step(s) -> {}",
+            report.applied_operations.len(),
+            args.output.display()
+        );
+        println!(
+            "  Dimensions : {}x{} -> {}x{}",
+            report.before.width, report.before.height, report.after.width, report.after.height
+        );
+        println!(
+            "  File size  : {} B -> {} B ({:+.2}%)",
+            report.before.bytes, report.after.bytes, report.comparison.byte_delta_percent
+        );
+        println!(
+            "  Similarity : {:.2}% (PSNR: {})",
+            report.comparison.perceptual_similarity * 100.0,
+            report
+                .comparison
+                .psnr_db
+                .map(|p| format!("{p:.2} dB"))
+                .unwrap_or_else(|| {
+                    if report.comparison.identical_pixels {
+                        "identical".into()
+                    } else {
+                        "resized".into()
+                    }
+                })
+        );
+        println!(
+            "  Metadata   : {} | Alpha preserved: {} | Time: {:.2} ms",
+            if report.metadata_stripped {
+                "stripped"
+            } else {
+                "kept"
+            },
+            report.alpha_preserved,
+            report.total_duration_ms
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
+    let recipe = resolve_recipe(&args.flags).await?;
+    let fmt_override = args
+        .format
+        .as_deref()
+        .map(OutputFormat::parse)
+        .transpose()?;
+
+    let summary = run_batch(
+        &BatchOptions {
+            input_dir: args.input_dir,
+            output_dir: args.output_dir,
+            recursive: args.recursive,
+            overwrite: args.overwrite,
+            format_override: fmt_override,
+            jpeg_quality: args.quality,
+        },
+        &recipe,
+    )?;
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&summary)?);
+    } else {
+        println!(
+            "Batch complete: {}/{} succeeded ({} failed) in {:.2} ms",
+            summary.succeeded, summary.total_files, summary.failed, summary.total_duration_ms
+        );
+        println!(
+            "  Total bytes: {} B -> {} B",
+            summary.total_bytes_before, summary.total_bytes_after
+        );
+        for item in &summary.items {
+            if let Some(err) = &item.error {
+                eprintln!("  [FAIL] {} -> {err}", item.input);
+            }
+        }
+    }
+
+    if summary.failed > 0 {
+        bail!("batch completed with {} failed file(s)", summary.failed);
+    }
+    Ok(())
+}
+
+async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
+    let ai_cfg = if let Some(url) = args.ai_url {
+        Some(AiEndpointConfig {
+            base_url: url,
+            api_key: args
+                .ai_key
+                .or_else(|| std::env::var("PIXELPATCH_AI_KEY").ok()),
+            model: args.ai_model.unwrap_or_else(|| "gpt-4o-mini".into()),
+        })
+    } else {
+        AiEndpointConfig::from_env()
+    };
+
+    let suggestion = suggest_recipe(&args.prompt, None, ai_cfg.as_ref()).await;
+
+    if let Some(out_path) = &args.output {
+        std::fs::write(out_path, suggestion.recipe.to_json_pretty()?).with_context(|| {
+            format!("failed to write suggested recipe to {}", out_path.display())
+        })?;
+    }
+
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&suggestion)?);
+    } else {
+        println!(
+            "Status     : {} (not applied to any pixels)",
+            suggestion.status
+        );
+        println!(
+            "Source     : {:?} (confidence {:.0}%)",
+            suggestion.source,
+            suggestion.confidence * 100.0
+        );
+        println!("Rationale  : {}", suggestion.rationale);
+        if let Some(fb) = &suggestion.fallback_reason {
+            println!("Fallback   : {fb}");
+        }
+        println!(
+            "\nSuggested recipe JSON:\n{}",
+            suggestion.recipe.to_json_pretty()?
+        );
+    }
+    Ok(())
+}
+
+fn cmd_presets(json: bool) -> anyhow::Result<()> {
+    let presets = builtin_presets();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&presets)?);
+    } else {
+        for p in presets {
+            println!(
+                "{:<16} [{:<8}] {} — {}",
+                p.id, p.category, p.label, p.summary
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
+    let bytes =
+        std::fs::read(&input).with_context(|| format!("failed to read {}", input.display()))?;
+    let (img, fmt) = decode_rgba(&bytes)?;
+    let stats = compute_image_stats(&img, bytes.len());
+    if json {
+        println!("{}", serde_json::to_string_pretty(&stats)?);
+    } else {
+        println!("File       : {}", input.display());
+        println!(
+            "Format     : {}",
+            fmt.map(|f| format!("{f:?}"))
+                .unwrap_or_else(|| "Unknown".into())
+        );
+        println!("Dimensions : {}x{}", stats.width, stats.height);
+        println!("Size       : {} bytes", stats.bytes);
+        println!("Has alpha  : {}", stats.has_alpha);
+        println!(
+            "Luminance  : mean {:.4} (std {:.4})",
+            stats.mean_luminance, stats.luminance_std
+        );
+        println!("Saturation : mean {:.4}", stats.mean_saturation);
+    }
+    Ok(())
+}
+
+fn cmd_sample(output: PathBuf, width: u32, height: u32) -> anyhow::Result<()> {
+    let bytes = generate_sample_png_bytes(width, height)?;
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&output, &bytes)?;
+    println!(
+        "Generated deterministic sample PNG ({}x{}, {} bytes) at {}",
+        width,
+        height,
+        bytes.len(),
+        output.display()
+    );
+    Ok(())
+}
+
+async fn resolve_recipe(flags: &RecipeFlags) -> anyhow::Result<Recipe> {
+    let mut recipe = if let Some(path) = &flags.recipe {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read recipe {}", path.display()))?;
+        Recipe::from_json_str(&raw)?
+    } else if let Some(preset_id) = &flags.preset {
+        let preset = find_preset(preset_id).with_context(|| {
+            format!(
+                "unknown preset `{preset_id}`; run `pixelpatch presets` to list available presets"
+            )
+        })?;
+        preset.recipe
+    } else if let Some(prompt) = &flags.prompt {
+        let suggestion = suggest_recipe(prompt, None, None).await;
+        suggestion.recipe
+    } else {
+        Recipe::default()
+    };
+
+    if flags.keep_metadata {
+        recipe.strip_metadata = false;
+    }
+
+    if let Some(spec) = &flags.crop {
+        let (x, y, w, h) = parse_crop_spec(spec)?;
+        recipe.operations.push(Operation::Crop {
+            x,
+            y,
+            width: w,
+            height: h,
+        });
+    }
+
+    if let Some(spec) = &flags.center_crop {
+        let (aw, ah) = parse_aspect_spec(spec)?;
+        recipe.operations.push(Operation::CenterCrop {
+            aspect_w: aw,
+            aspect_h: ah,
+        });
+    }
+
+    if let Some(spec) = &flags.resize {
+        let fit = parse_resize_fit(&flags.fit)?;
+        let (w, h) = parse_resize_spec(spec)?;
+        recipe.operations.push(Operation::Resize {
+            width: w,
+            height: h,
+            fit,
+        });
+    }
+
+    if let Some(clip) = flags.auto_level {
+        recipe
+            .operations
+            .push(Operation::AutoLevel { clip_percent: clip });
+    }
+    if let Some(stops) = flags.exposure {
+        recipe.operations.push(Operation::Exposure { stops });
+    }
+    if let Some(delta) = flags.brightness {
+        recipe.operations.push(Operation::Brightness { delta });
+    }
+    if flags.grayscale {
+        recipe.operations.push(Operation::Grayscale);
+    }
+    if let Some(amount) = flags.contrast {
+        recipe.operations.push(Operation::Contrast { amount });
+    }
+    if let Some(shift) = flags.temperature {
+        recipe.operations.push(Operation::Temperature { shift });
+    }
+    if let Some(amount) = flags.saturation {
+        recipe.operations.push(Operation::Saturation { amount });
+    }
+    if let Some(amount) = flags.sharpen {
+        recipe.operations.push(Operation::Sharpen {
+            amount,
+            radius: flags.sharpen_radius,
+        });
+    }
+
+    recipe.validate()?;
+    Ok(recipe)
+}
+
+fn parse_resize_fit(raw: &str) -> anyhow::Result<ResizeFit> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "contain" => Ok(ResizeFit::Contain),
+        "cover" => Ok(ResizeFit::Cover),
+        "exact" => Ok(ResizeFit::Exact),
+        other => bail!("invalid --fit `{other}`; expected contain, cover, or exact"),
+    }
+}
+
+fn parse_resize_spec(spec: &str) -> anyhow::Result<(Option<u32>, Option<u32>)> {
+    let s = spec.trim().to_ascii_lowercase();
+    if let Some((a, b)) = s.split_once('x') {
+        let w = if a.is_empty() {
+            None
+        } else {
+            Some(a.parse::<u32>().context("invalid resize width")?)
+        };
+        let h = if b.is_empty() {
+            None
+        } else {
+            Some(b.parse::<u32>().context("invalid resize height")?)
+        };
+        Ok((w, h))
+    } else {
+        let dim = s
+            .parse::<u32>()
+            .context("invalid --resize dimension (use WxH or N)")?;
+        Ok((Some(dim), Some(dim)))
+    }
+}
+
+fn parse_crop_spec(spec: &str) -> anyhow::Result<(u32, u32, u32, u32)> {
+    let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        bail!("invalid --crop `{spec}`; expected X,Y,W,H");
+    }
+    Ok((
+        parts[0].parse()?,
+        parts[1].parse()?,
+        parts[2].parse()?,
+        parts[3].parse()?,
+    ))
+}
+
+fn parse_aspect_spec(spec: &str) -> anyhow::Result<(u32, u32)> {
+    let (a, b) = spec.trim().split_once(':').with_context(|| {
+        format!("invalid --center-crop `{spec}`; expected W:H like 1:1 or 16:9")
+    })?;
+    Ok((a.trim().parse()?, b.trim().parse()?))
+}

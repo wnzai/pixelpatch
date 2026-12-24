@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PixelPatch — Local Deterministic Image Repair</title>
+  <link rel="stylesheet" href="/assets/app.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar">
+      <div class="brand-group">
+        <div class="brand-mark" aria-hidden="true">
+          <span></span><span></span><span></span><span></span>
+        </div>
+        <span class="brand-name">PixelPatch</span>
+        <span class="version-pill" id="versionPill">v0.1.0</span>
+        <span class="local-pill" title="All pixels stay on localhost; nothing is uploaded.">
+          <i class="status-dot"></i>
+          LOCAL · ZERO UPLOAD
+        </span>
+      </div>
+
+      <form class="intent-bar" id="intentForm" autocomplete="off">
+        <span class="intent-icon" aria-hidden="true">⌘</span>
+        <input
+          type="text"
+          id="intentInput"
+          placeholder="Describe repair intent (e.g. clean product photo, brighten, sharpen, 1200px)..."
+          aria-label="Natural language recipe intent"
+        />
+        <button type="button" class="icon-btn" id="aiSettingsBtn" title="Optional OpenAI-compatible text endpoint">
+          AI Settings
+        </button>
+        <button type="submit" class="btn-secondary" id="suggestBtn">Suggest</button>
+      </form>
+
+      <div class="action-group">
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" hidden />
+        <button type="button" class="btn-ghost" id="sampleBtn">Sample</button>
+        <button type="button" class="btn-secondary" id="openFileBtn">Open Image</button>
+        <div class="export-combo">
+          <select id="exportFormat" aria-label="Export format">
+            <option value="png">PNG</option>
+            <option value="jpeg">JPEG</option>
+            <option value="webp">WebP</option>
+          </select>
+          <button type="button" class="btn-primary" id="exportBtn" disabled>Export</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Optional AI Endpoint Popover -->
+    <section class="ai-drawer hidden" id="aiDrawer" aria-label="Optional OpenAI-compatible endpoint settings">
+      <div class="ai-drawer-inner">
+        <div class="ai-drawer-head">
+          <div>
+            <strong>Optional OpenAI-Compatible Endpoint (Text-Only)</strong>
+            <p>Core suggestions work 100% offline. If configured, only your text prompt and pixel dimensions are sent—never image pixels. Automatically falls back to offline rules on failure.</p>
+          </div>
+          <button type="button" class="btn-ghost" id="closeAiDrawerBtn">Close</button>
+        </div>
+        <div class="ai-fields">
+          <label>
+            <span>Base URL</span>
+            <input type="url" id="aiUrlInput" placeholder="http://127.0.0.1:11434/v1" />
+          </label>
+          <label>
+            <span>Model</span>
+            <input type="text" id="aiModelInput" placeholder="gpt-4o-mini or llama3.2" />
+          </label>
+          <label>
+            <span>API Key (optional for local Ollama)</span>
+            <input type="password" id="aiKeyInput" placeholder="sk-..." />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main 3-Column Studio Workspace -->
+    <main class="workspace">
+      <!-- Left Rail: Suggestion Review + Presets + Pipeline Rail -->
+      <aside class="rail left-rail">
+        <!-- Explicit Suggestion Banner (Hidden until intent is suggested) -->
+        <section class="panel-section suggestion-box hidden" id="suggestionBox">
+          <div class="suggestion-head">
+            <span class="badge badge-suggested">SUGGESTED · UNAPPLIED</span>
+            <span class="meta-label" id="suggestionSource">offline_rules</span>
+          </div>
+          <p class="suggestion-rationale" id="suggestionRationale"></p>
+          <div class="suggestion-tags" id="suggestionTags"></div>
+          <div class="suggestion-fallback hidden" id="suggestionFallback"></div>
+          <div class="suggestion-actions">
+            <button type="button" class="btn-primary btn-sm" id="applySuggestionBtn">Apply Recipe</button>
+            <button type="button" class="btn-ghost btn-sm" id="dismissSuggestionBtn">Dismiss</button>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Presets</h2>
+            <span class="meta-label">Deterministic</span>
+          </div>
+          <div class="preset-list" id="presetList"></div>
+        </section>
+
+        <section class="panel-section pipeline-section">
+          <div class="section-head">
+            <h2>Applied Pipeline</h2>
+            <div class="head-actions">
+              <button type="button" class="link-btn" id="toggleJsonBtn">JSON</button>
+              <button type="button" class="link-btn" id="resetRecipeBtn">Reset</button>
+            </div>
+          </div>
+          <div class="pipeline-list" id="pipelineList">
+            <div class="empty-muted">No active edits. Adjustments run deterministically in Rust.</div>
+          </div>
+          <div class="json-drawer hidden" id="jsonDrawer">
+            <textarea id="recipeJsonArea" spellcheck="false" aria-label="Recipe JSON"></textarea>
+            <div class="json-actions">
+              <button type="button" class="btn-secondary btn-sm" id="applyJsonBtn">Apply JSON</button>
+              <button type="button" class="btn-ghost btn-sm" id="copyJsonBtn">Copy</button>
+            </div>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Center Canvas: Dropzone & Before/After Stage -->
+      <section class="stage" id="dropStage">
+        <div class="stage-toolbar">
+          <div class="file-meta" id="fileMeta">No image loaded</div>
+          <div class="view-modes" role="tablist" aria-label="Comparison view mode">
+            <button type="button" class="seg-btn active" data-mode="split">Split</button>
+            <button type="button" class="seg-btn" data-mode="after">After</button>
+            <button type="button" class="seg-btn" data-mode="before">Before</button>
+          </div>
+        </div>
+
+        <div class="canvas-frame" id="canvasFrame">
+          <!-- Empty state dropzone -->
+          <div class="empty-stage" id="emptyStage">
+            <div class="empty-card">
+              <div class="empty-title">Drop an image to repair locally</div>
+              <p class="empty-copy">
+                PNG, JPEG, WebP, BMP, or GIF. Pixels stay on your machine—Rust applies every step deterministically and preserves alpha where supported.
+              </p>
+              <div class="empty-actions">
+                <button type="button" class="btn-primary" id="emptyOpenBtn">Choose Photo</button>
+                <button type="button" class="btn-secondary" id="emptySampleBtn">Load Studio Sample</button>
+              </div>
+              <div class="empty-hint">Tip: Press <kbd>⌘K</kbd> to type a natural-language intent or drag a file anywhere here.</div>
+            </div>
+          </div>
+
+          <!-- Active Comparison Viewport -->
+          <div class="compare-viewport hidden" id="compareViewport">
+            <div class="compare-wrap" id="compareWrap">
+              <img id="afterImg" alt="Repaired image preview" draggable="false" />
+              <div class="before-clip" id="beforeClip">
+                <img id="beforeImg" alt="Original image preview" draggable="false" />
+              </div>
+              <div class="split-divider" id="splitDivider" aria-hidden="true">
+                <div class="split-handle">↔</div>
+              </div>
+              <span class="canvas-pill pill-left" id="beforeBadge">BEFORE</span>
+              <span class="canvas-pill pill-right" id="afterBadge">AFTER · APPLIED</span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value="50"
+                id="splitSlider"
+                class="split-range"
+                aria-label="Before and after comparison split"
+              />
+            </div>
+          </div>
+        </div>
+
+        <!-- Bottom Telemetry Bar -->
+        <footer class="telemetry-bar" id="telemetryBar">
+          <div class="metric-chip">
+            <span class="metric-key">Dimensions</span>
+            <span class="metric-val" id="metricDims">—</span>
+          </div>
+          <div class="metric-chip">
+            <span class="metric-key">Size</span>
+            <span class="metric-val" id="metricSize">—</span>
+          </div>
+          <div class="metric-chip">
+            <span class="metric-key">Similarity</span>
+            <span class="metric-val" id="metricSim">—</span>
+          </div>
+          <div class="metric-chip">
+            <span class="metric-key">PSNR</span>
+            <span class="metric-val" id="metricPsnr">—</span>
+          </div>
+          <div class="metric-chip">
+            <span class="metric-key">Rust Time</span>
+            <span class="metric-val" id="metricTime">—</span>
+          </div>
+          <div class="metric-chip">
+            <span class="metric-key">Metadata</span>
+            <span class="metric-val" id="metricMeta">—</span>
+          </div>
+        </footer>
+      </section>
+
+      <!-- Right Inspector: Parameter Controls + Activity Summary -->
+      <aside class="rail right-rail">
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Tone &amp; Color</h2>
+            <span class="badge badge-applied" id="applyStateBadge">READY</span>
+          </div>
+
+          <div class="control-group">
+            <label class="slider-row">
+              <div class="slider-head"><span>Exposure</span><output id="valExposure">0.00 EV</output></div>
+              <input type="range" id="ctrlExposure" min="-2.0" max="2.0" step="0.05" value="0" />
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head"><span>Brightness</span><output id="valBrightness">0.00</output></div>
+              <input type="range" id="ctrlBrightness" min="-0.5" max="0.5" step="0.02" value="0" />
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head"><span>Contrast</span><output id="valContrast">0.00</output></div>
+              <input type="range" id="ctrlContrast" min="-0.6" max="0.8" step="0.02" value="0" />
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head"><span>Saturation</span><output id="valSaturation">0.00</output></div>
+              <input type="range" id="ctrlSaturation" min="-1.0" max="1.2" step="0.02" value="0" />
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head"><span>Temperature</span><output id="valTemperature">0.00</output></div>
+              <input type="range" id="ctrlTemperature" min="-0.8" max="0.8" step="0.02" value="0" />
+            </label>
+
+            <label class="slider-row">
+              <div class="slider-head"><span>Sharpen</span><output id="valSharpen">0.00</output></div>
+              <input type="range" id="ctrlSharpen" min="0.0" max="1.8" step="0.05" value="0" />
+            </label>
+          </div>
+
+          <div class="toggle-list">
+            <label class="toggle-row">
+              <span>Auto-Level Normalize</span>
+              <input type="checkbox" id="ctrlAutoLevel" />
+            </label>
+            <label class="toggle-row">
+              <span>Rec. 709 Grayscale</span>
+              <input type="checkbox" id="ctrlGrayscale" />
+            </label>
+            <label class="toggle-row">
+              <span>Strip EXIF / Metadata</span>
+              <input type="checkbox" id="ctrlStripMetadata" checked />
+            </label>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <div class="section-head">
+            <h2>Geometry</h2>
+            <span class="meta-label">Alpha-safe</span>
+          </div>
+          <div class="geo-grid">
+            <label class="field-box">
+              <span>Aspect Crop</span>
+              <select id="ctrlAspect">
+                <option value="">Original</option>
+                <option value="1:1">1:1 Square</option>
+                <option value="4:5">4:5 Portrait</option>
+                <option value="4:3">4:3 Classic</option>
+                <option value="16:9">16:9 Wide</option>
+              </select>
+            </label>
+            <label class="field-box">
+              <span>Resize Fit</span>
+              <select id="ctrlResizeFit">
+                <option value="contain">Contain</option>
+                <option value="cover">Cover</option>
+                <option value="exact">Exact</option>
+              </select>
+            </label>
+            <label class="field-box">
+              <span>Width (px)</span>
+              <input type="number" id="ctrlResizeW" min="16" max="8192" placeholder="Auto" />
+            </label>
+            <label class="field-box">
+              <span>Height (px)</span>
+              <input type="number" id="ctrlResizeH" min="16" max="8192" placeholder="Auto" />
+            </label>
+          </div>
+        </section>
+
+        <section class="panel-section activity-section">
+          <div class="section-head">
+            <h2>Activity &amp; Report</h2>
+            <span class="meta-label" id="alphaBadge">—</span>
+          </div>
+          <div class="report-summary" id="reportSummary">
+            <div class="empty-muted">Load an image to inspect before/after luminance, contrast, and step timings.</div>
+          </div>
+          <ul class="activity-log" id="activityLog"></ul>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

@@ -9,6 +9,7 @@ from __future__ import annotations
 import pathlib
 import re
 import sys
+from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -103,7 +104,7 @@ def check_readme_links(errors: list[str]) -> None:
                 check_file_non_empty(ROOT / clean, errors, rel)
 
         # HTML img/source attributes in README (<picture>, <img>)
-        for attr in re.findall(r'(?:src|srcset)="([^"]+)"', md):
+        for attr in re.findall(r'(?:href|src|srcset)="([^"]+)"', md):
             attr = attr.strip()
             if attr.startswith(("http://", "https://")):
                 continue
@@ -125,6 +126,20 @@ def check_site_assets(errors: list[str]) -> None:
     html = read_text("site/index.html")
     js = read_text("site/app.js")
     html_ids = set(re.findall(r'\bid="([^"]+)"', html))
+    if len(html_ids) != len(re.findall(r'\bid="([^"]+)"', html)):
+        errors.append("[site/index.html] duplicate DOM id")
+
+    for img in re.findall(r"<img\b[^>]*>", html):
+        if not re.search(r'\balt="[^"]+"', img):
+            errors.append(f"[site/index.html] missing image alt: {img}")
+
+    for card in ("og:image", "twitter:image"):
+        match = re.search(rf'(?:property|name)="{card}" content="([^"]+)"', html)
+        if not match:
+            errors.append(f"[site/index.html] missing {card}")
+            continue
+        path = urlsplit(match.group(1)).path.removeprefix("/pixelpatch/")
+        check_file_non_empty(site_dir / path, errors, card)
 
     for target in re.findall(r'(?:href|src)="([^"]+)"', html):
         if target.startswith(("http://", "https://", "mailto:")):
@@ -144,6 +159,7 @@ def check_site_assets(errors: list[str]) -> None:
             errors.append(f"[site/app.js] references missing DOM id #{js_id}")
 
     check_suggest_prompt_syntax("site/app.js", js, errors)
+    check_suggest_prompt_syntax("site/index.html", html, errors)
 
 
 def check_web_assets_and_bindings(errors: list[str]) -> None:

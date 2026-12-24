@@ -943,7 +943,7 @@ async function renderOgCard(browser, macLightPath, outPath) {
     <h1>AI suggests.<br/>Rust applies.</h1>
     <p>Local-first deterministic image repair CLI &amp; zero-upload browser studio. Offline EN/中文 recipes, target-KB compression &amp; quality audit gates.</p>
     <div class="chips">
-      <span class="chip chip-dark">5.76 MiB Binary</span>
+      <span class="chip chip-dark">5.73 MiB · macOS arm64</span>
       <span class="chip">Zero Upload</span>
       <span class="chip">Bit-Identical</span>
     </div>

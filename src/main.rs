@@ -822,10 +822,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             summary.counts_line(),
             summary.total_duration_ms
         );
-        println!(
-            "  Total bytes: {} B -> {} B",
-            summary.total_bytes_before, summary.total_bytes_after
-        );
+        println!("  {}", summary.bytes_line());
         if let Some(sheet) = &summary.contact_sheet {
             println!("  Contact sheet: {sheet}");
         }

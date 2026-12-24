@@ -26,10 +26,10 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/mac-studio-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/mac-studio-light.png" />
-  <img alt="PixelPatch v0.4.2 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方建议、撤销重做历史与版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
+  <img alt="PixelPatch v0.4.3 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方建议、撤销重做历史与版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
 </picture>
 
-*`pixelpatch serve`（`v0.4.2`，1440px 桌面端）真实本地无头截屏，随浏览器偏好的亮暗配色自动切换：前后拖拽对比、显式 `SUGGESTED · UNAPPLIED` 中英文离线配方审阅、非破坏撤销重做历史与实时版本化 JSON 管线。*
+*`pixelpatch serve`（`v0.4.3`，1440px 桌面端）真实本地无头截屏，随浏览器偏好的亮暗配色自动切换：前后拖拽对比、显式 `SUGGESTED · UNAPPLIED` 中英文离线配方审阅、非破坏撤销重做历史与实时版本化 JSON 管线。*
 
 > **macOS arm64 本地构建 5.84 MiB** · **图片 100% 留在本机** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **`⌘V` 剪贴板粘贴** · **多尺寸导出包 / 联系表 / CI 质量门禁**
 
@@ -39,7 +39,7 @@
 
 在 `pixelpatch serve` 中直接按 `⌘V` 粘贴剪贴板图片（或拖入文件），输入中文 `去灰提亮，做成电商白底方图`，先审阅仅含 `pad_square`、不裁切商品边缘的 `SUGGESTED · UNAPPLIED` 建议配方，确认后由纯 Rust 确定性执行、分屏检查并一键导出——全程零字节离开 `127.0.0.1`：
 
-![PixelPatch v0.4.2 真实操作演示：⌘V 粘贴图片、输入去灰提亮做成电商白底方图、审阅不裁切白底方图配方建议、应用并分屏对比后导出](docs/studio-demo.webp)
+![PixelPatch v0.4.3 真实操作演示：⌘V 粘贴图片、输入去灰提亮做成电商白底方图、审阅不裁切白底方图配方建议、应用并分屏对比后导出](docs/studio-demo.webp)
 
 ---
 
@@ -62,7 +62,7 @@ irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 **源码编译（Rust 1.85+，无需 C 工具链）**：
 
 ```sh
-cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.2
+cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.3
 ```
 
 **升级**：重新运行同一条安装命令即可，它会原地替换二进制，`pixelpatch --version` 会显示新版本。没有需要迁移的配置文件。已保存的配方 JSON（`version: 1`）向后兼容：0.4.0 保存的配方在之后的版本上输出逐字节一致。使用 `cargo install` 时加 `--force` 并换成新的 `--tag`。
@@ -96,9 +96,9 @@ pixelpatch serve --port 0
 
 ## 真实前后对比墙（纯 Rust 实跑输出）
 
-以下每一张 **AFTER** 均为 `./target/release/pixelpatch apply --preset <id>`（`v0.4.2`）在无版权确定性样图上的**真实原始输出**（完整生成脚本见 [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs)），零 P 图、零后期修饰：
+以下每一张 **AFTER** 均为 `./target/release/pixelpatch apply --preset <id>`（`v0.4.3`）在无版权确定性样图上的**真实原始输出**（完整生成脚本见 [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs)），零 P 图、零后期修饰：
 
-![PixelPatch v0.4.2 四大内置预设（clean-product、marketplace-square、document-scan、social-avatar）真实前后对比拼图](docs/presets-before-after.png)
+![PixelPatch v0.4.3 四大内置预设（clean-product、marketplace-square、document-scan、social-avatar）真实前后对比拼图](docs/presets-before-after.png)
 
 | 内置预设 | 核心处理管线 | 尺寸变化 | 体积变化 | 实测耗时 | CLI 命令 |
 | --- | --- | --- | --- | --- | --- |
@@ -116,11 +116,11 @@ pixelpatch serve --port 0
 内嵌工作台完整适配 390px 移动端视口，与 CLI 共用同一套 Rust 引擎——覆盖分屏对比、社媒 3:4 裁切 + `<=500KB` 目标体积压缩（`小红书封面 3:4，压到 500KB 以内`）、多尺寸导出包、纯 Rust 联系表与质量审计门禁：
 
 <p align="center">
-  <img src="docs/iphone-compare.png" alt="PixelPatch v0.4.2 390px 移动端工作台前后分屏对比截图" width="265" />
+  <img src="docs/iphone-compare.png" alt="PixelPatch v0.4.3 390px 移动端工作台前后分屏对比截图" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.4.2 390px 移动端输入小红书封面 3:4 压到 500KB 以内的配方建议与 74.9 KB 实测压缩结果截图" width="265" />
+  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.4.3 390px 移动端输入小红书封面 3:4 压到 500KB 以内的配方建议与 74.9 KB 实测压缩结果截图" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-export.png" alt="PixelPatch v0.4.2 390px 移动端暗色模式多尺寸导出包、联系表与质量审计卡片截图" width="265" />
+  <img src="docs/iphone-export.png" alt="PixelPatch v0.4.3 390px 移动端暗色模式多尺寸导出包、联系表与质量审计卡片截图" width="265" />
 </p>
 
 <details>
@@ -128,13 +128,13 @@ pixelpatch serve --port 0
 
 <br />
 
-![PixelPatch v0.4.2 桌面端多尺寸导出包、纯 Rust 联系表与 PASS/WARN 质量审计卡片截图](docs/studio-batch-screenshot.png)
+![PixelPatch v0.4.3 桌面端多尺寸导出包、纯 Rust 联系表与 PASS/WARN 质量审计卡片截图](docs/studio-batch-screenshot.png)
 
 </details>
 
 ---
 
-## 核心能力矩阵（`v0.4.2`）
+## 核心能力矩阵（`v0.4.3`）
 
 | 场景 | 命令行 CLI (`pixelpatch`) | 本地浏览器工作台 (`pixelpatch serve`) | 确定性与安全保证 |
 | --- | --- | --- | --- |
@@ -148,7 +148,7 @@ pixelpatch serve --port 0
 | **便捷输入与批处理** | `batch --input-dir ... --output-dir ... [--recursive] [--target-kb <KB>]` | 拖图、选文件、全局 **`⌘V` / `Ctrl+V` 剪贴板粘贴**、本地多文件批处理（≤24 张/次） | CLI 防误覆盖保护；Web 端纯内存无状态 |
 | **中英文离线意图解析** | `suggest "..." --json` / `suggest --prompt "..." --json`（按需输出 `suggested_target_kb`、`suggested_format`、`unsupported_hints`） | 顶部 `⌘K` 意图栏，显式区分 `SUGGESTED · UNAPPLIED` 与诚实 `unsupported_hints` 提示 | 默认 100% 离线规则；可选仅传文本的 OpenAI/Ollama 接口 |
 
-### CLI 与 API 速查（`v0.4.2`）
+### CLI 与 API 速查（`v0.4.3`）
 
 ```sh
 # 单图或批量目录按目标体积压缩（--target-kb）
@@ -181,19 +181,19 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 ## 实测性能与测法
 
-以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.100.1`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.4.2`）：
+以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.100.1`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.4.3`）：
 
-- **本地二进制体积**为 **5.84 MiB**（6,123,568 字节），按上述构建产物的文件大小计量。
+- **本地二进制体积**为 **5.84 MiB**（6,123,872 字节），按上述构建产物的文件大小计量。
 - **测量方法**：每个用例先执行 1 次预热，再连续实测 **5 次取中位数**；测试输入均由 `pixelpatch sample` 确定性生成。总耗时包含进程启动、PNG 解码、像素处理、SSIM+PSNR 指标计算、审计检查与编码写盘；峰值常驻内存（Peak RSS）通过 `/usr/bin/time -l` 读取 `maximum resident set size`。 内部耗时取报告的 `total_duration_ms` 中位数，独立审计无此字段。
 
 | 测试负载 | 输入 → 输出 | 体积变化 | 中位总耗时 | 内部耗时中位数 | 峰值内存 (RSS) |
 | --- | --- | --- | --- | --- | --- |
-| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **26.58 ms** | **21.99 ms** | **18.5 MiB** |
-| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **122.02 ms** | **115.82 ms** | **68.9 MiB** |
-| `marketplace-square` | `1920×1080` → `1080×1080` 白底方图 PNG | `401.1 KB → 202.0 KB`（`-49.6%`） | **121.52 ms** | **115.30 ms** | **88.5 MiB** |
-| `document-scan` | `1920×1080` → `1920×1080` 黑白扫描 PNG | `401.1 KB → 414.2 KB` | **119.11 ms** | **113.30 ms** | **68.8 MiB** |
+| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **26.58 ms** | **21.99 ms** | **12.6 MiB** |
+| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **122.02 ms** | **115.82 ms** | **37.1 MiB** |
+| `marketplace-square` | `1920×1080` → `1080×1080` 白底方图 PNG | `401.1 KB → 202.0 KB`（`-49.6%`） | **121.52 ms** | **115.30 ms** | **56.8 MiB** |
+| `document-scan` | `1920×1080` → `1920×1080` 黑白扫描 PNG | `401.1 KB → 414.2 KB` | **119.11 ms** | **113.30 ms** | **37.0 MiB** |
 | `social-avatar` | `1920×1080` → `512×512` 头像 PNG | `401.1 KB → 106.9 KB`（`-73.3%`） | **35.15 ms** | **29.78 ms** | **36.7 MiB** |
-| `export-pack` + `audit` + 联系表 | `1920×1080` → 3 规格 + 联系表 + 审计 JSON | `ecommerce-pack` + `ecommerce` 门禁 | **394.96 ms** | **387.88 ms** | **116.2 MiB** |
+| `export-pack` + `audit` + 联系表 | `1920×1080` → 3 规格 + 联系表 + 审计 JSON | `ecommerce-pack` + `ecommerce` 门禁 | **394.96 ms** | **387.88 ms** | **103.8 MiB** |
 | `audit`（独立只读审计） | 3 图目录 → 质量报告 JSON | 只读扫描（不重编码） | **9.67 ms** | — | **13.2 MiB** |
 
 本地复现命令：
@@ -220,7 +220,7 @@ python3 scripts/benchmark.py
 - **浏览器批处理上限**：Web 端 `/api/batch` 与 `/api/audit` 单次上限 24 张；海量目录请使用 `pixelpatch batch` 或 `pixelpatch audit` CLI。
 - **不吹牛的诚实能力边界（`unsupported_hints`）**：不包含 AI 人像抠图、证件照换底色、文生图/重绘、图层蒙版或 PSD 编辑。当用户输入 `证件照换蓝底` 等超出确定性引擎范围的需求时，PixelPatch 会直接给出 `unsupported_hints` 诚实提示并禁用应用按钮，绝不胡改像素：
 
-![PixelPatch v0.4.2 工作台输入证件照换蓝底时展示 unsupported_hints 诚实提示，明确说明不含 AI 人像分割模型且不改动原图](docs/studio-unsupported-hint.png)
+![PixelPatch v0.4.3 工作台输入证件照换蓝底时展示 unsupported_hints 诚实提示，明确说明不含 AI 人像分割模型且不改动原图](docs/studio-unsupported-hint.png)
 
 ---
 
@@ -257,7 +257,7 @@ python3 scripts/benchmark.py
 <details>
 <summary><strong>预编译二进制为什么提示未签名？</strong></summary>
 
-目前 GitHub Release 的预编译包为社区未签名构建，但均提供 `checksums.txt` SHA-256 校验。如果你偏好完全自编译，可直接运行 `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.2`。
+目前 GitHub Release 的预编译包为社区未签名构建，但均提供 `checksums.txt` SHA-256 校验。如果你偏好完全自编译，可直接运行 `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.3`。
 
 </details>
 

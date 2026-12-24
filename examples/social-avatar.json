@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "Social Avatar 1:1",
+  "description": "Center-crop square 512px avatar with balanced levels, subtle contrast, crispness, and stripped EXIF metadata.",
+  "strip_metadata": true,
+  "operations": [
+    { "op": "center_crop", "aspect_w": 1, "aspect_h": 1 },
+    { "op": "resize", "width": 512, "height": 512, "fit": "cover" },
+    { "op": "auto_level", "clip_percent": 0.8 },
+    { "op": "contrast", "amount": 0.08 },
+    { "op": "sharpen", "amount": 0.35, "radius": 1.0 }
+  ]
+}

@@ -331,7 +331,7 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
 .workspace {
   flex: 1;
   display: grid;
-  grid-template-columns: 272px 1fr 296px;
+  grid-template-columns: 272px minmax(0, 1fr) 296px;
   min-height: 0;
   overflow: hidden;
 }
@@ -341,6 +341,7 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
   overflow-y: auto;
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
 .left-rail {
@@ -1006,20 +1007,134 @@ input[type="range"] {
 }
 
 @media (max-width: 1040px) {
-  .workspace {
-    grid-template-columns: 1fr;
-    overflow-y: auto;
-  }
   .app-shell {
     height: auto;
     min-height: 100vh;
-    overflow: auto;
+    overflow: visible;
+    width: 100%;
+    max-width: 100vw;
+  }
+  .topbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 8px;
+    width: 100%;
+  }
+  .brand-group {
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .intent-bar {
+    order: 3;
+    flex: 1 1 100%;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .action-group {
+    margin-left: auto;
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    gap: 6px;
+    max-width: 100%;
+  }
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    overflow: visible;
+    width: 100%;
+  }
+  .rail {
+    overflow: visible;
+    border-left: none;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    width: 100%;
+    min-width: 0;
+  }
+  .panel-section {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .preset-item {
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .stage-toolbar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+  .canvas-frame {
+    padding: 12px;
+    min-height: 260px;
+  }
+  .compare-wrap {
+    max-width: 100%;
   }
   .compare-wrap img {
     max-width: 100%;
     max-height: 60vh;
   }
+  .telemetry-bar {
+    height: auto;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px 14px;
+    overflow-x: visible;
+  }
   .ai-fields {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 480px) {
+  .topbar {
+    padding: 8px 10px;
+  }
+  .local-pill {
+    font-size: 9.5px;
+    padding: 2px 6px;
+  }
+  .action-group {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+  .action-group .btn-ghost,
+  .action-group .btn-secondary {
+    padding: 0 9px;
+    font-size: 12px;
+  }
+  .export-combo {
+    margin-left: auto;
+  }
+  .intent-bar {
+    padding: 4px 4px 4px 8px;
+  }
+  .intent-bar input {
+    flex: 1 1 140px;
+  }
+  .icon-btn {
+    padding: 0 6px;
+    font-size: 11px;
+  }
+  .geo-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .field-box input,
+  .field-box select {
+    width: 100%;
+    min-width: 0;
+  }
+  .empty-card {
+    padding: 18px 14px;
+  }
+  .empty-actions {
+    flex-direction: column;
   }
 }

@@ -460,4 +460,23 @@ fn cli_binary_smoke_sample_apply_suggest_and_batch() {
     let report: serde_json::Value = serde_json::from_slice(&apply.stdout).unwrap();
     assert_eq!(report["metadata_stripped"], true);
     assert_eq!(report["after"]["width"], 96);
+
+    // 4. Verify `version --json` and `doctor --json` commands.
+    let ver = Command::new(bin)
+        .args(["version", "--json"])
+        .output()
+        .expect("run version --json");
+    assert!(ver.status.success());
+    let ver_json: serde_json::Value = serde_json::from_slice(&ver.stdout).unwrap();
+    assert_eq!(ver_json["name"], "pixelpatch");
+    assert_eq!(ver_json["local_only_pixels"], true);
+
+    let doc = Command::new(bin)
+        .args(["doctor", "--json"])
+        .output()
+        .expect("run doctor --json");
+    assert!(doc.status.success());
+    let doc_json: serde_json::Value = serde_json::from_slice(&doc.stdout).unwrap();
+    assert_eq!(doc_json["engine_self_test_ok"], true);
+    assert_eq!(doc_json["name"], "pixelpatch");
 }

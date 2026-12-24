@@ -7,7 +7,7 @@ use pixelpatch::batch::{BatchOptions, run_batch};
 use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
-use pixelpatch::ops::{OutputFormat, decode_rgba, process_file};
+use pixelpatch::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes, process_file};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -64,6 +64,18 @@ enum Commands {
         /// Bind port.
         #[arg(short, long, default_value_t = 7860)]
         port: u16,
+    },
+    /// Verify local installation, codecs, engine self-test, and localhost readiness.
+    Doctor {
+        /// Output diagnostics as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print PixelPatch version and platform metadata.
+    Version {
+        /// Output version metadata as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -256,7 +268,137 @@ async fn run() -> anyhow::Result<()> {
             height,
         } => cmd_sample(output, width, height),
         Commands::Serve { host, port } => pixelpatch::server::serve(&host, port).await,
+        Commands::Doctor { json } => cmd_doctor(json),
+        Commands::Version { json } => cmd_version(json),
     }
+}
+
+fn cmd_version(json: bool) -> anyhow::Result<()> {
+    let info = serde_json::json!({
+        "name": env!("CARGO_PKG_NAME"),
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "local_only_pixels": true,
+    });
+    if json {
+        println!("{}", serde_json::to_string_pretty(&info)?);
+    } else {
+        println!(
+            "{} {} ({}/{})",
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+    }
+    Ok(())
+}
+
+fn cmd_doctor(json: bool) -> anyhow::Result<()> {
+    let exe_path = std::env::current_exe()
+        .ok()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "unknown".into());
+
+    let in_path = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .and_then(|dir| {
+            std::env::var_os("PATH")
+                .map(|paths| std::env::split_paths(&paths).any(|entry| entry == dir))
+        })
+        .unwrap_or(false);
+
+    let self_test = (|| -> anyhow::Result<f64> {
+        let sample = generate_sample_png_bytes(32, 32)?;
+        let recipe = Recipe::new(
+            "Doctor Self-Test",
+            vec![
+                Operation::AutoLevel { clip_percent: 1.0 },
+                Operation::Exposure { stops: 0.15 },
+            ],
+        );
+        let processed = process_bytes(&sample, &recipe, EncodeOptions::default())?;
+        Ok(processed.report.total_duration_ms)
+    })();
+
+    let (engine_ok, engine_ms, engine_error) = match self_test {
+        Ok(ms) => (true, Some(ms), None),
+        Err(err) => (false, None, Some(err.to_string())),
+    };
+
+    let localhost_bind_ok = std::net::TcpListener::bind("127.0.0.1:0").is_ok();
+    let ai_cfg = AiEndpointConfig::from_env();
+
+    let report = serde_json::json!({
+        "name": env!("CARGO_PKG_NAME"),
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "executable": exe_path,
+        "executable_in_path": in_path,
+        "codecs_decode": ["png", "jpeg", "webp", "bmp", "gif"],
+        "codecs_encode": ["png", "jpeg", "webp (lossless)"],
+        "engine_self_test_ok": engine_ok,
+        "engine_self_test_ms": engine_ms,
+        "engine_self_test_error": engine_error,
+        "localhost_bind_ok": localhost_bind_ok,
+        "ai_endpoint_configured": ai_cfg.is_some(),
+        "ai_endpoint_url": ai_cfg.as_ref().map(|c| c.base_url.as_str()),
+        "ai_endpoint_model": ai_cfg.as_ref().map(|c| c.model.as_str()),
+        "privacy": "pixels processed locally; zero uploads",
+    });
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "PixelPatch doctor — v{} ({}/{})",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        println!("  Executable       : {exe_path}");
+        println!(
+            "  In PATH          : {}",
+            if in_path {
+                "yes"
+            } else {
+                "no (add its directory to PATH)"
+            }
+        );
+        println!("  Decode codecs    : png, jpeg, webp, bmp, gif");
+        println!("  Encode codecs    : png, jpeg, webp (lossless)");
+        println!(
+            "  Engine self-test : {}",
+            if engine_ok {
+                format!("ok ({:.2} ms)", engine_ms.unwrap_or(0.0))
+            } else {
+                format!("FAILED ({})", engine_error.unwrap_or_default())
+            }
+        );
+        println!(
+            "  Localhost studio : {}",
+            if localhost_bind_ok {
+                "ready (127.0.0.1)"
+            } else {
+                "bind blocked"
+            }
+        );
+        println!(
+            "  AI endpoint      : {}",
+            ai_cfg
+                .as_ref()
+                .map(|c| format!("configured ({}, model {}) — text-only", c.base_url, c.model))
+                .unwrap_or_else(|| "offline rules (default, zero network)".into())
+        );
+    }
+
+    if !engine_ok {
+        bail!("engine self-test failed");
+    }
+    Ok(())
 }
 
 async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {

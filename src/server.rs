@@ -37,6 +37,29 @@ const APPLE_TOUCH_ICON: &[u8] = include_bytes!("../site/assets/apple-touch-icon.
 const MAX_UPLOAD_MIB: usize = 64;
 const MAX_UPLOAD_BYTES: usize = MAX_UPLOAD_MIB * 1024 * 1024;
 const MAX_BATCH_UPLOAD_MIB: usize = MAX_UPLOAD_MIB * 2;
+/// Pixel jobs that may run at once. Each 48 MP job holds roughly 0.8 GB of
+/// RGBA buffers, and the allocator keeps its high-water mark after the burst,
+/// so unbounded concurrency let 5 parallel uploads pin about 4 GB. Extra
+/// requests wait for a slot instead.
+const MAX_CONCURRENT_PIXEL_JOBS: usize = 2;
+
+static PIXEL_JOBS: tokio::sync::Semaphore =
+    tokio::sync::Semaphore::const_new(MAX_CONCURRENT_PIXEL_JOBS);
+
+/// Runs CPU-heavy image work on the blocking pool, at most
+/// `MAX_CONCURRENT_PIXEL_JOBS` at a time. If the client disconnects while the
+/// request is queued, the handler future is dropped and the job never starts.
+async fn run_pixel_job<F, T>(job: F) -> Result<T, tokio::task::JoinError>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    let _permit = PIXEL_JOBS
+        .acquire()
+        .await
+        .expect("pixel job semaphore is never closed");
+    tokio::task::spawn_blocking(job).await
+}
 
 #[derive(Clone, Default)]
 pub struct AppState {
@@ -103,12 +126,54 @@ async fn security_headers_and_host_guard(
         );
     }
 
+    if req.method() != axum::http::Method::GET
+        && req.method() != axum::http::Method::HEAD
+        && let Err(reason) = check_same_origin(req.headers())
+    {
+        return api_error(StatusCode::FORBIDDEN, reason);
+    }
+
     let mut resp = next.run(req).await;
     resp.headers_mut().insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
     resp
+}
+
+/// Rejects cross-site state-changing requests (CSRF). A page served from any
+/// other origin, including another port on 127.0.0.1, can still send a
+/// "simple" multipart POST with `mode: "no-cors"`, and the server would do the
+/// work even though the page cannot read the reply. Browsers always attach
+/// `Origin` to cross-origin POSTs, so the request must either carry no `Origin`
+/// (curl, scripts and other non-browser clients) or one whose host and port
+/// match the `Host` the request was sent to.
+fn check_same_origin(headers: &axum::http::HeaderMap) -> Result<(), String> {
+    if headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|site| site.eq_ignore_ascii_case("cross-site"))
+    {
+        return Err("cross-site requests to the PixelPatch studio API are not allowed".into());
+    }
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return Ok(());
+    };
+    let origin = origin.to_str().unwrap_or_default();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default();
+    let origin_authority = origin
+        .strip_prefix("http://")
+        .or_else(|| origin.strip_prefix("https://"));
+    match origin_authority {
+        Some(authority) if !host.is_empty() && authority.eq_ignore_ascii_case(host) => Ok(()),
+        _ => Err(format!(
+            "request origin `{origin}` does not match this studio (`{host}`); \
+             open PixelPatch at the address printed by `pixelpatch serve`"
+        )),
+    }
 }
 
 fn is_loopback_host_header(raw: &str) -> bool {
@@ -256,7 +321,7 @@ async fn validate_recipe_handler(body: String) -> Response {
 }
 
 async fn sample_handler() -> Response {
-    match tokio::task::spawn_blocking(|| generate_sample_png_bytes(760, 500)).await {
+    match run_pixel_job(|| generate_sample_png_bytes(760, 500)).await {
         Ok(Ok(bytes)) => (
             [
                 (header::CONTENT_TYPE, "image/png"),
@@ -346,8 +411,7 @@ async fn process_handler(multipart: Multipart) -> Response {
     let recipe = parsed.recipe;
     let recipe_for_resp = recipe.clone();
 
-    let result =
-        tokio::task::spawn_blocking(move || process_bytes(&image_bytes, &recipe, options)).await;
+    let result = run_pixel_job(move || process_bytes(&image_bytes, &recipe, options)).await;
 
     match result {
         Ok(Ok(processed)) => {
@@ -384,8 +448,7 @@ async fn export_handler(multipart: Multipart) -> Response {
     let recipe = parsed.recipe;
     let filename_stem = parsed.filename_stem;
 
-    let result =
-        tokio::task::spawn_blocking(move || process_bytes(&image_bytes, &recipe, options)).await;
+    let result = run_pixel_job(move || process_bytes(&image_bytes, &recipe, options)).await;
 
     match result {
         Ok(Ok(processed)) => {
@@ -502,7 +565,7 @@ async fn export_pack_handler(mut multipart: Multipart) -> Response {
 
     let policy_id_clone = policy_id.clone();
     let policy_clone = policy.clone();
-    let pack_result = tokio::task::spawn_blocking(move || {
+    let pack_result = run_pixel_job(move || {
         render_export_pack_with_audit(
             &bytes,
             &filename_stem,
@@ -669,7 +732,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
         _ => OutputFormat::Png,
     };
 
-    let batch_res = tokio::task::spawn_blocking(move || {
+    let batch_res = run_pixel_job(move || {
         let mut items = Vec::with_capacity(uploads.len());
         let mut audit_items = Vec::with_capacity(uploads.len());
         let mut sheet_images = Vec::new();
@@ -837,7 +900,7 @@ async fn audit_handler(mut multipart: Multipart) -> Response {
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
     };
 
-    let audit_res = tokio::task::spawn_blocking(move || {
+    let audit_res = run_pixel_job(move || {
         let items = uploads
             .into_iter()
             .enumerate()

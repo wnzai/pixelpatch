@@ -173,9 +173,22 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - Rerunning `batch` skips outputs that already exist and lists them as skipped, not failed: `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`. The exit code is 0 unless a file really fails. Skipped outputs are still audited read-only, so a `--fail-on` gate judges the files on disk on every run. If a batch is interrupted, every file it finished is complete and kept, and the file in progress leaves nothing behind. Rerun the same command to continue.
 - A wholly unsupported edit fails at execution. `suggest` returns `unsupported_hints` for review. Conflicting formats and output extensions or overlapping image and recipe paths fail validation. Batch output to the input directory requires `--overwrite`. Recursive batches reject output subdirectories inside the input tree.
 
+<details>
+<summary><strong>Every CLI flag</strong> (same as <code>pixelpatch &lt;command&gt; --help</code>)</summary>
+
+- **Edit flags** (`apply`, `batch`, `export-pack`): `--exposure` (EV, -4..4), `--brightness` (-1..1), `--contrast` (-1..1), `--saturation` (-1..2), `--temperature` (-1 cool..1 warm), `--sharpen` (0..3) with `--sharpen-radius` (0.5..5, default 1.1), `--grayscale`, `--auto-level [clip %]` (default 1.0), `--resize WxH` or a single max side with `--fit contain|cover|exact`, `--crop X,Y,W,H`, `--center-crop W:H`, `--pad-square SIZE` with `--pad-percent` (0..35, default 8), `--keep-metadata`.
+- **Output**: `--format png|jpeg|webp`, `--quality` (JPEG 1..100, default 90), `--target-kb` (`apply`, `batch`), `--overwrite`, `--save-recipe` (`apply`), `--json`.
+- **Audit gates** (`batch`, `export-pack`): `--audit-profile`, `--max-kb`, `--min-width`, `--min-height`, `--max-upscale` (e.g. `1.0` forbids upscaling), `--require-alpha` (fail when a transparent source is flattened), `--audit-report`, `--fail-on warn|fail`. Standalone `audit` uses `--profile`, `--report`, `--recursive`, `--allow-metadata` (do not fail images that still carry metadata) and the same size and dimension flags.
+- **`contact-sheet`**: `--columns` (1..8, default 4), `--tile-size` (64..1024 px, default 260). Sheets are always PNG, so the output path must end in `.png`.
+- **`suggest`**: `--ai-url`, `--ai-model`, `--ai-key` (or `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, `PIXELPATCH_AI_KEY`) for an optional text-only endpoint; `-o/--output` saves the recipe.
+- **`serve`**: `--host` (default `127.0.0.1`), `-p/--port` (default 7860, `0` picks a free port).
+
+</details>
+
 **Local Studio HTTP API (`127.0.0.1`)**:
 - `POST /api/suggest` → returns `recipe`, `status: "suggested_not_applied"`, `confidence`, `rationale`, `suggested_target_kb`, `suggested_format`, and `unsupported_hints` when applicable.
 - `POST /api/process` & `POST /api/batch` → accept multipart `target_kb` (`1..=50000`), `quality` (`1..=100`), `format` (`png|jpeg|webp`), and `recipe` JSON.
+- All `POST /api/*` requests must come from the Studio page itself or from a client that sends no `Origin` header (curl, scripts). A page on any other origin, including another port on `127.0.0.1`, gets HTTP 403. Recipe JSON is strict: unknown or misspelled keys such as `"radus"` are rejected instead of ignored.
 
 ---
 
@@ -207,7 +220,7 @@ python3 scripts/benchmark.py
 
 ## Privacy & Security Boundary
 
-- **Zero pixel uploads**: Every decode, EXIF auto-rotation, transform, target-KB compression, audit check, and encode runs locally in Rust memory. `pixelpatch serve` binds to `127.0.0.1` by default and keeps zero server-side state. Loopback listeners reject external `Host` headers to prevent DNS rebinding. Binding a non-loopback address prints a network exposure warning.
+- **Zero pixel uploads**: Every decode, EXIF auto-rotation, transform, target-KB compression, audit check, and encode runs locally in Rust memory. `pixelpatch serve` binds to `127.0.0.1` by default and keeps zero server-side state. Loopback listeners reject external `Host` headers to prevent DNS rebinding. State-changing requests from other origins, including other localhost ports, are rejected to prevent CSRF. Binding a non-loopback address prints a network exposure warning.
 - **Metadata** is stripped by default. `--keep-metadata` preserves it on unchanged, same-format pass-through. Re-encoding with this flag emits a warning.
 - **Optional text-only AI endpoint**: If you configure `PIXELPATCH_AI_URL` (or the Studio **AI** drawer) for Ollama or an OpenAI-compatible API, PixelPatch sends **only your text prompt and optional `WxH` dimensions**—never image bytes—and automatically falls back to offline rules on failure.
 - **Checksum-verified releases**: Every release publishes per-archive `.sha256` files and a combined `checksums.txt`.

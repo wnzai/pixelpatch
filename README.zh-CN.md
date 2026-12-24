@@ -173,9 +173,22 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - 重跑 `batch` 时，已存在的输出会被跳过，记为 skipped 而不是 failed，例如 `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`。只要没有真正失败的文件，退出码就是 0。被跳过的输出仍会只读审计，`--fail-on` 门禁每次都按磁盘上的实际文件判定。批处理被中断时，已完成的文件都是完整的并会保留，正在处理的文件不会留下半成品。重跑同一条命令即可继续。
 - 完全不支持的指令会在执行时失败。`suggest` 仍返回 `unsupported_hints` 供审阅。格式与输出后缀冲突，或图片与配方路径冲突时会报错。批处理写回输入目录须显式传入 `--overwrite`。递归批处理禁止将输出目录设为输入目录的子目录。
 
+<details>
+<summary><strong>全部 CLI 参数</strong>（与 <code>pixelpatch &lt;命令&gt; --help</code> 一致）</summary>
+
+- **修图参数**（`apply`、`batch`、`export-pack`）：`--exposure`（EV，-4..4）、`--brightness`（-1..1）、`--contrast`（-1..1）、`--saturation`（-1..2）、`--temperature`（-1 偏冷..1 偏暖）、`--sharpen`（0..3）及 `--sharpen-radius`（0.5..5，默认 1.1）、`--grayscale`、`--auto-level [裁剪百分比]`（默认 1.0）、`--resize WxH` 或单个最长边并配合 `--fit contain|cover|exact`、`--crop X,Y,W,H`、`--center-crop W:H`、`--pad-square 尺寸` 及 `--pad-percent`（0..35，默认 8）、`--keep-metadata`。
+- **输出**：`--format png|jpeg|webp`、`--quality`（JPEG 1..100，默认 90）、`--target-kb`（`apply`、`batch`）、`--overwrite`、`--save-recipe`（`apply`）、`--json`。
+- **审计门禁**（`batch`、`export-pack`）：`--audit-profile`、`--max-kb`、`--min-width`、`--min-height`、`--max-upscale`（如 `1.0` 表示禁止放大）、`--require-alpha`（透明原图被压成不透明时判失败）、`--audit-report`、`--fail-on warn|fail`。独立 `audit` 使用 `--profile`、`--report`、`--recursive`、`--allow-metadata`（仍含元数据的图片不判失败），以及同样的体积与尺寸参数。
+- **`contact-sheet`**：`--columns`（1..8，默认 4）、`--tile-size`（64..1024 px，默认 260）。联系表固定为 PNG，输出路径必须以 `.png` 结尾。
+- **`suggest`**：`--ai-url`、`--ai-model`、`--ai-key`（或环境变量 `PIXELPATCH_AI_URL`、`PIXELPATCH_AI_MODEL`、`PIXELPATCH_AI_KEY`）用于可选的纯文本接口；`-o/--output` 保存配方。
+- **`serve`**：`--host`（默认 `127.0.0.1`）、`-p/--port`（默认 7860，`0` 自动选空闲端口）。
+
+</details>
+
 **本地 Studio HTTP API（`127.0.0.1`）**：
 - `POST /api/suggest`：返回 `recipe`、`status: "suggested_not_applied"`、`confidence`、`rationale`、`suggested_target_kb`、`suggested_format` 与 `unsupported_hints`（按需返回）。
 - `POST /api/process` 与 `POST /api/batch`：支持 multipart 字段 `target_kb`（`1..=50000`）、`quality`（`1..=100`）、`format`（`png|jpeg|webp`）与 `recipe` JSON。
+- 所有 `POST /api/*` 请求只接受 Studio 页面本身，或不带 `Origin` 头的客户端（curl、脚本）。来自其他来源的页面（包括 `127.0.0.1` 的其他端口）会收到 HTTP 403。配方 JSON 严格校验：未知或拼错的字段（如 `"radus"`）会直接报错，不会被忽略。
 
 ---
 
@@ -207,7 +220,7 @@ python3 scripts/benchmark.py
 
 ## 隐私与安全边界
 
-- **图片零上传**：所有解码、EXIF 旋正、像素变换、目标体积压缩、质量审计与编码都在本机 Rust 内存中完成。`pixelpatch serve` 默认只绑定 `127.0.0.1` 且服务端无持久化状态。 回环监听拒绝外部 `Host`，防止 DNS 重绑定。显式绑定非回环地址会提示网络可达。
+- **图片零上传**：所有解码、EXIF 旋正、像素变换、目标体积压缩、质量审计与编码都在本机 Rust 内存中完成。`pixelpatch serve` 默认只绑定 `127.0.0.1` 且服务端无持久化状态。 回环监听拒绝外部 `Host`，防止 DNS 重绑定。 来自其他来源（包括本机其他端口）的写操作请求会被拒绝，防止 CSRF。显式绑定非回环地址会提示网络可达。
 - **元数据**默认剥离。只有同格式原样透传时，`--keep-metadata` 才能保留元数据。重新编码时会发出警告。
 - **可选纯文本 AI 端点**：如主动配置 `PIXELPATCH_AI_URL`（支持本地 Ollama 或任意 OpenAI 兼容接口），仅发送自然语言提示词与可选宽高数字，**绝不发送图像像素**，出错自动回退至离线规则。
 - **SHA-256 校验**：每个 GitHub Release 均附带独立 `.sha256` 与汇总 `checksums.txt`。

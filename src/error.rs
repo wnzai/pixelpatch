@@ -4,8 +4,11 @@ pub type Result<T> = std::result::Result<T, PixelPatchError>;
 
 #[derive(Debug, Error)]
 pub enum PixelPatchError {
+    // These wrappers include the inner message in their Display text, so they
+    // must not also expose it as `source()`; otherwise `{err:#}` in the CLI
+    // prints it twice ("JSON error: X: X").
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(std::io::Error),
 
     #[error("failed to {action} `{path}`: {cause}")]
     PathIo {
@@ -15,10 +18,10 @@ pub enum PixelPatchError {
     },
 
     #[error("image decode/encode error: {0}")]
-    Image(#[from] image::ImageError),
+    Image(image::ImageError),
 
     #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
+    Json(serde_json::Error),
 
     #[error("invalid recipe: {0}")]
     InvalidRecipe(String),
@@ -49,6 +52,24 @@ pub enum PixelPatchError {
 
     #[error("AI endpoint error: {0}")]
     AiRequest(String),
+}
+
+impl From<std::io::Error> for PixelPatchError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<image::ImageError> for PixelPatchError {
+    fn from(err: image::ImageError) -> Self {
+        Self::Image(err)
+    }
+}
+
+impl From<serde_json::Error> for PixelPatchError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Json(err)
+    }
 }
 
 impl PixelPatchError {

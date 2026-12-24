@@ -74,6 +74,10 @@ pub fn run_batch_with_audit(
     recipe.validate()?;
     audit_policy.validate()?;
 
+    if let Some(sheet) = &options.contact_sheet {
+        crate::contact_sheet::check_contact_sheet_path(sheet)?;
+    }
+
     if !options.input_dir.exists() || !options.input_dir.is_dir() {
         return Err(PixelPatchError::BatchConflict(format!(
             "input directory does not exist or is not a folder: {}",

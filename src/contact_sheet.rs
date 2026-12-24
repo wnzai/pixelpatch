@@ -31,6 +31,27 @@ pub struct ContactSheetOutput {
     pub rows: u32,
 }
 
+/// Contact sheets are always encoded as PNG. Reject any other extension up
+/// front so `--contact-sheet sheet.jpg` cannot write PNG bytes under a
+/// misleading name.
+pub fn check_contact_sheet_path(path: &std::path::Path) -> Result<()> {
+    let is_png = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    if is_png {
+        Ok(())
+    } else {
+        Err(PixelPatchError::InvalidParameter {
+            name: "contact_sheet",
+            reason: format!(
+                "contact sheets are PNG files; use a `.png` path instead of `{}`",
+                path.display()
+            ),
+        })
+    }
+}
+
 /// Builds a deterministic studio contact sheet PNG from a slice of RGBA images.
 pub fn build_contact_sheet(
     images: &[RgbaImage],

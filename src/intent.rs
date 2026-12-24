@@ -986,7 +986,7 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
         });
     }
     if grayscale {
-        ops.push(Operation::Grayscale);
+        ops.push(Operation::Grayscale {});
     }
     if let Some(amount) = contrast {
         ops.push(Operation::Contrast {

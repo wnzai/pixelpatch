@@ -23,7 +23,7 @@
       <a href="#" class="brand">
         <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
         <span class="brand-text">PixelPatch</span>
-        <span class="version-tag">v0.1.1</span>
+        <span class="version-tag">v0.2.0</span>
       </a>
 
       <nav class="nav-links" aria-label="Primary navigation">
@@ -51,12 +51,12 @@
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="dot" aria-hidden="true"></span>
-            PURE RUST · ZERO UPLOAD · SINGLE ~5.2 MB BINARY
+            PURE RUST · ZERO UPLOAD · UNDO/REDO · MULTI-SIZE EXPORT PACKS
           </div>
           <h1>AI suggests.<br />Rust applies.</h1>
           <p class="lead">
             The local, deterministic counterpoint to bloated generative photo suites.
-            Describe a cleanup in English or 中文, inspect the versioned JSON recipe, and let native Rust process every pixel on your machine—bit-identical, alpha-safe, and EXIF-free.
+            Draft a recipe in English or 中文, step non-destructively through history, export multi-size product packs with contact sheets, and process every pixel natively in Rust—zero cloud uploads.
           </p>
 
           <div class="hero-install" id="install">
@@ -75,7 +75,7 @@
           </div>
 
           <div class="hero-links">
-            <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.1.1" target="_blank" rel="noopener">Download v0.1.1</a>
+            <a class="btn-solid btn-lg" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.2.0" target="_blank" rel="noopener">Download v0.2.0</a>
             <a class="btn-outline btn-lg" href="https://github.com/wnzai/pixelpatch#readme" target="_blank" rel="noopener">Read Docs (EN / 中文)</a>
           </div>
         </div>
@@ -109,9 +109,9 @@
 
         <div class="intent-pills" role="tablist" aria-label="Sample repair intents">
           <button type="button" class="pill-btn active" data-example="cn-product">清理产品图，提亮，稍微锐化，导出 1200px</button>
-          <button type="button" class="pill-btn" data-example="en-product">clean product photo, warm tone, resize 1200x800</button>
+          <button type="button" class="pill-btn" data-example="marketplace">电商白底方图 (Marketplace Square 1:1)</button>
+          <button type="button" class="pill-btn" data-example="docscan">文档扫描件 (Document Scan Clean)</button>
           <button type="button" class="pill-btn" data-example="avatar">social avatar 1:1</button>
-          <button type="button" class="pill-btn" data-example="cn-mono">黑白高对比，去元数据</button>
         </div>
 
         <div class="flow-grid">
@@ -155,28 +155,28 @@
 
         <div class="proof-grid">
           <article class="proof-cell">
-            <h3>11 Deterministic RGBA Operations</h3>
-            <p>Linear-light EV exposure, brightness, contrast, saturation, color temperature, unsharp-mask sharpen, Rec. 709 grayscale, percentile auto-level, crop, aspect center-crop, and Lanczos3/CatmullRom resize.</p>
+            <h3>Non-Destructive Recipe History</h3>
+            <p>Full browser undo/redo (<code>⌘Z</code> / <code>⌘⇧Z</code>), clickable history timeline rollback, server-validated JSON import/export (<code>Save .json</code> / <code>Load .json</code>), and zero server state.</p>
           </article>
           <article class="proof-cell">
-            <h3>Embedded Local Web Studio</h3>
-            <p>Run <code>pixelpatch serve</code> for a clean drag-and-drop browser interface with split before/after comparison, live parameter sliders, JSON pipeline editing, and instant PNG/JPEG/WebP export.</p>
+            <h3>Product, Avatar &amp; Scan Presets</h3>
+            <p>10 built-in deterministic presets including <code>clean-product</code>, <code>social-avatar</code>, <code>marketplace-square</code> (1080² crisp white padded frame), and <code>document-scan</code>.</p>
           </article>
           <article class="proof-cell">
-            <h3>Safe Batch-Folder CLI</h3>
-            <p>Apply one audited recipe across an entire folder with <code>pixelpatch batch --recursive</code>. In-place overwrites are blocked unless you explicitly pass <code>--overwrite</code>.</p>
+            <h3>Multi-Size Export Packs</h3>
+            <p>Run <code>pixelpatch export-pack</code> or use the Web Studio Export Pack view to render <code>ecommerce-pack</code>, <code>social-pack</code>, <code>web-responsive</code>, and <code>document-pack</code> variants in one click.</p>
           </article>
           <article class="proof-cell">
-            <h3>Perceptual &amp; Tonal Reporting</h3>
-            <p>Every CLI and API run measures before/after dimensions, encoded byte delta, luminance/contrast/saturation, PSNR, windowed SSIM similarity, and per-step Rust wall time.</p>
+            <h3>Deterministic Contact Sheets</h3>
+            <p>Generate studio grid PNG contact sheets via <code>pixelpatch contact-sheet</code>, <code>batch --contact-sheet</code>, or live inside the local Web Studio—zero external fonts.</p>
           </article>
           <article class="proof-cell">
             <h3>Offline EN &amp; 中文 Intent Parser</h3>
-            <p>Works completely offline with zero credentials. Need an LLM? Point <code>PIXELPATCH_AI_URL</code> at Ollama or any OpenAI-compatible server—only text prompts are sent, never pixels.</p>
+            <p>Works completely offline with zero credentials. Need an LLM? Point <code>PIXELPATCH_AI_URL</code> at Ollama or an OpenAI-compatible endpoint—text prompts only, never image pixels.</p>
           </article>
           <article class="proof-cell">
-            <h3>Built-in Install Diagnostics</h3>
-            <p>Run <code>pixelpatch doctor</code> or <code>pixelpatch version --json</code> to confirm codecs, PATH setup, localhost bind readiness, and an in-memory engine self-test.</p>
+            <h3>12 Alpha-Safe RGBA Operations</h3>
+            <p>Linear-light EV exposure, brightness, contrast, saturation, temperature, unsharp-mask sharpen, Rec. 709 grayscale, auto-level, crop, center-crop, resize, and <code>pad_square</code>.</p>
           </article>
         </div>
       </div>
@@ -220,6 +220,20 @@
                 <td><strong>114.59 ms</strong></td>
               </tr>
               <tr>
+                <td><code>marketplace-square</code></td>
+                <td>1920×1080 PNG → 1080×1080 PNG</td>
+                <td>5 ops (white <code>pad_square</code>)</td>
+                <td>411 KB → 207 KB (-49.63%)</td>
+                <td><strong>123.67 ms</strong></td>
+              </tr>
+              <tr>
+                <td><code>document-scan</code></td>
+                <td>1920×1080 PNG → 1920×1080 PNG</td>
+                <td>5 ops (high-contrast mono)</td>
+                <td>411 KB → 424 KB (+3.26%)</td>
+                <td><strong>112.75 ms</strong></td>
+              </tr>
+              <tr>
                 <td><code>social-avatar</code></td>
                 <td>1920×1080 PNG → 512×512 PNG</td>
                 <td>5 ops (1:1 crop + Lanczos3)</td>
@@ -227,18 +241,11 @@
                 <td><strong>29.53 ms</strong></td>
               </tr>
               <tr>
-                <td><code>editorial-mono</code></td>
-                <td>1920×1080 PNG → 1920×1080 JPEG</td>
-                <td>4 ops (Rec. 709 mono)</td>
-                <td>411 KB → 119 KB (-71.00%)</td>
-                <td><strong>85.47 ms</strong></td>
-              </tr>
-              <tr>
-                <td><code>web-optimize</code></td>
-                <td>1920×1080 PNG → 1600×900 WebP</td>
-                <td>2 ops (contain + sharpen)</td>
-                <td>411 KB → 246 KB (-40.29%)</td>
-                <td><strong>65.71 ms</strong></td>
+                <td><code>export-pack</code> (<code>ecommerce-pack</code>)</td>
+                <td>1920×1080 PNG → 3 variants + contact sheet</td>
+                <td><code>clean-product</code> + 3 sizes + sheet</td>
+                <td>106 KB + 210 KB + 48 KB</td>
+                <td><strong>378.95 ms</strong></td>
               </tr>
             </tbody>
           </table>

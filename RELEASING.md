@@ -16,8 +16,9 @@ Verify the compiled binary end to end:
 ```sh
 ./target/release/pixelpatch doctor
 ./target/release/pixelpatch version --json
-./target/release/pixelpatch sample --output /tmp/pp-check.png
-./target/release/pixelpatch apply --input /tmp/pp-check.png --output /tmp/pp-out.png --preset clean-product --overwrite
+./target/release/pixelpatch sample --output /tmp/pp-check.png --width 64 --height 48
+./target/release/pixelpatch apply --input /tmp/pp-check.png --output /tmp/pp-out.png --preset marketplace-square --overwrite
+./target/release/pixelpatch export-pack --input /tmp/pp-check.png --output-dir /tmp/pp-pack --template ecommerce-pack --contact-sheet /tmp/pp-pack/sheet.png --overwrite
 ./target/release/pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px"
 ```
 
@@ -25,15 +26,15 @@ Verify the compiled binary end to end:
 
 Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds and attaches SHA-256-verified archives for:
 
-- `aarch64-apple-darwin` (`.tar.gz` + `.sha256`)
-- `x86_64-apple-darwin` (`.tar.gz` + `.sha256`)
-- `x86_64-unknown-linux-gnu` (`.tar.gz` + `.sha256`)
-- `x86_64-pc-windows-msvc` (`.zip` + `.sha256`)
+- `aarch64-apple-darwin` (`macos-15`) — `.tar.gz` + `.sha256`
+- `x86_64-apple-darwin` (`macos-15-intel`) — `.tar.gz` + `.sha256`
+- `x86_64-unknown-linux-gnu` (`ubuntu-latest`) — `.tar.gz` + `.sha256`
+- `x86_64-pc-windows-msvc` (`windows-latest`) — `.zip` + `.sha256`
 - Combined `checksums.txt`
 
 Note: Release binaries are currently unsigned community artifacts verified via SHA-256.
 
-### Steps to Cut a Patch Release
+### Steps to Cut a Release
 
 1. Bump `version` in `Cargo.toml` and refresh `Cargo.lock` (`cargo check`).
 2. Update version references in `README.md` and `site/`.
@@ -41,8 +42,8 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 4. Tag and push:
 
 ```sh
-git tag -a v0.1.1 -m "PixelPatch v0.1.1"
-git push origin v0.1.1
+git tag -a v0.2.0 -m "PixelPatch v0.2.0"
+git push origin v0.2.0
 ```
 
-If an existing release already exists for the tag, the release workflow uploads assets with `--clobber`. You can also trigger the workflow manually via `workflow_dispatch` with a `tag` input.
+You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.2.0`.

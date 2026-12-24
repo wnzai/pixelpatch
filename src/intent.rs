@@ -1,0 +1,658 @@
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{PixelPatchError, Result};
+use crate::recipe::{Operation, Recipe, ResizeFit};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SuggestionSource {
+    OfflineRules,
+    OpenAiCompatible,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecipeSuggestion {
+    pub prompt: String,
+    pub source: SuggestionSource,
+    /// Explicitly distinguishes an AI/rule suggestion from edits actually applied to pixels.
+    pub status: String,
+    pub confidence: f32,
+    pub matched_intents: Vec<String>,
+    pub rationale: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
+    pub recipe: Recipe,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AiEndpointConfig {
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    pub model: String,
+}
+
+impl AiEndpointConfig {
+    pub fn from_env() -> Option<Self> {
+        let base_url = std::env::var("PIXELPATCH_AI_URL").ok()?;
+        let trimmed = base_url.trim().to_string();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let api_key = std::env::var("PIXELPATCH_AI_KEY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let model = std::env::var("PIXELPATCH_AI_MODEL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "gpt-4o-mini".to_string());
+        Some(Self {
+            base_url: trimmed,
+            api_key,
+            model,
+        })
+    }
+}
+
+/// Suggests a recipe using the optional OpenAI-compatible endpoint if provided,
+/// automatically falling back to the deterministic offline parser on error.
+/// Image pixels are NEVER uploaded; only the text prompt and optional dimensions are sent.
+pub async fn suggest_recipe(
+    prompt: &str,
+    dimensions: Option<(u32, u32)>,
+    ai_config: Option<&AiEndpointConfig>,
+) -> RecipeSuggestion {
+    if let Some(cfg) = ai_config {
+        match request_openai_compatible(prompt, dimensions, cfg).await {
+            Ok(suggestion) => return suggestion,
+            Err(err) => {
+                let mut fallback = suggest_recipe_offline(prompt);
+                fallback.fallback_reason = Some(format!(
+                    "External endpoint unavailable ({err}); fell back to offline deterministic parser."
+                ));
+                return fallback;
+            }
+        }
+    }
+
+    suggest_recipe_offline(prompt)
+}
+
+/// Deterministic, 100% offline natural-language intent parser.
+pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
+    let raw = prompt.trim();
+    let lower = raw.to_ascii_lowercase();
+
+    let mut matched = Vec::<String>::new();
+    let mut notes = Vec::<String>::new();
+
+    let mut strip_metadata = true;
+    let mut center_crop: Option<(u32, u32)> = None;
+    let mut resize: Option<(Option<u32>, Option<u32>, ResizeFit)> = None;
+    let mut auto_level: Option<f32> = None;
+    let mut exposure: Option<f32> = None;
+    let mut brightness: Option<f32> = None;
+    let mut contrast: Option<f32> = None;
+    let mut saturation: Option<f32> = None;
+    let mut temperature: Option<f32> = None;
+    let mut grayscale = false;
+    let mut sharpen: Option<(f32, f32)> = None;
+
+    let intensity = if contains_any(&lower, &["slightly", "subtle", "gentle", "light", "a bit"]) {
+        0.65_f32
+    } else if contains_any(
+        &lower,
+        &["very", "strong", "heavy", "much", "extra", "dramatic"],
+    ) {
+        1.45_f32
+    } else {
+        1.0_f32
+    };
+
+    // High-level studio/workflow intents.
+    if contains_any(
+        &lower,
+        &[
+            "clean product",
+            "product photo",
+            "ecommerce",
+            "e-commerce",
+            "catalog",
+            "clean up",
+            "cleanup",
+            "studio clean",
+        ],
+    ) {
+        matched.push("clean_product_photo".into());
+        auto_level = Some(1.0);
+        exposure = Some(0.16);
+        contrast = Some(0.10);
+        saturation = Some(0.05);
+        sharpen = Some((0.45, 1.1));
+        notes.push("applied balanced product cleanup (auto-level, lift, contrast, sharpen)".into());
+    }
+
+    if contains_any(
+        &lower,
+        &[
+            "social avatar",
+            "avatar",
+            "profile pic",
+            "profile photo",
+            "pfp",
+            "headshot",
+        ],
+    ) {
+        matched.push("social_avatar".into());
+        center_crop = Some((1, 1));
+        resize = Some((Some(512), Some(512), ResizeFit::Cover));
+        auto_level.get_or_insert(0.8);
+        contrast.get_or_insert(0.08);
+        sharpen.get_or_insert((0.35, 1.0));
+        notes.push("framed 1:1 512px avatar with subtle tonal polish".into());
+    }
+
+    // Exposure / brightness.
+    if contains_any(
+        &lower,
+        &[
+            "brighten",
+            "brighter",
+            "too dark",
+            "underexposed",
+            "lift",
+            "lighter",
+        ],
+    ) {
+        matched.push("brighten".into());
+        exposure = Some((0.45 * intensity).clamp(-4.0, 4.0));
+        brightness = Some((0.03 * intensity).clamp(-1.0, 1.0));
+        notes.push("lifted exposure for brighter midtones".into());
+    } else if contains_any(
+        &lower,
+        &["darken", "darker", "overexposed", "too bright", "dim"],
+    ) {
+        matched.push("darken".into());
+        exposure = Some((-0.45 * intensity).clamp(-4.0, 4.0));
+        notes.push("pulled down exposure to recover highlights".into());
+    }
+
+    // Auto-level / normalize.
+    if contains_any(
+        &lower,
+        &[
+            "auto level",
+            "auto-level",
+            "autolevel",
+            "normalize",
+            "balance",
+            "fix levels",
+        ],
+    ) {
+        matched.push("auto_level".into());
+        auto_level = Some((1.0 * intensity).clamp(0.2, 4.0));
+        notes.push("normalized tonal range via percentile auto-level".into());
+    }
+
+    // Contrast.
+    if contains_any(
+        &lower,
+        &[
+            "low contrast",
+            "softer contrast",
+            "reduce contrast",
+            "flat look",
+        ],
+    ) {
+        matched.push("reduce_contrast".into());
+        contrast = Some((-0.18 * intensity).clamp(-1.0, 1.0));
+        notes.push("softened contrast".into());
+    } else if contains_any(&lower, &["contrast", "punchy", "pop", "bold"]) {
+        matched.push("contrast".into());
+        contrast = Some((0.20 * intensity).clamp(-1.0, 1.0));
+        notes.push("increased tonal contrast".into());
+    }
+
+    // Grayscale / monochrome.
+    if contains_any(
+        &lower,
+        &[
+            "grayscale",
+            "greyscale",
+            "black and white",
+            "black & white",
+            "b&w",
+            "monochrome",
+            "mono",
+        ],
+    ) || has_word(&lower, "bw")
+    {
+        matched.push("grayscale".into());
+        grayscale = true;
+        contrast.get_or_insert(0.14);
+        notes.push("converted to Rec. 709 monochrome".into());
+    }
+
+    // Warm / cool temperature.
+    if contains_any(
+        &lower,
+        &["warm", "warmer", "golden", "cozy", "amber", "sunset"],
+    ) {
+        matched.push("warm".into());
+        temperature = Some((0.24 * intensity).clamp(-1.0, 1.0));
+        notes.push("shifted color temperature warmer".into());
+    } else if contains_any(
+        &lower,
+        &[
+            "cool",
+            "cooler",
+            "cold",
+            "icy",
+            "crisp blue",
+            "neutralize warm",
+        ],
+    ) {
+        matched.push("cool".into());
+        temperature = Some((-0.22 * intensity).clamp(-1.0, 1.0));
+        notes.push("shifted color temperature cooler".into());
+    }
+
+    // Saturation.
+    if contains_any(
+        &lower,
+        &["vibrant", "vivid", "more color", "saturate", "colorful"],
+    ) {
+        matched.push("vibrant".into());
+        saturation = Some((0.28 * intensity).clamp(-1.0, 2.0));
+        notes.push("boosted color saturation".into());
+    } else if contains_any(
+        &lower,
+        &["muted", "desaturate", "less saturated", "subtle color"],
+    ) {
+        matched.push("muted".into());
+        saturation = Some((-0.28 * intensity).clamp(-1.0, 2.0));
+        notes.push("reduced color saturation".into());
+    }
+
+    // Sharpen.
+    if contains_any(&lower, &["sharpen", "sharp", "crisp", "clarity", "deblur"]) {
+        matched.push("sharpen".into());
+        sharpen = Some(((0.55 * intensity).clamp(0.1, 2.0), 1.1));
+        notes.push("added unsharp-mask edge sharpening".into());
+    }
+
+    // Aspect ratios / crop.
+    if contains_any(&lower, &["16:9", "widescreen"]) {
+        matched.push("crop_16_9".into());
+        center_crop = Some((16, 9));
+        notes.push("center-cropped to 16:9".into());
+    } else if contains_any(&lower, &["4:5", "portrait crop", "instagram"]) {
+        matched.push("crop_4_5".into());
+        center_crop = Some((4, 5));
+        notes.push("center-cropped to 4:5".into());
+    } else if contains_any(&lower, &["4:3"]) {
+        matched.push("crop_4_3".into());
+        center_crop = Some((4, 3));
+        notes.push("center-cropped to 4:3".into());
+    } else if contains_any(&lower, &["square", "1:1"]) {
+        matched.push("crop_1_1".into());
+        center_crop = Some((1, 1));
+        notes.push("center-cropped to 1:1 square".into());
+    }
+
+    // Explicit resize dimensions (e.g. "1200x800", "resize 1024", "800px", "thumbnail", "web").
+    if let Some((rw, rh, fit)) = parse_resize_intent(&lower) {
+        matched.push("resize".into());
+        resize = Some((rw, rh, fit));
+        notes.push(format!(
+            "resized target to {}x{} ({:?})",
+            rw.map_or_else(|| "auto".into(), |v| v.to_string()),
+            rh.map_or_else(|| "auto".into(), |v| v.to_string()),
+            fit
+        ));
+    } else if contains_any(&lower, &["thumbnail", "thumb"]) {
+        matched.push("resize_thumbnail".into());
+        resize = Some((Some(320), Some(320), ResizeFit::Contain));
+        notes.push("sized down to 320px thumbnail".into());
+    } else if contains_any(&lower, &["web optimize", "for web", "smaller size"]) {
+        matched.push("web_resize".into());
+        resize = Some((Some(1600), Some(1600), ResizeFit::Contain));
+        notes.push("fit within 1600px web bounding box".into());
+    }
+
+    // Metadata privacy.
+    if contains_any(&lower, &["keep metadata", "preserve exif", "keep exif"]) {
+        matched.push("keep_metadata".into());
+        strip_metadata = false;
+        notes.push("configured to keep metadata where pass-through is possible".into());
+    } else if contains_any(
+        &lower,
+        &[
+            "strip metadata",
+            "remove exif",
+            "strip exif",
+            "privacy",
+            "remove gps",
+        ],
+    ) {
+        matched.push("strip_metadata".into());
+        strip_metadata = true;
+        notes.push("stripped EXIF/GPS/container metadata".into());
+    }
+
+    let mut ops = Vec::new();
+    if let Some((aw, ah)) = center_crop {
+        ops.push(Operation::CenterCrop {
+            aspect_w: aw,
+            aspect_h: ah,
+        });
+    }
+    if let Some((w, h, fit)) = resize {
+        ops.push(Operation::Resize {
+            width: w,
+            height: h,
+            fit,
+        });
+    }
+    if let Some(clip) = auto_level {
+        ops.push(Operation::AutoLevel {
+            clip_percent: round2_f32(clip),
+        });
+    }
+    if let Some(stops) = exposure {
+        ops.push(Operation::Exposure {
+            stops: round2_f32(stops),
+        });
+    }
+    if let Some(delta) = brightness {
+        ops.push(Operation::Brightness {
+            delta: round2_f32(delta),
+        });
+    }
+    if grayscale {
+        ops.push(Operation::Grayscale);
+    }
+    if let Some(amount) = contrast {
+        ops.push(Operation::Contrast {
+            amount: round2_f32(amount),
+        });
+    }
+    if let Some(shift) = temperature
+        && !grayscale
+    {
+        ops.push(Operation::Temperature {
+            shift: round2_f32(shift),
+        });
+    }
+    if let Some(amount) = saturation
+        && !grayscale
+    {
+        ops.push(Operation::Saturation {
+            amount: round2_f32(amount),
+        });
+    }
+    if let Some((amount, radius)) = sharpen {
+        ops.push(Operation::Sharpen {
+            amount: round2_f32(amount),
+            radius: round2_f32(radius),
+        });
+    }
+
+    let (confidence, rationale) = if matched.is_empty() {
+        // Honest fallback when prompt did not match known intents.
+        ops.push(Operation::AutoLevel { clip_percent: 0.8 });
+        (
+            0.35,
+            "No specific repair keywords matched; suggested a conservative auto-level and metadata strip. Try keywords like brighten, clean product photo, social avatar, grayscale, warm, cool, sharpen, or resize 1080px.".to_string(),
+        )
+    } else {
+        let conf = (0.76 + (matched.len().min(4) as f32) * 0.05).min(0.96);
+        (conf, format!("Offline rule match: {}.", notes.join("; ")))
+    };
+
+    let recipe = Recipe {
+        version: 1,
+        name: Some(if raw.is_empty() {
+            "Suggested Repair".into()
+        } else {
+            format!("Suggestion: {}", truncate(raw, 48))
+        }),
+        description: Some(rationale.clone()),
+        strip_metadata,
+        operations: ops,
+    };
+
+    RecipeSuggestion {
+        prompt: raw.to_string(),
+        source: SuggestionSource::OfflineRules,
+        status: "suggested_not_applied".into(),
+        confidence: round2_f32(confidence),
+        matched_intents: matched,
+        rationale,
+        fallback_reason: None,
+        recipe,
+    }
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
+}
+
+fn has_word(haystack: &str, word: &str) -> bool {
+    haystack
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|tok| tok == word)
+}
+
+fn parse_resize_intent(lower: &str) -> Option<(Option<u32>, Option<u32>, ResizeFit)> {
+    let fit = if contains_any(lower, &["cover", "fill"]) {
+        ResizeFit::Cover
+    } else if contains_any(lower, &["exact", "stretch"]) {
+        ResizeFit::Exact
+    } else {
+        ResizeFit::Contain
+    };
+
+    // Pattern 1: WxH such as "1200x800" or "512x512".
+    for token in lower.split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let cleaned = token.trim_end_matches("px");
+        if let Some((a, b)) = cleaned.split_once('x')
+            && let (Ok(w), Ok(h)) = (a.parse::<u32>(), b.parse::<u32>())
+            && (16..=16_384).contains(&w)
+            && (16..=16_384).contains(&h)
+        {
+            return Some((Some(w), Some(h), fit));
+        }
+    }
+
+    // Pattern 2: "resize ... <N>" or "<N>px" or "width <N>" or "height <N>".
+    let tokens: Vec<&str> = lower
+        .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    for (idx, tok) in tokens.iter().enumerate() {
+        if let Some(num_str) = tok.strip_suffix("px")
+            && let Ok(dim) = num_str.parse::<u32>()
+            && (16..=16_384).contains(&dim)
+        {
+            let prev = idx.checked_sub(1).and_then(|i| tokens.get(i)).copied();
+            if prev == Some("height") || prev == Some("h") {
+                return Some((None, Some(dim), fit));
+            }
+            if prev == Some("width") || prev == Some("w") {
+                return Some((Some(dim), None, fit));
+            }
+            return Some((Some(dim), Some(dim), fit));
+        }
+
+        if matches!(*tok, "resize" | "scale" | "width" | "max") {
+            for lookahead in 1..=3 {
+                if let Some(cand) = tokens.get(idx + lookahead)
+                    && let Ok(dim) = cand.trim_end_matches("px").parse::<u32>()
+                    && (16..=16_384).contains(&dim)
+                {
+                    return if *tok == "width" {
+                        Some((Some(dim), None, fit))
+                    } else {
+                        Some((Some(dim), Some(dim), fit))
+                    };
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn truncate(s: &str, max_chars: usize) -> String {
+    let mut out: String = s.chars().take(max_chars).collect();
+    if s.chars().count() > max_chars {
+        out.push('…');
+    }
+    out
+}
+
+fn round2_f32(v: f32) -> f32 {
+    (v * 100.0).round() / 100.0
+}
+
+#[derive(Serialize)]
+struct ChatRequest {
+    model: String,
+    temperature: f32,
+    messages: Vec<ChatMessage>,
+}
+
+#[derive(Serialize)]
+struct ChatMessage {
+    role: &'static str,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct ChatResponse {
+    choices: Vec<ChatChoice>,
+}
+
+#[derive(Deserialize)]
+struct ChatChoice {
+    message: ChatChoiceMessage,
+}
+
+#[derive(Deserialize)]
+struct ChatChoiceMessage {
+    content: String,
+}
+
+async fn request_openai_compatible(
+    prompt: &str,
+    dimensions: Option<(u32, u32)>,
+    cfg: &AiEndpointConfig,
+) -> Result<RecipeSuggestion> {
+    let endpoint = format!("{}/chat/completions", cfg.base_url.trim_end_matches('/'));
+    let dim_note = dimensions
+        .map(|(w, h)| format!("Image dimensions: {w}x{h}px (no pixel data sent)."))
+        .unwrap_or_else(|| "Image dimensions unknown (no pixel data sent).".into());
+
+    let system = concat!(
+        "You convert natural-language photo repair requests into a deterministic PixelPatch JSON recipe. ",
+        "Return ONLY valid JSON matching: ",
+        "{\"version\":1,\"name\":\"...\",\"description\":\"...\",\"strip_metadata\":true,\"operations\":[...]}. ",
+        "Allowed operations: ",
+        "{\"op\":\"exposure\",\"stops\":-4..4}, ",
+        "{\"op\":\"brightness\",\"delta\":-1..1}, ",
+        "{\"op\":\"contrast\",\"amount\":-1..1}, ",
+        "{\"op\":\"saturation\",\"amount\":-1..2}, ",
+        "{\"op\":\"temperature\",\"shift\":-1..1}, ",
+        "{\"op\":\"sharpen\",\"amount\":0..3,\"radius\":0.5..5}, ",
+        "{\"op\":\"grayscale\"}, ",
+        "{\"op\":\"auto_level\",\"clip_percent\":0..10}, ",
+        "{\"op\":\"resize\",\"width\":int?,\"height\":int?,\"fit\":\"contain\"|\"cover\"|\"exact\"}, ",
+        "{\"op\":\"center_crop\",\"aspect_w\":int,\"aspect_h\":int}. ",
+        "No markdown fences, no commentary."
+    );
+
+    let body = ChatRequest {
+        model: cfg.model.clone(),
+        temperature: 0.1,
+        messages: vec![
+            ChatMessage {
+                role: "system",
+                content: system.to_string(),
+            },
+            ChatMessage {
+                role: "user",
+                content: format!("{dim_note}\nUser intent: {prompt}"),
+            },
+        ],
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| PixelPatchError::AiRequest(e.to_string()))?;
+
+    let mut req = client.post(&endpoint).json(&body);
+    if let Some(key) = &cfg.api_key {
+        req = req.bearer_auth(key);
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| PixelPatchError::AiRequest(e.to_string()))?;
+
+    if !resp.status().is_success() {
+        return Err(PixelPatchError::AiRequest(format!(
+            "HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let parsed: ChatResponse = resp
+        .json()
+        .await
+        .map_err(|e| PixelPatchError::AiRequest(e.to_string()))?;
+
+    let content = parsed
+        .choices
+        .first()
+        .map(|c| c.message.content.trim().to_string())
+        .ok_or_else(|| PixelPatchError::AiRequest("empty choices from AI endpoint".into()))?;
+
+    let cleaned = strip_code_fences(&content);
+    let recipe = Recipe::from_json_str(cleaned)?;
+
+    Ok(RecipeSuggestion {
+        prompt: prompt.trim().to_string(),
+        source: SuggestionSource::OpenAiCompatible,
+        status: "suggested_not_applied".into(),
+        confidence: 0.90,
+        matched_intents: recipe
+            .operations
+            .iter()
+            .map(|o| o.kind().to_string())
+            .collect(),
+        rationale: format!(
+            "Suggested via OpenAI-compatible model `{}` (text-only; zero pixels uploaded).",
+            cfg.model
+        ),
+        fallback_reason: None,
+        recipe,
+    })
+}
+
+fn strip_code_fences(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(rest) = trimmed.strip_prefix("```") {
+        let after_lang = rest.split_once('\n').map(|(_, body)| body).unwrap_or(rest);
+        after_lang.trim().trim_end_matches("```").trim()
+    } else {
+        trimmed
+    }
+}

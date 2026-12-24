@@ -44,8 +44,8 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 4. Tag and push:
 
 ```sh
-git tag -a v0.3.0 -m "PixelPatch v0.3.0"
-git push origin v0.3.0
+git tag -a v0.3.1 -m "PixelPatch v0.3.1"
+git push origin v0.3.1
 ```
 
-You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.3.0`.
+You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.3.1`.

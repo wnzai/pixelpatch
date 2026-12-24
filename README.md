@@ -18,7 +18,7 @@ A local-first, deterministic Rust image repair CLI and zero-upload browser studi
 
 **[Website](https://wnzai.github.io/pixelpatch/)** · **[Releases & Checksums](https://github.com/wnzai/pixelpatch/releases)** · **[Quick Try](#quick-try)** · **[中文说明](#中文说明)** · **[Measured Benchmarks](#measured-performance)**
 
-![PixelPatch v0.3.0 local web studio workbench showing before/after split comparison, Chinese offline suggestion review, non-destructive recipe history, and JSON pipeline](docs/studio-screenshot.png)
+![PixelPatch v0.3.1 local web studio workbench showing before/after split comparison, Chinese offline suggestion review, non-destructive recipe history, and JSON pipeline](docs/studio-screenshot.png)
 
 *Real localhost capture of `pixelpatch serve` (`127.0.0.1:7860`): interactive split comparison, explicit `SUGGESTED · UNAPPLIED` offline EN/中文 recipe review, non-destructive Undo/Redo history timeline, applied pipeline, and live versioned JSON.*
 
@@ -45,7 +45,7 @@ irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 ### Build from source (all Rust targets)
 
 ```sh
-cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.0
+cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.1
 ```
 
 Or download archives and `.sha256` / `checksums.txt` directly from [GitHub Releases](https://github.com/wnzai/pixelpatch/releases).
@@ -82,7 +82,7 @@ pixelpatch serve --port 7860
 
 ---
 
-## Capability Matrix (v0.3.0)
+## Capability Matrix (v0.3.1)
 
 | Workflow | CLI | Local Web Studio (`pixelpatch serve`) | Determinism & Privacy |
 | --- | --- | --- | --- |
@@ -94,7 +94,7 @@ pixelpatch serve --port 7860
 | **Batch processing** | `pixelpatch batch --input-dir ... --output-dir ... [--recursive]` | Multi-file local batch (up to 24 files/run) with inline audit & byte-delta summary | Safe overwrite guard on CLI; stateless in-memory on Web |
 | **Offline intent suggestions** | `pixelpatch suggest --prompt "..."` (EN + 中文) | Top `⌘K` intent bar with explicit `SUGGESTED · UNAPPLIED` review banner | 100% offline rules by default; optional text-only AI endpoint |
 
-![PixelPatch v0.3.0 multi-size export pack, delivery quality audit review cards, and deterministic contact sheet preview](docs/studio-batch-screenshot.png)
+![PixelPatch v0.3.1 multi-size export pack, delivery quality audit review cards, and deterministic contact sheet preview](docs/studio-batch-screenshot.png)
 
 *Real localhost capture of **Export Pack & Audit**: `ecommerce-pack` renders 3 deliverables + a pure-Rust contact sheet and flags real delivery risks (`upscale_risk` when scaling a 760×500 source to 1600px) with `PASS`/`WARN` badges, filter pills, and downloadable Audit JSON.*
 
@@ -104,7 +104,7 @@ pixelpatch serve --port 7860
 
 Broad creative suites and node-based generative pipelines excel at interactive layers, matting, or diffusion synthesis. PixelPatch draws inspiration from their workflow ergonomics—non-destructive history, marketplace square framing, inspectable pipelines, and contact sheets—**without claiming parity with generative AI or full layer editors**:
 
-| Dimension | Broad Creative / Generative Suites | PixelPatch (`v0.3.0`) |
+| Dimension | Broad Creative / Generative Suites | PixelPatch (`v0.3.1`) |
 | --- | --- | --- |
 | **Pixel execution** | Interactive layers / generative diffusion | Deterministic Rust RGBA math (`bit-identical` runs) |
 | **Local zero-upload guarantee** | Often cloud-backed or account-gated | 100% localhost; zero pixel uploads |
@@ -213,10 +213,10 @@ Supported `op` types (12 deterministic operations): `exposure` (`stops` -4..4), 
 
 ## 中文说明
 
-**PixelPatch v0.3.0** 是一个轻量、本地、确定性的纯 Rust 修图与交付质检工具（CLI + 内嵌零上传 Web 工作台）：**AI 只负责建议配方（Recipe），确定性 Rust 代码执行像素计算与交付审计，图片永不上传外网。**
+**PixelPatch v0.3.1** 是一个轻量、本地、确定性的纯 Rust 修图与交付质检工具（CLI + 内嵌零上传 Web 工作台）：**AI 只负责建议配方（Recipe），确定性 Rust 代码执行像素计算与交付审计，图片永不上传外网。**
 
 ### 核心能力
-- **交付质量审计门禁（v0.3.0 新增）**：内置 `balanced`、`ecommerce`、`web-delivery`、`strict` 四个纯 Rust 审计档位，支持 `pixelpatch audit` 独立只读扫描，也内嵌在 `export-pack` 与 `batch`（CLI 及 Web Studio 同源）。自动检测**过度放大风险（upscale）**、**体积预算超标（`--max-kb`）**、**最小尺寸不足**、**透明通道被拍平**、**低对比度/暗部或高光裁切**以及 **EXIF/XMP/PNG 文本元数据残留**，可导出机器可读 `Audit JSON` 并在 CI 中通过 `--fail-on warn|fail` 自动拦截。
+- **交付质量审计门禁**：内置 `balanced`、`ecommerce`、`web-delivery`、`strict` 四个纯 Rust 审计档位，支持 `pixelpatch audit` 独立只读扫描，也内嵌在 `export-pack` 与 `batch`（CLI 及 Web Studio 同源）。自动检测**过度放大风险（upscale）**、**体积预算超标（`--max-kb`）**、**最小尺寸不足**、**透明通道被拍平**、**低对比度/暗部或高光裁切**以及 **EXIF/XMP/PNG 文本元数据残留**，可导出机器可读 `Audit JSON` 并在 CI 中通过 `--fail-on warn|fail` 自动拦截。
 - **非破坏配方历史（Undo/Redo）**：Web 工作台记录每一步修图操作，支持 `⌘Z` / `⌘⇧Z` 撤销重做、点击历史时间轴回退、以及配方 `.json` 文件的本地保存与导入校验。
 - **10 个内置确定性预设**：含 `clean-product`（清洁产品图）、`social-avatar`（1:1 512px 头像）、`marketplace-square`（1080×1080 白底留白电商方图，不裁切商品边缘）、`document-scan`（高对比黑白文档扫描清理），外加 6 个色调与隐私预设。
 - **多尺寸导出模板 + 联系表（Contact Sheet）**：一条命令或一次点击，从单图确定性导出多规格产物（`ecommerce-pack`、`social-pack`、`web-responsive`、`document-pack`）并生成纯 Rust 网格联系表 PNG；批处理模式也支持同步生成联系表。
@@ -244,7 +244,7 @@ pixelpatch audit --input ./out --profile ecommerce --fail-on fail --json
 
 ## Measured Performance
 
-Measured using `./target/release/pixelpatch` v0.3.0 (stripped ~5.6 MB release binary on Apple Silicon `aarch64-apple-darwin`) against deterministic PNGs from `pixelpatch sample`. Timings include decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode:
+Measured using `./target/release/pixelpatch` v0.3.1 (stripped ~5.6 MB release binary on Apple Silicon `aarch64-apple-darwin`) against deterministic PNGs from `pixelpatch sample`. Timings include decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode:
 
 | Workload | Input → Output | Pipeline | Size Change | Wall Time |
 | --- | --- | --- | --- | --- |

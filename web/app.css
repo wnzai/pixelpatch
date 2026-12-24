@@ -18,9 +18,9 @@
   --pass-bg: #f0fdf4;
   --pass-border: #bbf7d0;
   --pass-ink: #166534;
-  --warn-bg: #fffbeb;
-  --warn-border: #fde68a;
-  --warn-ink: #92400e;
+  --warn-bg: #ffffff;
+  --warn-border: #c2410c;
+  --warn-ink: #9a3412;
   --fail-bg: #fef2f2;
   --fail-border: #fecaca;
   --fail-ink: #991b1b;
@@ -56,9 +56,9 @@
   --pass-bg: #0f2419;
   --pass-border: #1e4d33;
   --pass-ink: #86efac;
-  --warn-bg: #261c0b;
-  --warn-border: #5c4314;
-  --warn-ink: #fcd34d;
+  --warn-bg: #121318;
+  --warn-border: #fb923c;
+  --warn-ink: #fdba74;
   --fail-bg: #2a1215;
   --fail-border: #7f1d1d;
   --fail-ink: #fca5a5;

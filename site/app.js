@@ -9,7 +9,7 @@
       note: "Downloads x86_64 Windows zip from the latest release, verifies SHA-256, and installs to %LOCALAPPDATA%\\Programs\\PixelPatch\\bin. Unsigned binary; Cargo source fallback also supported.",
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.0",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.3.1",
       note: "Builds natively from audited Rust source (requires Rust 1.85+). Zero C toolchain needed.",
     },
   };

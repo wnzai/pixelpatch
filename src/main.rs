@@ -708,8 +708,15 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     })?;
 
     if let Some(save_path) = &args.save_recipe {
-        std::fs::write(save_path, recipe.to_json_pretty()?)
+        pixelpatch::fsutil::write_atomic(save_path, recipe.to_json_pretty()?)
             .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
+        if let Some(kb) = args.target_kb.or(resolved.suggested_target_kb) {
+            // Recipes describe pixel operations only; the byte budget is an encode option.
+            eprintln!(
+                "note: {} stores pixel operations only; the {kb} KB size limit is not saved. Pass --target-kb {kb} when reusing it.",
+                save_path.display()
+            );
+        }
     }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -1096,7 +1103,7 @@ fn write_json_file<T: serde::Serialize>(path: &std::path::Path, value: &T) -> an
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    std::fs::write(path, serde_json::to_string_pretty(value)?)
+    pixelpatch::fsutil::write_atomic(path, serde_json::to_string_pretty(value)?)
         .with_context(|| format!("failed to write JSON report to {}", path.display()))?;
     Ok(())
 }
@@ -1189,7 +1196,7 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    std::fs::write(&args.output, &sheet.encoded_png)
+    pixelpatch::fsutil::write_atomic(&args.output, &sheet.encoded_png)
         .with_context(|| format!("failed to write contact sheet to {}", args.output.display()))?;
     println!(
         "Built contact sheet ({} tiles, {}x{} grid, {}x{} px, {} B) -> {}",
@@ -1267,9 +1274,10 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("failed to create directory {}", parent.display()))?;
         }
-        std::fs::write(out_path, suggestion.recipe.to_json_pretty()?).with_context(|| {
-            format!("failed to write suggested recipe to {}", out_path.display())
-        })?;
+        pixelpatch::fsutil::write_atomic(out_path, suggestion.recipe.to_json_pretty()?)
+            .with_context(|| {
+                format!("failed to write suggested recipe to {}", out_path.display())
+            })?;
     }
 
     if args.json {
@@ -1377,7 +1385,7 @@ fn cmd_sample(output: PathBuf, width: u32, height: u32) -> anyhow::Result<()> {
         std::fs::create_dir_all(parent)
             .with_context(|| format!("failed to create directory {}", parent.display()))?;
     }
-    std::fs::write(&output, &bytes)
+    pixelpatch::fsutil::write_atomic(&output, &bytes)
         .with_context(|| format!("failed to write sample PNG to {}", output.display()))?;
     println!(
         "Generated deterministic sample PNG ({}x{}, {} bytes) at {}",

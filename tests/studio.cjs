@@ -124,6 +124,16 @@ async function check(page, url) {
   assert.equal(data.subarray(0, 2).toString("hex"), "ffd8");
   await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "APPLIED");
   assert.deepEqual(errors, []);
+
+  // A stopped server surfaces as a bare "Failed to fetch"; Studio must explain it.
+  await page.route("**/api/suggest", route => route.abort("connectionrefused"));
+  await el("intentInput").fill("提亮");
+  await el("suggestBtn").click();
+  await el("errorBanner").waitFor();
+  const lost = await el("errorBannerText").innerText();
+  console.log("server gone", lost);
+  assert.match(lost, /Lost connection to the local PixelPatch server/);
+  await page.unroute("**/api/suggest");
 }
 
 async function main() {

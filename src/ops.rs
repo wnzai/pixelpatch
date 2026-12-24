@@ -500,7 +500,7 @@ pub fn process_file_with_target(
         std::fs::create_dir_all(parent)
             .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
     }
-    std::fs::write(output_path, &result.encoded)
+    crate::fsutil::write_atomic(output_path, &result.encoded)
         .map_err(|e| PixelPatchError::path_io("write", output_path, e))?;
     Ok(result.report)
 }

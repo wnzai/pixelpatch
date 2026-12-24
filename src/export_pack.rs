@@ -458,7 +458,7 @@ pub fn write_export_pack_with_audit(
     }
     for item in &rendered.variants {
         let dest = output_dir.join(&item.summary.filename);
-        std::fs::write(&dest, &item.encoded)
+        crate::fsutil::write_atomic(&dest, &item.encoded)
             .map_err(|e| PixelPatchError::path_io("write", &dest, e))?;
     }
 
@@ -470,7 +470,7 @@ pub fn write_export_pack_with_audit(
             std::fs::create_dir_all(parent)
                 .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
         }
-        std::fs::write(sheet_path, sheet_bytes)
+        crate::fsutil::write_atomic(sheet_path, sheet_bytes)
             .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
         rendered.summary.contact_sheet_path = Some(sheet_path.display().to_string());
     }

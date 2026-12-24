@@ -204,8 +204,17 @@
     showToast._t = setTimeout(() => els.toast.classList.add("hidden"), 2400);
   }
 
+  // Browsers report a refused connection as a bare TypeError ("Failed to fetch",
+  // "Load failed", "NetworkError ..."). Explain what happened instead.
+  const SERVER_GONE_MESSAGE =
+    "Lost connection to the local PixelPatch server. Restart `pixelpatch serve` and reload this page. Nothing was saved or overwritten.";
+
+  function isNetworkFailure(msg) {
+    return /(^|: )(Failed to fetch|Load failed|NetworkError when attempting to fetch)/i.test(String(msg || ""));
+  }
+
   function showError(msg) {
-    els.errorBannerText.textContent = msg;
+    els.errorBannerText.textContent = isNetworkFailure(msg) ? SERVER_GONE_MESSAGE : msg;
     els.errorBanner.classList.remove("hidden");
   }
 

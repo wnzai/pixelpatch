@@ -4,6 +4,7 @@ pub mod contact_sheet;
 pub mod error;
 pub mod export_pack;
 pub mod fixture;
+pub mod fsutil;
 pub mod intent;
 pub mod metrics;
 pub mod ops;

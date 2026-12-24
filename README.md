@@ -166,6 +166,8 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - `suggest` accepts text either positionally or via `--prompt`. Use `--prompt` for natural language with `apply`, `batch` and `export-pack`.
 - Xiaohongshu 3:4 defaults to 1080×1440 and Douyin 9:16 to 1080×1920. Explicit dimensions take precedence, as in `小红书封面 3:4 宽720`.
 - `500k`, `0.5MB` and `1.5 MB` map to 500, 512 and 1536 KB. A size budget is a hard cap. Processing fails if it cannot be met.
+- `--save-recipe` stores pixel operations only. A size budget from `--target-kb` or the prompt is not saved, so pass `--target-kb` again when you reuse the recipe.
+- Outputs are written to a temporary file and renamed into place. A full disk, a permission error or Ctrl+C never leaves a partial file at the output path, and a failed `--overwrite` keeps the previous file.
 - A wholly unsupported edit fails at execution. `suggest` returns `unsupported_hints` for review. Conflicting formats and output extensions or overlapping image and recipe paths fail validation. Batch output to the input directory requires `--overwrite`. Recursive batches reject output subdirectories inside the input tree.
 
 **Local Studio HTTP API (`127.0.0.1`)**:

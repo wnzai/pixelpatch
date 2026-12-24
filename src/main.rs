@@ -811,8 +811,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
         println!(
-            "Batch complete: {}/{} succeeded ({} failed) in {:.2} ms",
-            summary.succeeded, summary.total_files, summary.failed, summary.total_duration_ms
+            "Batch complete: {} in {:.2} ms",
+            summary.counts_line(),
+            summary.total_duration_ms
         );
         println!(
             "  Total bytes: {} B -> {} B",
@@ -840,7 +841,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     }
 
     if summary.failed > 0 {
-        let first = summary.items.iter().find(|item| !item.ok).unwrap();
+        let first = summary
+            .items
+            .iter()
+            .find(|item| !item.ok && !item.skipped)
+            .unwrap();
         bail!(
             "batch completed with {} failed file(s), first failure: {} -> {}",
             summary.failed,

@@ -48,6 +48,25 @@ pub fn write_atomic(path: &Path, bytes: impl AsRef<[u8]>) -> io::Result<()> {
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+        return result;
     }
+    sync_parent_dir(path);
     result
 }
+
+/// Flushes the directory entry created by the rename so it survives a power
+/// loss. Best effort: some filesystems cannot fsync directories, and the file
+/// content itself is already on disk, so errors are ignored.
+#[cfg(unix)]
+fn sync_parent_dir(path: &Path) {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if let Ok(dir) = File::open(parent) {
+        let _ = dir.sync_all();
+    }
+}
+
+#[cfg(not(unix))]
+fn sync_parent_dir(_path: &Path) {}

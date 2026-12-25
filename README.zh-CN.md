@@ -12,7 +12,7 @@
 
 # AI 给配方，Rust 做像素。
 
-**毫秒级本地修图、电商白底方图、目标体积压缩与交付质检——macOS arm64 本地构建为 5.84 MiB 的单个原生二进制，零上传、零云账号、零 GPU 依赖。**
+**毫秒级本地修图、电商白底方图、目标体积压缩与交付质检——绝不重绘商品文字、零上传、无需下载数 GB 模型，macOS arm64 本地构建仅 5.84 MiB 的单二进制（内置 CLI + 浏览器工作台）。**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
@@ -21,17 +21,30 @@
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-0A0A0A.svg)](#支持平台与已知边界)
 [![Zero Upload](https://img.shields.io/badge/pixels-100%25%20localhost-0A0A0A.svg)](#隐私与安全边界)
 
-**[产品官网](https://wnzai.github.io/pixelpatch/?lang=zh)** · **[30 秒上手](#30-秒上手)** · **[真实前后对比墙](#真实前后对比墙纯-rust-实跑输出)** · **[实测性能](#实测性能与测法)** · **[常见问题](#常见问题-faq)** · **[English](README.md)**
+**[产品官网](https://wnzai.github.io/pixelpatch/?lang=zh)** · **[为什么不用生成式 AI？](#为什么不用生成式-ai-修图)** · **[30 秒上手](#30-秒上手)** · **[真实前后对比墙](#真实前后对比墙纯-rust-实跑输出)** · **[实测性能](#实测性能与测法)** · **[常见问题](#常见问题-faq)** · **[English](README.md)**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/mac-studio-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/mac-studio-light.png" />
-  <img alt="PixelPatch v0.4.7 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方建议、撤销重做历史与版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
+  <img alt="PixelPatch v0.4.7 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方历史与实时版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
 </picture>
 
-*`pixelpatch serve`（`v0.4.7`，1440px 桌面端）真实本地无头截屏，随浏览器偏好的亮暗配色自动切换：前后拖拽对比、显式 `SUGGESTED · UNAPPLIED` 中英文离线配方审阅、非破坏撤销重做历史与实时版本化 JSON 管线。*
+*`pixelpatch serve`（`v0.4.7`，1440px 桌面端）真实本地无头截屏，随 GitHub 亮暗主题自动切换：前后拖拽分屏对比、离线中英文配方管线、非破坏撤销重做历史与实时 `version: 1` JSON。*
 
-> **macOS arm64 本地构建 5.84 MiB** · **图片 100% 留在本机** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **`⌘V` 剪贴板粘贴** · **多尺寸导出包 / 联系表 / CI 质量门禁**
+> **macOS arm64 本地构建 5.84 MiB** · **0 字节上传** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **`⌘V` 剪贴板粘贴** · **多尺寸导出包 / 联系表 / CI 质量门禁**
+
+---
+
+## 为什么不用生成式 AI 修图？
+
+日常 90% 的交付修图需求——商品图去灰提亮、电商 `1080×1080` 白底方图、暗淡文档转清晰扫描、小红书 `3:4` 封面压到 `500KB` 以内——交给扩散模型重绘反而**越修越糟**。
+
+| 真实痛点 | 生成式 AI 修图 | PixelPatch（纯 Rust 引擎） |
+| --- | --- | --- |
+| **商品文字与细节** | 重绘像素，包装文字变形、Logo 扭曲、边缘发虚 | **确定性像素运算**——绝不重绘、绝不篡改任何文字与细节 |
+| **隐私与安全** | 原图上传第三方云端 GPU，存在泄密风险 | **0 字节上传**——100% 本机 `127.0.0.1` 内存处理，默认剥离 EXIF/GPS |
+| **体积与速度** | 动辄下载数 GB 模型权重、吃显卡、等数秒出图 | **5.84 MiB 单二进制**（macOS arm64），纯 CPU 毫秒级出图 |
+| **批量可复现性** | 每次抽卡结果不同，难以接入脚本与 CI 流水线 | **比特级可复现 `version: 1` JSON 配方**——同输入同配方逐字节一致 |
 
 ---
 
@@ -39,7 +52,11 @@
 
 在 `pixelpatch serve` 中直接按 `⌘V` 粘贴剪贴板图片（或拖入文件），输入中文 `去灰提亮，做成电商白底方图`，先审阅仅含 `pad_square`、不裁切商品边缘的 `SUGGESTED · UNAPPLIED` 建议配方，确认后由纯 Rust 确定性执行、分屏检查并一键导出——全程零字节离开 `127.0.0.1`：
 
-![PixelPatch v0.4.7 真实操作演示：⌘V 粘贴图片、输入去灰提亮做成电商白底方图、审阅不裁切白底方图配方建议、应用并分屏对比后导出](docs/studio-demo.webp)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/studio-demo-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/studio-demo.webp" />
+  <img alt="PixelPatch v0.4.7 真实操作演示：⌘V 粘贴图片、输入去灰提亮做成电商白底方图、审阅不裁切白底方图配方建议、应用并分屏对比后导出" src="docs/studio-demo.webp" width="100%" />
+</picture>
 
 ---
 
@@ -90,7 +107,7 @@ pixelpatch export-pack --input product.png --output-dir ./pack --template ecomme
 pixelpatch serve --port 0
 ```
 
-使用 `--port 0` 时，工作台会打印实际分配的端口。上例的 `product.png` 与手机截图使用同一张 1200×800 样图。实测 `xhs.jpg` 为 1080×1440，76,711 字节（74.9 KB，按 1 KB = 1024 字节计算）。
+使用 `--port 0` 时，工作台会打印实际分配的端口。在 `pixelpatch sample`（`1200×800`）上运行上述小红书命令会得到 `1080×1440`、`76,711` 字节（`74.9 KB`）的 JPEG，且工作台与 CLI 输出逐字节一致。
 
 ---
 
@@ -102,10 +119,10 @@ pixelpatch serve --port 0
 
 | 内置预设 | 核心处理管线 | 尺寸变化 | 体积变化 | 实测耗时 | CLI 命令 |
 | --- | --- | --- | --- | --- | --- |
-| `clean-product` | 自动色阶、+0.16 EV 提亮、微对比与边缘锐化 | `1200×800` | `250.6 KB → 274.8 KB` | **54.1 ms** | `pixelpatch apply -i in.png -o out.png --preset clean-product` |
-| `marketplace-square` | 色调清理 + 居中 `1080×1080` 纯白 `#FFFFFF` 8% 留白（不裁切商品边缘） | `1200×800 → 1080×1080` | `458.9 KB → 685.9 KB` | **59.6 ms** | `pixelpatch apply -i in.png -o out.png --preset marketplace-square` |
-| `document-scan` | 2.5% 色阶吸附纸白、Rec. 709 黑白、高对比与锐化 | `1200×800` | `505.9 KB → 701.0 KB` | **52.8 ms** | `pixelpatch apply -i in.png -o out.png --preset document-scan` |
-| `social-avatar` | 1:1 居中裁切、Lanczos3 缩放至 `512×512` 与通透度微调 | `1200×800 → 512×512` | `263.5 KB → 166.3 KB` (`-36.9%`) | **17.9 ms** | `pixelpatch apply -i in.png -o out.png --preset social-avatar` |
+| `clean-product` | 自动色阶、+0.16 EV 提亮、微对比与边缘锐化 | `1200×800` | `1203.8 KB → 2376.3 KB` | **60.8 ms** | `pixelpatch apply -i in.png -o out.png --preset clean-product` |
+| `marketplace-square` | 色调清理 + 居中 `1080×1080` 纯白 `#FFFFFF` 8% 留白（不裁切商品边缘） | `1200×800 → 1080×1080` | `1187.3 KB → 1107.4 KB`（`-6.7%`） | **61.7 ms** | `pixelpatch apply -i in.png -o out.png --preset marketplace-square` |
+| `document-scan` | 2.5% 色阶吸附纸白、Rec. 709 黑白、高对比与锐化 | `1200×800` | `571.6 KB → 705.2 KB` | **53.2 ms** | `pixelpatch apply -i in.png -o out.png --preset document-scan` |
+| `social-avatar` | 1:1 居中裁切、Lanczos3 缩放至 `512×512` 与通透度微调 | `1200×800 → 512×512` | `1180.9 KB → 566.7 KB`（`-52.0%`） | **21.4 ms** | `pixelpatch apply -i in.png -o out.png --preset social-avatar` |
 
 开箱即用的示例配方文件位于 [`examples/clean-product.json`](examples/clean-product.json)、[`examples/marketplace-square.json`](examples/marketplace-square.json)、[`examples/document-scan.json`](examples/document-scan.json) 与 [`examples/social-avatar.json`](examples/social-avatar.json)。
 
@@ -113,12 +130,12 @@ pixelpatch serve --port 0
 
 ## 移动端工作台、目标体积压缩与交付质量审计
 
-内嵌工作台完整适配 390px 移动端视口，与 CLI 共用同一套 Rust 引擎——覆盖分屏对比、社媒 3:4 裁切 + `<=500KB` 目标体积压缩（`小红书封面 3:4，压到 500KB 以内`）、多尺寸导出包、纯 Rust 联系表与质量审计门禁：
+内嵌工作台完整适配 `390px` 移动端视口，与 CLI 共用同一套 Rust 引擎——覆盖分屏对比、小红书 `3:4` 封面提亮去灰 + `<=500KB` 目标体积压缩（实测压至 `407.4 KB` / `-66.2%`）、多尺寸导出包、纯 Rust 联系表与 `PASS`/`WARN`/`FAIL` 质量审计门禁：
 
 <p align="center">
-  <img src="docs/iphone-compare.png" alt="PixelPatch v0.4.7 390px 移动端工作台前后分屏对比截图" width="265" />
+  <img src="docs/iphone-compare.png" alt="PixelPatch v0.4.7 390px 移动端工作台复古相机电商白底方图前后分屏对比截图" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.4.7 390px 移动端输入小红书封面 3:4 压到 500KB 以内的配方建议与 74.9 KB 实测压缩结果截图" width="265" />
+  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.4.7 390px 移动端小红书 3:4 封面修图前后对比与 407.4 KB（-66.2%）实测压缩结果截图" width="265" />
   &nbsp;&nbsp;
   <img src="docs/iphone-export.png" alt="PixelPatch v0.4.7 390px 移动端暗色模式多尺寸导出包、联系表与质量审计卡片截图" width="265" />
 </p>
@@ -128,7 +145,7 @@ pixelpatch serve --port 0
 
 <br />
 
-![PixelPatch v0.4.7 桌面端多尺寸导出包、纯 Rust 联系表与 PASS/WARN 质量审计卡片截图](docs/studio-batch-screenshot.png)
+![PixelPatch v0.4.7 桌面端多尺寸导出包、纯 Rust 联系表与 PASS/FAIL 质量审计卡片截图](docs/studio-batch-screenshot.png)
 
 </details>
 
@@ -142,11 +159,11 @@ pixelpatch serve --port 0
 | **目标体积压缩** | `apply` / `batch` 支持 `--target-kb <KB>`（也可由 `--prompt` 自动建议） | **Target Max Size (KB)** 与 JPEG 质量控制；`/api/process`、`/api/batch` 支持 `target_kb` | 纯 Rust JPEG 质量二分搜索，必要时按比例降分辨率达标 |
 | **EXIF 自动旋正与剥离** | 解码自动按 EXIF Orientation（1–8）旋正；默认剥离 EXIF/GPS/IPTC/PNG 文本块 | 上传或粘贴即自动旋正；遥测栏实时显示 `METADATA: Stripped` | 手机竖拍照片不再倒转，同时彻底移除隐私定位信息 |
 | **多比例裁切与留白** | `--center-crop` 支持 `1:1`、`3:4`、`4:5`、`4:3`、`3:2`、`2:3`、`16:9`、`9:16` 与 `--pad-square` | Aspect Crop 下拉内置 `3:4 Xiaohongshu`、`9:16 Vertical`、`3:2`、`2:3` 等 | 全链路保留透明通道；不支持的扩展名显式报错不静默吞错 |
-| **多尺寸导出包** | `export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` | **Export Pack & Audit** 视图一键生成与下载各规格 | 主配方只执行一次，确定性派生全套交付尺寸 |
+| **多尺寸导出包** | `export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` | 全宽 **Export Pack & Audit** 视图一键生成与下载各规格 | 主配方只执行一次，确定性派生全套交付尺寸 |
 | **交付质量审计门禁** | `audit` 及内联 `--audit-profile`、`--max-kb`、`--audit-report`、`--fail-on warn\|fail` | 实时 `PASS`/`WARN`/`FAIL` 卡片、异常筛选、下载 Audit JSON | 纯 Rust 检测过度放大、体积预算、最小分辨率、裁切与 EXIF/XMP/PNG 文本块 |
 | **可视化联系表** | `contact-sheet` 及 `batch` / `export-pack` 的 `--contact-sheet` | 在 Export Pack 与 Batch 视图实时渲染并可下载 PNG | 纯 Rust 网格排版，零外部字体或网络请求 |
-| **便捷输入与批处理** | `batch --input-dir ... --output-dir ... [--recursive] [--target-kb <KB>]` | 拖图、选文件、全局 **`⌘V` / `Ctrl+V` 剪贴板粘贴**、本地多文件批处理（≤24 张/次） | CLI 防误覆盖保护；Web 端纯内存无状态 |
-| **中英文离线意图解析** | `suggest "..." --json` / `suggest --prompt "..." --json`（按需输出 `suggested_target_kb`、`suggested_format`、`unsupported_hints`） | 顶部 `⌘K` 意图栏，显式区分 `SUGGESTED · UNAPPLIED` 与诚实 `unsupported_hints` 提示 | 默认 100% 离线规则；可选仅传文本的 OpenAI/Ollama 接口 |
+| **便捷输入与批处理** | `batch --input-dir ... --output-dir ... [--recursive] [--target-kb <KB>]` | 拖图、选文件、全局 **`⌘V` / `Ctrl+V` 剪贴板粘贴**、本地多文件批处理（≤24 张/次） | 原子写入与断点续跑；Web 端纯内存无状态 |
+| **中英文离线意图解析** | `suggest "..." --json` / `suggest --prompt "..." --json` | 顶部 `⌘K` 意图栏，显式区分 `SUGGESTED · UNAPPLIED` 与诚实 `unsupported_hints` 提示 | 默认 100% 离线规则；可选仅传文本的 OpenAI/Ollama 接口 |
 
 ### CLI 与 API 速查（`v0.4.7`）
 
@@ -158,20 +175,21 @@ pixelpatch batch --input-dir ./raw --output-dir ./dist --preset clean-product --
 # 社媒 / 摄影比例裁切（1:1、3:4、4:5、4:3、3:2、2:3、16:9、9:16）与电商白底方图
 pixelpatch apply -i photo.jpg -o cover.jpg --center-crop 3:4 --target-kb 500
 pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
-
-# 严格输入与行为边界：
-# - --recipe、--preset、--prompt 三者互斥，同时传入会立即报错提示
-# - 不支持的输入/输出文件扩展名会显式报错，绝不静默误转格式
-# - 手机 JPEG 的 EXIF 方向信息在解码阶段自动旋正，再执行裁切与像素运算
 ```
 
-- `suggest` 可直接接收文字或使用 `--prompt`，二者选一。`apply`、`batch` 和 `export-pack` 接收文字时仍需 `--prompt`。
-- 小红书 3:4 默认 1080×1440，抖音 9:16 默认 1080×1920。显式指定尺寸优先，例如 `小红书封面 3:4 宽720`。
-- `500k`、`0.5MB`、`1.5 MB` 分别对应 500、512、1536 KB。预算是硬上限，无法满足时会报错。
-- `--save-recipe` 只保存像素操作，不保存 `--target-kb` 或提示词里的体积上限。复用配方时请再传一次 `--target-kb`。
-- 输出先写入临时文件，再重命名到目标路径。磁盘写满、无写权限或按 Ctrl+C 都不会在输出路径留下半成品；`--overwrite` 失败时保留原来的文件。
-- 重跑 `batch` 时，已存在的输出会被跳过，记为 skipped 而不是 failed，例如 `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`。只要没有真正失败的文件，退出码就是 0。被跳过的输出仍会只读审计，`--fail-on` 门禁每次都按磁盘上的实际文件判定。批处理被中断时，已完成的文件都是完整的并会保留，正在处理的文件不会留下半成品。重跑同一条命令即可继续。
-- 完全不支持的指令会在执行时失败。`suggest` 仍返回 `unsupported_hints` 供审阅。格式与输出后缀冲突，或图片与配方路径冲突时会报错。批处理写回输入目录须显式传入 `--overwrite`。递归批处理禁止将输出目录设为输入目录的子目录。
+<details>
+<summary><strong>行为边界、容错细节与本地 Studio HTTP API（<code>127.0.0.1</code>）</strong></summary>
+
+- **提示词与默认尺寸**：`suggest` 可直接接收文字或使用 `--prompt`，`apply`、`batch` 和 `export-pack` 需用 `--prompt`；`--recipe`、`--preset`、`--prompt` 三者互斥。小红书 `3:4` 默认 `1080×1440`，抖音 `9:16` 默认 `1080×1920`，显式指定尺寸优先（如 `小红书封面 3:4 宽720`）。
+- **硬性体积预算**：`500k`、`0.5MB`、`1.5 MB` 分别对应 `500`、`512`、`1536` KB；预算是硬上限，无法满足时会报错。`--save-recipe` 只保存像素操作，不保存 `--target-kb`，复用配方时请再次传入。
+- **原子写入与断点续跑**：输出先写临时文件再原子重命名，磁盘满、无权限或 `Ctrl+C` 均不留半成品，`--overwrite` 失败保留原文件。重跑 `batch` 自动跳过已存在输出（`5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`）且仍对跳过文件做只读审计以执行 `--fail-on` 门禁。
+- **严格校验**：手机 JPEG EXIF 方向（`1–8`）在解码阶段自动旋正。完全不支持的指令在执行时报错（`suggest` 返回 `unsupported_hints`）。格式与后缀冲突、图片与配方路径冲突、未传 `--overwrite` 写回输入目录、递归模式输出到输入子目录均会显式报错。
+- **本地 Studio HTTP API（`127.0.0.1`）**：
+  - `POST /api/suggest`：返回 `recipe`、`status: "suggested_not_applied"`、`confidence`、`rationale`、`suggested_target_kb`、`suggested_format` 与 `unsupported_hints`（按需）。
+  - `POST /api/process` 与 `POST /api/batch`：支持 multipart 字段 `target_kb`（`1..=50000`）、`quality`（`1..=100`）、`format`（`png|jpeg|webp`）与严格校验的 `recipe` JSON（拼错字段如 `"radus"` 直接报错）。
+  - 所有 `POST /api/*` 仅接受 Studio 页面本身或不带 `Origin` 的客户端（`curl`、脚本），其他来源（含 `127.0.0.1` 其他端口）返回 HTTP `403`。
+
+</details>
 
 <details>
 <summary><strong>全部 CLI 参数</strong>（与 <code>pixelpatch &lt;命令&gt; --help</code> 一致）</summary>
@@ -185,11 +203,6 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 </details>
 
-**本地 Studio HTTP API（`127.0.0.1`）**：
-- `POST /api/suggest`：返回 `recipe`、`status: "suggested_not_applied"`、`confidence`、`rationale`、`suggested_target_kb`、`suggested_format` 与 `unsupported_hints`（按需返回）。
-- `POST /api/process` 与 `POST /api/batch`：支持 multipart 字段 `target_kb`（`1..=50000`）、`quality`（`1..=100`）、`format`（`png|jpeg|webp`）与 `recipe` JSON。
-- 所有 `POST /api/*` 请求只接受 Studio 页面本身，或不带 `Origin` 头的客户端（curl、脚本）。来自其他来源的页面（包括 `127.0.0.1` 的其他端口）会收到 HTTP 403。配方 JSON 严格校验：未知或拼错的字段（如 `"radus"`）会直接报错，不会被忽略。
-
 ---
 
 ## 实测性能与测法
@@ -197,7 +210,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.100.1`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.4.7`）：
 
 - **本地二进制体积**为 **5.84 MiB**（6,123,872 字节），按上述构建产物的文件大小计量。
-- **测量方法**：每个用例先执行 1 次预热，再连续实测 **5 次取中位数**；测试输入均由 `pixelpatch sample` 确定性生成。总耗时包含进程启动、PNG 解码、像素处理、SSIM+PSNR 指标计算、审计检查与编码写盘；峰值常驻内存（Peak RSS）通过 `/usr/bin/time -l` 读取 `maximum resident set size`。 内部耗时取报告的 `total_duration_ms` 中位数，独立审计无此字段。
+- **测量方法**：每个用例先执行 1 次预热，再连续实测 **5 次取中位数**；测试输入均由 `pixelpatch sample` 确定性生成。总耗时包含进程启动、PNG 解码、像素处理、SSIM+PSNR 指标计算、审计检查与编码写盘；峰值常驻内存（Peak RSS）通过 `/usr/bin/time -l` 读取 `maximum resident set size`。内部耗时取报告的 `total_duration_ms` 中位数，独立审计无此字段。
 
 | 测试负载 | 输入 → 输出 | 体积变化 | 中位总耗时 | 内部耗时中位数 | 峰值内存 (RSS) |
 | --- | --- | --- | --- | --- | --- |
@@ -220,19 +233,17 @@ python3 scripts/benchmark.py
 
 ## 隐私与安全边界
 
-- **图片零上传**：所有解码、EXIF 旋正、像素变换、目标体积压缩、质量审计与编码都在本机 Rust 内存中完成。`pixelpatch serve` 默认只绑定 `127.0.0.1` 且服务端无持久化状态。 回环监听拒绝外部 `Host`，防止 DNS 重绑定。 来自其他来源（包括本机其他端口）的写操作请求会被拒绝，防止 CSRF。显式绑定非回环地址会提示网络可达。
-- **跨域写请求与负载**：Studio 会以 HTTP 403 拒绝来自其他来源的写请求（`POST /api/*`），包括 `127.0.0.1` 其他端口上的页面。服务繁忙时图片任务会排队，同时最多运行 2 个，大量大图请求会等待而不会耗尽内存。
-- **元数据**默认剥离。只有同格式原样透传时，`--keep-metadata` 才能保留元数据。重新编码时会发出警告。
+- **图片零上传**：所有解码、EXIF 旋正、像素变换、目标体积压缩、质量审计与编码都在本机 Rust 内存中完成。`pixelpatch serve` 默认只绑定 `127.0.0.1` 且服务端无持久化状态，回环监听拒绝外部 `Host`（防 DNS 重绑定），跨域 `POST /api/*` 返回 HTTP `403`（防 CSRF），并发任务上限 2 个以稳控峰值内存。
+- **元数据**默认剥离；仅同格式原样透传时 `--keep-metadata` 才能保留元数据，重新编码时会发出警告。
 - **可选纯文本 AI 端点**：如主动配置 `PIXELPATCH_AI_URL`（支持本地 Ollama 或任意 OpenAI 兼容接口），仅发送自然语言提示词与可选宽高数字，**绝不发送图像像素**，出错自动回退至离线规则。
 - **SHA-256 校验**：每个 GitHub Release 均附带独立 `.sha256` 与汇总 `checksums.txt`。
 
 ## 支持平台与已知边界
 
 - **预编译目标**：`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`（社区未签名二进制，通过 SHA-256 校验；也支持 `cargo install` 从源码编译）。
-- **输入格式**：PNG、JPEG、WebP、BMP、GIF。不解码 HEIC/HEIF 与 AVIF（iPhone 默认格式），会报错并提示先转成 JPEG；`batch` 会把它们计为失败，不会悄悄忽略。超过 2 亿像素（例如 20000×20000）的图片会在解码前被拒绝，并提示先缩小，避免体积很小但高度压缩的文件耗尽内存。
-- **WebP 无损模式**：为保持零 C 依赖编译，当前 WebP 编码使用纯 Rust `image-webp` 无损模式。 动图重新编码时只处理首帧并提示。
-- **浏览器批处理上限**：Web 端 `/api/batch` 与 `/api/audit` 单次上限 24 张；海量目录请使用 `pixelpatch batch` 或 `pixelpatch audit` CLI。
-- **不吹牛的诚实能力边界（`unsupported_hints`）**：不包含 AI 人像抠图、证件照换底色、文生图/重绘、图层蒙版或 PSD 编辑。当用户输入 `证件照换蓝底` 等超出确定性引擎范围的需求时，PixelPatch 会直接给出 `unsupported_hints` 诚实提示并禁用应用按钮，绝不胡改像素：
+- **输入格式**：PNG、JPEG、WebP、BMP、GIF。HEIC/HEIF 与 AVIF 会明确报错并给出转 JPEG 命令（`batch` 计为失败而非静默跳过）。超过 2 亿像素的图片在解码前被拒绝以保护内存。
+- **WebP 与动图**：纯 Rust `image-webp` 无损导出保持零 C 依赖；动图重新编码仅处理首帧并提示。Web 端 `/api/batch` 与 `/api/audit` 单次上限 24 张（海量目录请使用 CLI）。
+- **不吹牛的诚实能力边界（`unsupported_hints`）**：不包含 AI 人像抠图、证件照换底色、文生图/重绘、图层蒙版或 PSD 编辑。输入 `证件照换蓝底` 会直接返回 `unsupported_hints` 并禁用应用按钮，绝不胡改像素：
 
 ![PixelPatch v0.4.7 工作台输入证件照换蓝底时展示 unsupported_hints 诚实提示，明确说明不含 AI 人像分割模型且不改动原图](docs/studio-unsupported-hint.png)
 
@@ -257,7 +268,7 @@ python3 scripts/benchmark.py
 <details>
 <summary><strong><code>--target-kb</code> 是怎么把图片精准压到指定 KB 以内的？</strong></summary>
 
-输出 JPEG 时，纯 Rust 引擎会对 JPEG 质量（`1..=100`）做确定性二分搜索，优先在体积预算内保留最高画质；若仅靠质量无法压进目标体积，再按比例安全缩放。输出无损 PNG/WebP 时则在保持无损编码前提下按需等比缩小。 如果缩至 1×1 仍超出预算，命令会报错。
+输出 JPEG 时，纯 Rust 引擎会对 JPEG 质量（`1..=100`）做确定性二分搜索，优先在体积预算内保留最高画质；若仅靠质量无法压进目标体积，再按比例安全缩放。输出无损 PNG/WebP 时则在保持无损编码前提下按需等比缩小。如果缩至 1×1 仍超出预算，命令会报错。
 
 </details>
 

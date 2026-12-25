@@ -44,7 +44,7 @@
         <span class="version-pill" id="versionPill">v0.4.7</span>
         <span class="local-pill" title="All pixels stay on localhost; nothing is uploaded.">
           <i class="status-dot" aria-hidden="true"></i>
-          LOCAL · ZERO UPLOAD
+          LOCALHOST
         </span>
       </div>
 
@@ -87,10 +87,12 @@
           </button>
         </div>
 
+        <span class="topbar-sep" aria-hidden="true"></span>
         <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" hidden />
         <input type="file" id="recipeFileInput" accept="application/json,.json" hidden />
         <button type="button" class="btn-ghost" id="sampleBtn" aria-label="Load deterministic studio sample image">Sample</button>
-        <button type="button" class="btn-secondary" id="openFileBtn" aria-label="Open local image file">Open</button>
+        <button type="button" class="btn-ghost" id="openFileBtn" aria-label="Open local image file">Open</button>
+        <span class="topbar-sep" aria-hidden="true"></span>
         <div class="export-combo">
           <select id="exportFormat" aria-label="Export output format">
             <option value="png">PNG</option>
@@ -143,7 +145,7 @@
     </section>
 
     <!-- Main 2-Zone Asymmetric Workbench (Dominant Canvas + Focused Tabbed Inspector) -->
-    <main class="workbench">
+    <main class="workbench" id="workbench">
       <!-- Left Primary Canvas / Multi-Size, Batch & Quality Audit Zone -->
       <section class="stage" id="dropStage" aria-label="Image studio workspace">
         <div class="stage-toolbar">

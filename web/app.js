@@ -55,6 +55,7 @@
 
   const els = {
     versionPill: document.getElementById("versionPill"),
+    workbench: document.getElementById("workbench"),
     intentForm: document.getElementById("intentForm"),
     intentInput: document.getElementById("intentInput"),
     aiSettingsBtn: document.getElementById("aiSettingsBtn"),
@@ -349,6 +350,7 @@
       b.classList.toggle("active", active);
       b.setAttribute("aria-selected", active ? "true" : "false");
     });
+    els.workbench.classList.toggle("surface-batch-active", surface === "batch");
     els.surfaceSingle.classList.toggle("hidden", surface !== "single");
     els.surfaceBatch.classList.toggle("hidden", surface !== "batch");
     els.viewModesBar.classList.toggle("hidden", surface !== "single");
@@ -410,8 +412,10 @@
         renderPipeline();
         await runProcess();
       }
-      els.intentInput.value = "清理产品图，提亮，稍微锐化，导出 1200px";
-      await requestSuggestion(els.intentInput.value);
+      if (params.get("suggest") === "1") {
+        els.intentInput.value = "去灰提亮，做成电商白底方图";
+        await requestSuggestion(els.intentInput.value);
+      }
       if (params.get("tab")) {
         setInspectorTab(params.get("tab"));
       }

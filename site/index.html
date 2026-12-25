@@ -30,7 +30,8 @@
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
-  <link rel="preload" as="image" href="assets/studio-demo.webp" media="(min-width: 961px)" fetchpriority="high" />
+  <link rel="preload" as="image" href="assets/studio-demo.webp" media="(min-width: 961px) and (prefers-color-scheme: light)" fetchpriority="high" />
+  <link rel="preload" as="image" href="assets/studio-demo-dark.webp" media="(min-width: 961px) and (prefers-color-scheme: dark)" fetchpriority="high" />
   <link rel="stylesheet" href="styles.css" />
   <script>
     (function(){try{var p=new URLSearchParams(location.search);var t=p.get("theme")||localStorage.getItem("pixelpatch_theme")||(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light");if(t==="dark"||t==="light")document.documentElement.setAttribute("data-theme",t);var l=p.get("lang")||localStorage.getItem("pixelpatch_lang")||((navigator.language||"").toLowerCase().startsWith("zh")?"zh":"en");if(l==="zh")document.documentElement.lang="zh-CN";}catch(e){}})();
@@ -229,11 +230,12 @@
               src="assets/studio-demo.webp"
               width="1120"
               height="690"
-              loading="lazy"
+              loading="eager"
               fetchpriority="high"
               decoding="async"
               alt="Real PixelPatch v0.4.7 studio workflow: paste via Cmd+V, type Chinese intent to dehaze and create a white-padded square without cropping, review suggestion, apply in Rust, and export"
             />
+            <script>(function(){try{if(document.documentElement.getAttribute("data-theme")==="dark"){document.getElementById("heroShotImg").src="assets/studio-demo-dark.webp";}}catch(e){}})();</script>
           </div>
           <figcaption class="frame-caption" id="heroShotCaption">
             Real recording of <code>pixelpatch serve</code> (v0.4.7): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.
@@ -284,28 +286,28 @@
               <button type="button" class="preset-card active" data-compare="marketplace-square" aria-pressed="true">
                 <div class="preset-card-top">
                   <code>marketplace-square</code>
-                  <span class="preset-ms">59.6 ms</span>
+                  <span class="preset-ms">61.7 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.mktDesc">1080×1080 white padded catalog square without cropping product edges</span>
               </button>
               <button type="button" class="preset-card" data-compare="clean-product" aria-pressed="false">
                 <div class="preset-card-top">
                   <code>clean-product</code>
-                  <span class="preset-ms">54.1 ms</span>
+                  <span class="preset-ms">60.8 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.cleanDesc">Auto-level, +0.16 EV lift, crisp micro-contrast &amp; unsharp mask</span>
               </button>
               <button type="button" class="preset-card" data-compare="document-scan" aria-pressed="false">
                 <div class="preset-card-top">
                   <code>document-scan</code>
-                  <span class="preset-ms">52.8 ms</span>
+                  <span class="preset-ms">53.2 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.docDesc">High-legibility monochrome scan cleanup for dim paper photos</span>
               </button>
               <button type="button" class="preset-card" data-compare="social-avatar" aria-pressed="false">
                 <div class="preset-card-top">
                   <code>social-avatar</code>
-                  <span class="preset-ms">17.9 ms</span>
+                  <span class="preset-ms">21.4 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.avatarDesc">1:1 center-crop &amp; Lanczos3 512px resize with tonal polish</span>
               </button>
@@ -319,11 +321,11 @@
                 </div>
                 <div>
                   <span class="tel-k" data-i18n="compare.size">Size Delta</span>
-                  <strong class="tel-v" id="compareSize">458.9 KB → 685.9 KB</strong>
+                  <strong class="tel-v" id="compareSize">1187.3 KB → 1107.4 KB (-6.7%)</strong>
                 </div>
                 <div>
                   <span class="tel-k" data-i18n="compare.time">Rust time</span>
-                  <strong class="tel-v" id="compareTime">59.6 ms</strong>
+                  <strong class="tel-v" id="compareTime">61.7 ms</strong>
                 </div>
               </div>
               <div class="tel-cmd">
@@ -372,8 +374,8 @@
             <figcaption data-i18n="devices.phoneCompare">390px Mobile · Split Compare &amp; Telemetry</figcaption>
           </figure>
           <figure class="phone-card">
-            <img src="assets/iphone-xhs-targetkb.png" width="940" height="1920" alt="PixelPatch v0.4.7 390px mobile studio showing a 1080×1440 Xiaohongshu cover at 74.9 KB and the 500 KB compression suggestion inside an iPhone frame" loading="lazy" decoding="async" />
-            <figcaption data-i18n="devices.phoneXhs">3:4 · 1080×1440 · 74.9 KB JPEG</figcaption>
+            <img src="assets/iphone-xhs-targetkb.png" width="940" height="1920" alt="PixelPatch v0.4.7 390px mobile studio showing a 1080×1440 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB cap inside an iPhone frame" loading="lazy" decoding="async" />
+            <figcaption data-i18n="devices.phoneXhs">3:4 · 1080×1440 · 407.4 KB (-66.2%)</figcaption>
           </figure>
           <figure class="phone-card">
             <img src="assets/iphone-export.png" width="940" height="1920" alt="PixelPatch v0.4.7 390px mobile studio dark mode showing export pack contact sheet and quality audit cards inside an iPhone frame" loading="lazy" decoding="async" />

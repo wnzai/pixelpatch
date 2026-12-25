@@ -9,7 +9,7 @@
  *  4. Honest unsupported_hints capture ("证件照换蓝底") -> docs/studio-unsupported-hint.png
  *  5. Real before/after preset comparison pairs (4 presets) -> site/assets/compare/*.png
  *     and compact 2x2 showcase wall -> docs/presets-before-after.png
- *  6. Real Studio interactive workflow animated WebP (<=3MB, Cmd+V paste + no-crop pad_square) -> docs/studio-demo.webp
+ *  6. Real Studio interactive workflow animated WebPs (light & dark, <=3MB) -> docs/studio-demo.webp, docs/studio-demo-dark.webp
  *  7. Refreshed 1200x630 OG preview card -> site/assets/og-preview.png
  *
  * All "After" images are genuine unmodified outputs of `./target/release/pixelpatch apply`.
@@ -104,7 +104,8 @@ function fmtKb(bytes) {
 }
 
 // ---------------------------------------------------------------------------
-// 1. Deterministic zero-copyright studio fixtures (for real preset comparisons)
+// 1. Deterministic zero-copyright photographic-grade studio fixtures
+//    (pure local Canvas 2D + SVG lighting & fine optical sensor grain)
 // ---------------------------------------------------------------------------
 
 async function renderHtmlFixture(browser, html, width, height, outPath) {
@@ -113,183 +114,794 @@ async function renderHtmlFixture(browser, html, width, height, outPath) {
     deviceScaleFactor: 1,
   });
   await page.setContent(html, { waitUntil: "load" });
+  await page.waitForTimeout(80);
   await page.screenshot({ path: outPath, type: "png" });
   await page.close();
 }
 
-function buildProductFixtureHtml() {
-  // Dim, slightly underexposed studio tabletop shot of a minimalist matte-black camera lens & metallic dial
+function buildSerumBottleFixtureHtml() {
+  // High-detail luxury botanical glass serum bottle + travertine stone plinth
+  // Shot slightly flat/hazy like an unprocessed RAW studio capture so `clean-product` visibly lifts & sharpens it.
+  return `<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { width: 1200px; height: 800px; overflow: hidden; background: #8e96a1; }
+  canvas { display: block; width: 1200px; height: 800px; }
+</style></head><body>
+<canvas id="c" width="1200" height="800"></canvas>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
+
+// Deterministic PRNG for authentic micro-grain & stone texture
+let seed = 42107;
+function rand() {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
+
+// 1. Studio cyclorama backdrop (cool muted studio slate with diagonal window key-light)
+const bg = ctx.createLinearGradient(0, 0, 1200, 800);
+bg.addColorStop(0, "#aeb6c0");
+bg.addColorStop(0.45, "#949da8");
+bg.addColorStop(1, "#6f7783");
+ctx.fillStyle = bg;
+ctx.fillRect(0, 0, 1200, 800);
+
+// Soft diagonal architectural window gobo light across back wall
+ctx.save();
+const beam = ctx.createLinearGradient(120, 40, 880, 560);
+beam.addColorStop(0, "rgba(232, 238, 245, 0.28)");
+beam.addColorStop(0.55, "rgba(220, 227, 235, 0.08)");
+beam.addColorStop(1, "rgba(40, 46, 56, 0.14)");
+ctx.fillStyle = beam;
+ctx.beginPath();
+ctx.moveTo(0, 0); ctx.lineTo(740, 0); ctx.lineTo(1060, 560); ctx.lineTo(140, 560);
+ctx.closePath();
+ctx.fill();
+ctx.restore();
+
+// Soft ambient studio light pool behind bottle
+const glow = ctx.createRadialGradient(570, 340, 30, 570, 340, 420);
+glow.addColorStop(0, "rgba(238, 243, 248, 0.34)");
+glow.addColorStop(0.6, "rgba(185, 194, 205, 0.08)");
+glow.addColorStop(1, "rgba(50, 56, 66, 0)");
+ctx.fillStyle = glow;
+ctx.fillRect(0, 0, 1200, 800);
+
+// 2. Studio tabletop sweep
+const tableY = 555;
+const tbl = ctx.createLinearGradient(0, tableY, 0, 800);
+tbl.addColorStop(0, "#858d98");
+tbl.addColorStop(0.35, "#777f8a");
+tbl.addColorStop(1, "#5d6570");
+ctx.fillStyle = tbl;
+ctx.fillRect(0, tableY, 1200, 800 - tableY);
+
+// Horizon bounce reflection
+const hGrad = ctx.createLinearGradient(0, tableY - 4, 0, tableY + 12);
+hGrad.addColorStop(0, "rgba(215, 222, 232, 0)");
+hGrad.addColorStop(0.5, "rgba(215, 222, 232, 0.22)");
+hGrad.addColorStop(1, "rgba(55, 62, 72, 0)");
+ctx.fillStyle = hGrad;
+ctx.fillRect(0, tableY - 4, 1200, 16);
+
+// 3. Secondary architectural ceramic stone block (back-right depth prop)
+ctx.save();
+// Shadow of right plinth
+ctx.fillStyle = "rgba(24, 28, 36, 0.26)";
+ctx.filter = "blur(16px)";
+ctx.beginPath();
+ctx.ellipse(840, 620, 165, 28, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "none";
+
+const blockGrad = ctx.createLinearGradient(690, 410, 955, 620);
+blockGrad.addColorStop(0, "#b8bec6");
+blockGrad.addColorStop(0.6, "#9da4ae");
+blockGrad.addColorStop(1, "#7d8490");
+ctx.fillStyle = blockGrad;
+ctx.fillRect(710, 420, 235, 198);
+// Top bevel of stone block
+const blockTop = ctx.createLinearGradient(710, 400, 945, 424);
+blockTop.addColorStop(0, "#cdd3db");
+blockTop.addColorStop(1, "#aeb5bf");
+ctx.fillStyle = blockTop;
+ctx.beginPath();
+ctx.moveTo(710, 420); ctx.lineTo(742, 396); ctx.lineTo(968, 396); ctx.lineTo(945, 420);
+ctx.closePath();
+ctx.fill();
+// Right shadowed side of stone block
+ctx.fillStyle = "#6c737f";
+ctx.beginPath();
+ctx.moveTo(945, 420); ctx.lineTo(968, 396); ctx.lineTo(968, 592); ctx.lineTo(945, 618);
+ctx.closePath();
+ctx.fill();
+ctx.restore();
+
+// 4. Primary round matte-ceramic plinth under the serum bottle
+ctx.save();
+// Cast shadow on tabletop (long soft key-light shadow to the right)
+ctx.fillStyle = "rgba(20, 24, 32, 0.42)";
+ctx.filter = "blur(20px)";
+ctx.beginPath();
+ctx.ellipse(615, 650, 248, 38, 0.02, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "blur(6px)";
+ctx.fillStyle = "rgba(18, 22, 28, 0.45)";
+ctx.beginPath();
+ctx.ellipse(542, 646, 178, 24, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "none";
+
+// Plinth cylinder side
+const plSide = ctx.createLinearGradient(358, 590, 722, 590);
+plSide.addColorStop(0, "#c8ced6");
+plSide.addColorStop(0.28, "#dde2e8");
+plSide.addColorStop(0.68, "#a6adb8");
+plSide.addColorStop(1, "#7a828e");
+ctx.fillStyle = plSide;
+ctx.beginPath();
+ctx.moveTo(358, 592);
+ctx.lineTo(358, 634);
+ctx.ellipse(540, 634, 182, 26, 0, Math.PI, 0, true);
+ctx.lineTo(722, 592);
+ctx.closePath();
+ctx.fill();
+
+// Plinth top face
+const plTop = ctx.createRadialGradient(485, 582, 20, 540, 592, 195);
+plTop.addColorStop(0, "#e5e9ee");
+plTop.addColorStop(0.7, "#c6ccd5");
+plTop.addColorStop(1, "#a7aeb9");
+ctx.fillStyle = plTop;
+ctx.beginPath();
+ctx.ellipse(540, 592, 182, 26, 0, 0, Math.PI * 2);
+ctx.fill();
+
+// Subtle travertine pores on plinth
+for (let i = 0; i < 120; i++) {
+  const px = 365 + rand() * 350;
+  const py = 594 + rand() * 56;
+  ctx.fillStyle = rand() > 0.5 ? "rgba(70,76,86,0.08)" : "rgba(255,255,255,0.09)";
+  ctx.fillRect(px, py, 2 + rand() * 8, 1 + rand() * 2);
+}
+ctx.restore();
+
+// 5. Realistic bottle contact shadow + amber glass caustic glow on plinth
+ctx.save();
+ctx.filter = "blur(12px)";
+ctx.fillStyle = "rgba(18, 22, 30, 0.56)";
+ctx.beginPath();
+ctx.ellipse(575, 594, 118, 18, 0, 0, Math.PI * 2);
+ctx.fill();
+// Amber caustic refraction transmitted through the glass serum!
+ctx.fillStyle = "rgba(196, 134, 72, 0.36)";
+ctx.beginPath();
+ctx.ellipse(638, 596, 62, 11, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "none";
+ctx.restore();
+
+// 6. Luxury Glass Serum Bottle (centered at x=540, sitting on plinth y=592)
+ctx.save();
+function bottlePath(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r + 24);
+  ctx.lineTo(x + w, y + h - 22);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - 24, y + h);
+  ctx.lineTo(x + 24, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - 22);
+  ctx.lineTo(x, y + r + 24);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+const bx = 432, by = 248, bw = 216, bh = 342;
+
+// Thick glass outer shell
+bottlePath(bx, by, bw, bh, 46);
+const glassOuter = ctx.createLinearGradient(bx, by, bx + bw, by);
+glassOuter.addColorStop(0, "#3b2c22");
+glassOuter.addColorStop(0.08, "#8e6c51");
+glassOuter.addColorStop(0.18, "#c79e78");
+glassOuter.addColorStop(0.32, "#734a2d");
+glassOuter.addColorStop(0.58, "#4c2f1d");
+glassOuter.addColorStop(0.84, "#2d1c12");
+glassOuter.addColorStop(0.94, "#7e5d43");
+glassOuter.addColorStop(1, "#2a1b13");
+ctx.fillStyle = glassOuter;
+ctx.fill();
+
+// Clip inside bottle for internal liquid, thick glass base & specular highlights
+ctx.save();
+bottlePath(bx, by, bw, bh, 46);
+ctx.clip();
+
+// Golden amber botanical liquid glow inside bottle
+const liquid = ctx.createRadialGradient(505, 430, 18, 530, 440, 165);
+liquid.addColorStop(0, "rgba(232, 164, 92, 0.72)");
+liquid.addColorStop(0.5, "rgba(158, 92, 42, 0.45)");
+liquid.addColorStop(1, "rgba(32, 18, 10, 0.55)");
+ctx.fillStyle = liquid;
+ctx.fillRect(bx + 12, by + 48, bw - 24, bh - 82);
+
+// Liquid meniscus surface curve
+ctx.strokeStyle = "rgba(248, 214, 166, 0.55)";
+ctx.lineWidth = 2.5;
+ctx.beginPath();
+ctx.ellipse(540, by + 56, 86, 9, 0, 0, Math.PI * 2);
+ctx.stroke();
+
+// Thick heavy crystal base refraction
+const baseGlass = ctx.createLinearGradient(bx, by + bh - 44, bx, by + bh);
+baseGlass.addColorStop(0, "rgba(255, 224, 184, 0.12)");
+baseGlass.addColorStop(0.35, "rgba(24, 15, 10, 0.65)");
+baseGlass.addColorStop(0.75, "rgba(218, 178, 134, 0.48)");
+baseGlass.addColorStop(1, "rgba(22, 14, 9, 0.85)");
+ctx.fillStyle = baseGlass;
+ctx.fillRect(bx, by + bh - 44, bw, 44);
+
+// Crisp left studio softbox specular reflection strip
+const specL = ctx.createLinearGradient(bx + 14, by, bx + 42, by);
+specL.addColorStop(0, "rgba(255, 255, 255, 0)");
+specL.addColorStop(0.35, "rgba(248, 251, 255, 0.58)");
+specL.addColorStop(0.65, "rgba(248, 251, 255, 0.25)");
+specL.addColorStop(1, "rgba(255, 255, 255, 0)");
+ctx.fillStyle = specL;
+ctx.fillRect(bx + 14, by + 26, 28, bh - 56);
+
+// Subtle right rim reflection strip
+const specR = ctx.createLinearGradient(bx + bw - 24, by, bx + bw - 8, by);
+specR.addColorStop(0, "rgba(255, 255, 255, 0)");
+specR.addColorStop(0.5, "rgba(225, 234, 245, 0.36)");
+specR.addColorStop(1, "rgba(255, 255, 255, 0)");
+ctx.fillStyle = specR;
+ctx.fillRect(bx + bw - 24, by + 34, 16, bh - 74);
+
+// Shoulder curved highlight
+ctx.strokeStyle = "rgba(255, 250, 242, 0.48)";
+ctx.lineWidth = 4;
+ctx.filter = "blur(2px)";
+ctx.beginPath();
+ctx.arc(bx + 54, by + 56, 38, Math.PI * 1.06, Math.PI * 1.46);
+ctx.stroke();
+ctx.filter = "none";
+
+// Minimalist Editorial Cotton-Paper Product Label (with cylindrical wrap shading!)
+const lx = bx + 20, ly = by + 98, lw = bw - 40, lh = 178;
+const labelGrad = ctx.createLinearGradient(lx, ly, lx + lw, ly);
+labelGrad.addColorStop(0, "#cfd3d8");
+labelGrad.addColorStop(0.18, "#eaedf1");
+labelGrad.addColorStop(0.55, "#e0e4e9");
+labelGrad.addColorStop(0.88, "#bec4cc");
+labelGrad.addColorStop(1, "#a7aeb7");
+ctx.fillStyle = labelGrad;
+ctx.fillRect(lx, ly, lw, lh);
+
+// Fine hairline border on label
+ctx.strokeStyle = "rgba(28, 32, 38, 0.22)";
+ctx.lineWidth = 1;
+ctx.strokeRect(lx + 10, ly + 10, lw - 20, lh - 20);
+
+// Typography on label (crisp high-frequency detail for sharpen comparison!)
+ctx.fillStyle = "#1c2026";
+ctx.textAlign = "center";
+ctx.font = '600 11px "SF Mono", Menlo, monospace';
+ctx.fillText("N° 04  ·  COLD PRESSED", 540, ly + 36);
+
+ctx.font = '700 24px -apple-system, "SF Pro Display", Helvetica, sans-serif';
+ctx.fillText("ATELIER", 540, ly + 72);
+
+ctx.fillStyle = "#48505b";
+ctx.font = '500 10.5px -apple-system, Helvetica, sans-serif';
+ctx.fillText("BOTANICAL REPAIR SERUM", 540, ly + 94);
+
+ctx.strokeStyle = "rgba(28, 32, 38, 0.28)";
+ctx.beginPath();
+ctx.moveTo(lx + 42, ly + 112);
+ctx.lineTo(lx + lw - 42, ly + 112);
+ctx.stroke();
+
+ctx.fillStyle = "#363d46";
+ctx.font = '500 9.5px "SF Mono", Menlo, monospace';
+ctx.fillText("SQUALANE · NEROLI · VIT E", 540, ly + 132);
+ctx.fillText("50 ML  e  1.7 FL. OZ.", 540, ly + 150);
+
+ctx.restore(); // end bottle clip
+
+// 7. Brushed Titanium Collar & Matte Obsidian Dropper Cap
+// Glass neck
+const neckGrad = ctx.createLinearGradient(504, 212, 576, 212);
+neckGrad.addColorStop(0, "#4b382a");
+neckGrad.addColorStop(0.3, "#b99779");
+neckGrad.addColorStop(0.7, "#5e4331");
+neckGrad.addColorStop(1, "#2a1e16");
+ctx.fillStyle = neckGrad;
+ctx.fillRect(504, 214, 72, 38);
+
+// Anodized ribbed metallic collar
+const colGrad = ctx.createLinearGradient(492, 174, 588, 174);
+colGrad.addColorStop(0, "#505660");
+colGrad.addColorStop(0.18, "#d4dae2");
+colGrad.addColorStop(0.34, "#eef2f6");
+colGrad.addColorStop(0.58, "#8c939e");
+colGrad.addColorStop(0.86, "#464c56");
+colGrad.addColorStop(1, "#707782");
+ctx.fillStyle = colGrad;
+ctx.beginPath();
+ctx.roundRect(492, 176, 96, 44, 4);
+ctx.fill();
+
+// Fine vertical knurling grooves on metallic collar
+for (let kx = 498; kx < 586; kx += 4) {
+  ctx.fillStyle = kx % 8 === 0 ? "rgba(255,255,255,0.22)" : "rgba(18,22,28,0.24)";
+  ctx.fillRect(kx, 180, 1.5, 36);
+}
+
+// Matte black rubber dropper bulb
+const bulbGrad = ctx.createLinearGradient(512, 108, 568, 108);
+bulbGrad.addColorStop(0, "#1c1f25");
+bulbGrad.addColorStop(0.28, "#454b56");
+bulbGrad.addColorStop(0.62, "#242830");
+bulbGrad.addColorStop(1, "#13161b");
+ctx.fillStyle = bulbGrad;
+ctx.beginPath();
+ctx.moveTo(516, 176);
+ctx.lineTo(516, 134);
+ctx.bezierCurveTo(516, 104, 564, 104, 564, 134);
+ctx.lineTo(564, 176);
+ctx.closePath();
+ctx.fill();
+
+// Subtle specular rim on dropper bulb
+ctx.strokeStyle = "rgba(220, 228, 238, 0.25)";
+ctx.lineWidth = 2.5;
+ctx.beginPath();
+ctx.moveTo(525, 172);
+ctx.lineTo(525, 136);
+ctx.quadraticCurveTo(526, 118, 537, 114);
+ctx.stroke();
+
+// 8. Secondary foreground glass dropper cap prop on the right stone block
+ctx.save();
+ctx.fillStyle = "rgba(22, 26, 34, 0.35)";
+ctx.filter = "blur(10px)";
+ctx.beginPath();
+ctx.ellipse(812, 412, 54, 10, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "none";
+
+const jarGrad = ctx.createLinearGradient(768, 340, 846, 340);
+jarGrad.addColorStop(0, "#2b2f38");
+jarGrad.addColorStop(0.26, "#585f6c");
+jarGrad.addColorStop(0.64, "#313640");
+jarGrad.addColorStop(1, "#1c2028");
+ctx.fillStyle = jarGrad;
+ctx.beginPath();
+ctx.roundRect(768, 342, 78, 68, 8);
+ctx.fill();
+ctx.fillStyle = "#8a929e";
+ctx.fillRect(768, 348, 78, 14);
+ctx.restore();
+
+// 9. Authentic photographic sensor micro-grain + slight flat RAW haze veil
+//    so PixelPatch's real auto_level + exposure + contrast + sharpen dramatically pops!
+const imgData = ctx.getImageData(0, 0, 1200, 800);
+const d = imgData.data;
+for (let i = 0; i < d.length; i += 4) {
+  const n = (rand() - 0.5) * 9;
+  // Slightly lift blacks and compress highlights like an unprocessed flat studio photo
+  d[i]     = Math.min(255, Math.max(0, d[i] * 0.80 + 34 + n));
+  d[i + 1] = Math.min(255, Math.max(0, d[i + 1] * 0.80 + 35 + n));
+  d[i + 2] = Math.min(255, Math.max(0, d[i + 2] * 0.80 + 38 + n));
+}
+ctx.putImageData(imgData, 0, 0);
+
+// Subtle optical vignette
+const vig = ctx.createRadialGradient(600, 390, 260, 600, 400, 740);
+vig.addColorStop(0, "rgba(0,0,0,0)");
+vig.addColorStop(1, "rgba(18, 22, 28, 0.30)");
+ctx.fillStyle = vig;
+ctx.fillRect(0, 0, 1200, 800);
+</script>
+</body></html>`;
+}
+
+function buildCameraFixtureHtml() {
+  // High-detail Leica-inspired silver & obsidian rangefinder camera with leatherette vulcanite grain,
+  // multi-coated optical glass reflections, knurled dials & studio lighting.
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body { width: 1200px; height: 800px; overflow: hidden; background: #8f96a0; }
+  canvas { display: block; width: 1200px; height: 800px; }
 </style></head><body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
-  <defs>
-    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#9ca3ad"/>
-      <stop offset="100%" stop-color="#7c838d"/>
-    </linearGradient>
-    <linearGradient id="table" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#737983"/>
-      <stop offset="100%" stop-color="#5d636c"/>
-    </linearGradient>
-    <radialGradient id="vignette" cx="50%" cy="46%" r="68%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#1b1e24" stop-opacity="0.32"/>
-    </radialGradient>
-    <linearGradient id="bodyGrad" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#484d57"/>
-      <stop offset="48%" stop-color="#2e323a"/>
-      <stop offset="100%" stop-color="#1f2228"/>
-    </linearGradient>
-    <linearGradient id="topPlate" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#9ba2ac"/>
-      <stop offset="32%" stop-color="#c0c6cf"/>
-      <stop offset="68%" stop-color="#8b929d"/>
-      <stop offset="100%" stop-color="#69707a"/>
-    </linearGradient>
-    <radialGradient id="lensGlass" cx="38%" cy="34%" r="62%">
-      <stop offset="0%" stop-color="#6c8aa6"/>
-      <stop offset="28%" stop-color="#35485d"/>
-      <stop offset="65%" stop-color="#1c2530"/>
-      <stop offset="100%" stop-color="#11151b"/>
-    </radialGradient>
-    <linearGradient id="ringMetal" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#8e96a1"/>
-      <stop offset="50%" stop-color="#3a3f48"/>
-      <stop offset="100%" stop-color="#757d88"/>
-    </linearGradient>
-    <filter id="softShadow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="18"/>
-    </filter>
-  </defs>
+<canvas id="c" width="1200" height="800"></canvas>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
 
-  <!-- Studio backdrop & tabletop -->
-  <rect width="1200" height="540" fill="url(#wall)"/>
-  <rect y="540" width="1200" height="260" fill="url(#table)"/>
-  <line x1="0" y1="540" x2="1200" y2="540" stroke="#666c75" stroke-width="2"/>
+let seed = 91827;
+function rand() {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
 
-  <!-- Ground shadow -->
-  <ellipse cx="608" cy="596" rx="285" ry="42" fill="#21252c" opacity="0.55" filter="url(#softShadow)"/>
+// Studio sweep backdrop
+const wall = ctx.createLinearGradient(0, 0, 0, 550);
+wall.addColorStop(0, "#aab2bc");
+wall.addColorStop(1, "#848c98");
+ctx.fillStyle = wall;
+ctx.fillRect(0, 0, 1200, 550);
 
-  <!-- Minimalist Rangefinder Camera Body -->
-  <g transform="translate(310, 210)">
-    <!-- Shutter dial & hot shoe -->
-    <rect x="74" y="-22" width="66" height="24" rx="4" fill="url(#topPlate)" stroke="#555b65" stroke-width="1.5"/>
-    <rect x="438" y="-32" width="54" height="34" rx="5" fill="url(#topPlate)" stroke="#555b65" stroke-width="1.5"/>
-    <rect x="454" y="-44" width="22" height="14" rx="3" fill="#b4bac3"/>
-    <rect x="242" y="-16" width="96" height="18" rx="3" fill="#5e646e"/>
+const sweep = ctx.createRadialGradient(580, 310, 40, 580, 340, 520);
+sweep.addColorStop(0, "rgba(235, 240, 246, 0.32)");
+sweep.addColorStop(1, "rgba(38, 44, 54, 0)");
+ctx.fillStyle = sweep;
+ctx.fillRect(0, 0, 1200, 550);
 
-    <!-- Top aluminum plate -->
-    <path d="M 28 0 H 552 Q 580 0 580 28 V 88 H 0 V 28 Q 0 0 28 0 Z" fill="url(#topPlate)"/>
-    <!-- Viewfinder window -->
-    <rect x="46" y="22" width="74" height="44" rx="6" fill="#232830" stroke="#5a616c" stroke-width="2"/>
-    <rect x="54" y="29" width="58" height="30" rx="3" fill="#3a4c5e"/>
-    <path d="M 58 33 L 84 33 L 68 55 L 58 55 Z" fill="#90abc4" opacity="0.32"/>
+// Tabletop
+const table = ctx.createLinearGradient(0, 545, 0, 800);
+table.addColorStop(0, "#7c8490");
+table.addColorStop(0.5, "#6b737f");
+table.addColorStop(1, "#555c67");
+ctx.fillStyle = table;
+ctx.fillRect(0, 545, 1200, 255);
 
-    <!-- Accent dot & engraving -->
-    <circle cx="486" cy="44" r="11" fill="#9c4b45"/>
-    <text x="150" y="52" fill="#464c55" font-family="-apple-system, Helvetica, sans-serif" font-size="18" font-weight="600" letter-spacing="4">MODEL M-03</text>
+// Ground soft shadow + contact shadow
+ctx.save();
+ctx.filter = "blur(24px)";
+ctx.fillStyle = "rgba(18, 22, 28, 0.56)";
+ctx.beginPath();
+ctx.ellipse(615, 608, 312, 46, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "blur(6px)";
+ctx.fillStyle = "rgba(12, 15, 20, 0.65)";
+ctx.beginPath();
+ctx.ellipse(602, 598, 280, 20, 0, 0, Math.PI * 2);
+ctx.fill();
+ctx.filter = "none";
+ctx.restore();
 
-    <!-- Main leatherette body -->
-    <path d="M 0 88 H 580 V 352 Q 580 380 552 380 H 28 Q 0 380 0 352 Z" fill="url(#bodyGrad)"/>
-    <!-- Grip accent strip -->
-    <rect x="28" y="114" width="84" height="236" rx="10" fill="#262930" stroke="#3b404a" stroke-width="1.5"/>
+// Camera geometry origin
+const ox = 295, oy = 204, cw = 610, ch = 390;
 
-    <!-- Precision lens barrel -->
-    <circle cx="316" cy="236" r="148" fill="#181b20" stroke="#7d8590" stroke-width="3"/>
-    <circle cx="316" cy="236" r="134" fill="url(#ringMetal)"/>
-    <circle cx="316" cy="236" r="118" fill="#22262d" stroke="#535a66" stroke-width="2"/>
-    <circle cx="316" cy="236" r="102" fill="#16191e" stroke="#424852" stroke-width="1.5"/>
-    <!-- Lens optics -->
-    <circle cx="316" cy="236" r="82" fill="url(#lensGlass)"/>
-    <circle cx="316" cy="236" r="56" fill="none" stroke="#5a738c" stroke-width="1.5" opacity="0.45"/>
-    <circle cx="316" cy="236" r="28" fill="#0d1117" opacity="0.85"/>
-    <!-- Subtle specular reflection on glass -->
-    <ellipse cx="288" cy="204" rx="22" ry="12" transform="rotate(-28 288 204)" fill="#bfd6ea" opacity="0.28"/>
-    <circle cx="348" cy="264" r="7" fill="#7aa6cc" opacity="0.3"/>
-    <!-- Fine lens text markings -->
-    <text x="316" y="144" text-anchor="middle" fill="#a2aab6" font-family="ui-monospace, Menlo, monospace" font-size="11" letter-spacing="2">35MM  1:1.4  ASPH</text>
-    <text x="316" y="336" text-anchor="middle" fill="#8d95a1" font-family="ui-monospace, Menlo, monospace" font-size="10" letter-spacing="1.5">OPTICAL · ZERO UPLOAD</text>
-  </g>
+// Strap lugs
+ctx.fillStyle = "#8a929e";
+ctx.beginPath(); ctx.roundRect(ox - 12, oy + 96, 16, 30, 6); ctx.fill();
+ctx.beginPath(); ctx.roundRect(ox + cw - 4, oy + 96, 16, 30, 6); ctx.fill();
 
-  <!-- Subtle dim flat exposure veil so real Rust pipeline visibly rescues it -->
-  <rect width="1200" height="800" fill="url(#vignette)"/>
-  <rect width="1200" height="800" fill="#6b727d" opacity="0.16"/>
-</svg>
+// Top dials (shutter speed, ISO, hot shoe, release button)
+function drawKnurledDial(x, y, w, h, dark = false) {
+  const g = ctx.createLinearGradient(x, y, x + w, y);
+  if (dark) {
+    g.addColorStop(0, "#242830"); g.addColorStop(0.3, "#4e5562"); g.addColorStop(0.7, "#262a33"); g.addColorStop(1, "#181b21");
+  } else {
+    g.addColorStop(0, "#7e8692"); g.addColorStop(0.25, "#e2e7ee"); g.addColorStop(0.55, "#b3bac4"); g.addColorStop(0.85, "#6e7682"); g.addColorStop(1, "#959da8");
+  }
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 4); ctx.fill();
+  for (let kx = x + 4; kx < x + w - 3; kx += 4) {
+    ctx.fillStyle = "rgba(15, 18, 24, 0.25)";
+    ctx.fillRect(kx, y + 2, 1.5, h - 4);
+  }
+}
+drawKnurledDial(ox + 68, oy - 24, 72, 26, false);
+drawKnurledDial(ox + 154, oy - 14, 46, 16, true);
+drawKnurledDial(ox + 454, oy - 30, 64, 32, false);
+// Shutter button
+const sb = ctx.createLinearGradient(ox + 474, oy - 44, ox + 498, oy - 44);
+sb.addColorStop(0, "#b8c0ca"); sb.addColorStop(0.4, "#f4f7fb"); sb.addColorStop(1, "#7b8390");
+ctx.fillStyle = sb;
+ctx.beginPath(); ctx.roundRect(ox + 474, oy - 44, 24, 16, 4); ctx.fill();
+// Hot shoe
+ctx.fillStyle = "#505762";
+ctx.beginPath(); ctx.roundRect(ox + 252, oy - 16, 106, 18, 3); ctx.fill();
+
+// Brushed Titanium Top Plate
+const topPlate = ctx.createLinearGradient(ox, oy, ox + cw, oy + 96);
+topPlate.addColorStop(0, "#adb5c0");
+topPlate.addColorStop(0.22, "#dde2e9");
+topPlate.addColorStop(0.48, "#c2c9d3");
+topPlate.addColorStop(0.78, "#939ba6");
+topPlate.addColorStop(1, "#727a86");
+ctx.fillStyle = topPlate;
+ctx.beginPath();
+ctx.moveTo(ox + 28, oy);
+ctx.lineTo(ox + cw - 28, oy);
+ctx.quadraticCurveTo(ox + cw, oy, ox + cw, oy + 28);
+ctx.lineTo(ox + cw, oy + 92);
+ctx.lineTo(ox, oy + 92);
+ctx.lineTo(ox, oy + 28);
+ctx.quadraticCurveTo(ox, oy, ox + 28, oy);
+ctx.closePath();
+ctx.fill();
+
+// Brushed aluminum horizontal micro-lines
+ctx.save();
+ctx.beginPath();
+ctx.roundRect(ox, oy, cw, 92, [28, 28, 0, 0]);
+ctx.clip();
+for (let y = oy; y < oy + 92; y += 2) {
+  ctx.fillStyle = rand() > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.04)";
+  ctx.fillRect(ox, y, cw, 1);
+}
+// Top chamfer highlight
+ctx.fillStyle = "rgba(255, 255, 255, 0.42)";
+ctx.fillRect(ox + 20, oy + 2, cw - 40, 2.5);
+ctx.restore();
+
+// Rangefinder Viewfinder Window + Frameline Illuminator
+ctx.fillStyle = "#20242c";
+ctx.beginPath(); ctx.roundRect(ox + 44, oy + 20, 82, 50, 7); ctx.fill();
+const vf = ctx.createLinearGradient(ox + 50, oy + 26, ox + 120, oy + 64);
+vf.addColorStop(0, "#4c6a84"); vf.addColorStop(0.5, "#233444"); vf.addColorStop(1, "#121a22");
+ctx.fillStyle = vf;
+ctx.beginPath(); ctx.roundRect(ox + 50, oy + 26, 70, 38, 4); ctx.fill();
+// Viewfinder diagonal glass reflection
+ctx.fillStyle = "rgba(186, 218, 245, 0.32)";
+ctx.beginPath();
+ctx.moveTo(ox + 54, oy + 28); ctx.lineTo(ox + 84, oy + 28); ctx.lineTo(ox + 64, oy + 62); ctx.lineTo(ox + 54, oy + 62);
+ctx.closePath(); ctx.fill();
+
+// Rangefinder secondary patch window
+ctx.fillStyle = "#2b303a";
+ctx.beginPath(); ctx.roundRect(ox + 144, oy + 28, 30, 34, 4); ctx.fill();
+ctx.fillStyle = "#485260";
+ctx.beginPath(); ctx.roundRect(ox + 148, oy + 32, 22, 26, 2); ctx.fill();
+
+// Engraved top-plate branding + crimson studio badge
+ctx.fillStyle = "#3c424d";
+ctx.font = '600 17px -apple-system, "SF Pro Display", Helvetica, sans-serif';
+ctx.fillText("RANGEFINDER  M-04", ox + 196, oy + 52);
+
+const dotGrad = ctx.createRadialGradient(ox + 516, oy + 42, 2, ox + 520, oy + 46, 14);
+dotGrad.addColorStop(0, "#d4554d");
+dotGrad.addColorStop(0.7, "#a3332c");
+dotGrad.addColorStop(1, "#6b1e19");
+ctx.fillStyle = dotGrad;
+ctx.beginPath(); ctx.arc(ox + 520, oy + 46, 13, 0, Math.PI * 2); ctx.fill();
+
+// Main Vulcanite Leatherette Body
+const bodyGrad = ctx.createLinearGradient(ox, oy + 92, ox + cw, oy + ch);
+bodyGrad.addColorStop(0, "#373c46");
+bodyGrad.addColorStop(0.5, "#252931");
+bodyGrad.addColorStop(1, "#171a20");
+ctx.fillStyle = bodyGrad;
+ctx.beginPath();
+ctx.moveTo(ox, oy + 92);
+ctx.lineTo(ox + cw, oy + 92);
+ctx.lineTo(ox + cw, oy + ch - 28);
+ctx.quadraticCurveTo(ox + cw, oy + ch, ox + cw - 28, oy + ch);
+ctx.lineTo(ox + 28, oy + ch);
+ctx.quadraticCurveTo(ox, oy + ch, ox, oy + ch - 28);
+ctx.closePath();
+ctx.fill();
+
+// Vulcanite leatherette pebble texture inside body
+ctx.save();
+ctx.beginPath();
+ctx.roundRect(ox, oy + 92, cw, ch - 92, [0, 0, 28, 28]);
+ctx.clip();
+for (let py = oy + 94; py < oy + ch - 20; py += 5) {
+  for (let px = ox + 2; px < ox + cw - 2; px += 5) {
+    const v = rand();
+    ctx.fillStyle = v > 0.55 ? "rgba(255,255,255,0.045)" : "rgba(0,0,0,0.16)";
+    ctx.beginPath();
+    ctx.arc(px + rand() * 2, py + rand() * 2, 1.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+// Bottom brushed baseplate strip
+const baseP = ctx.createLinearGradient(ox, oy + ch - 22, ox + cw, oy + ch - 22);
+baseP.addColorStop(0, "#7b838f"); baseP.addColorStop(0.35, "#c4cbd5"); baseP.addColorStop(0.75, "#878f9b"); baseP.addColorStop(1, "#626974");
+ctx.fillStyle = baseP;
+ctx.fillRect(ox, oy + ch - 20, cw, 20);
+ctx.restore();
+
+// Ergonomic grip contour on left
+ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+ctx.lineWidth = 2;
+ctx.beginPath();
+ctx.roundRect(ox + 24, oy + 118, 90, 232, 12);
+ctx.stroke();
+
+// Self-timer lever detail
+ctx.fillStyle = "#aeb6c2";
+ctx.beginPath(); ctx.roundRect(ox + 150, oy + 132, 14, 46, 7); ctx.fill();
+ctx.fillStyle = "#464c56";
+ctx.beginPath(); ctx.arc(ox + 157, oy + 170, 5, 0, Math.PI * 2); ctx.fill();
+
+// Precision 35mm f/1.4 Lens Assembly
+const lx = ox + 332, ly = oy + 242;
+
+// Lens cast shadow on body
+ctx.save();
+ctx.filter = "blur(16px)";
+ctx.fillStyle = "rgba(0, 0, 0, 0.58)";
+ctx.beginPath(); ctx.arc(lx + 12, ly + 16, 156, 0, Math.PI * 2); ctx.fill();
+ctx.filter = "none";
+ctx.restore();
+
+// Outer chrome bayonet flange
+const flange = ctx.createLinearGradient(lx - 156, ly - 156, lx + 156, ly + 156);
+flange.addColorStop(0, "#d7dde6"); flange.addColorStop(0.35, "#7c8490"); flange.addColorStop(0.65, "#c8cfd9"); flange.addColorStop(1, "#4e5560");
+ctx.fillStyle = flange;
+ctx.beginPath(); ctx.arc(lx, ly, 154, 0, Math.PI * 2); ctx.fill();
+
+// Anodized black barrel + ribbed focus ring
+ctx.fillStyle = "#191c22";
+ctx.beginPath(); ctx.arc(lx, ly, 144, 0, Math.PI * 2); ctx.fill();
+
+// Knurled focus ring teeth around circumference
+for (let a = 0; a < 96; a++) {
+  const rad = (a / 96) * Math.PI * 2;
+  ctx.strokeStyle = a % 2 === 0 ? "rgba(255,255,255,0.12)" : "rgba(0,0,0,0.45)";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(lx + Math.cos(rad) * 130, ly + Math.sin(rad) * 130);
+  ctx.lineTo(lx + Math.cos(rad) * 143, ly + Math.sin(rad) * 143);
+  ctx.stroke();
+}
+
+// Machined silver aperture ring
+const apRing = ctx.createLinearGradient(lx - 122, ly - 122, lx + 122, ly + 122);
+apRing.addColorStop(0, "#cfd6e0"); apRing.addColorStop(0.45, "#87909c"); apRing.addColorStop(0.75, "#bec6d0"); apRing.addColorStop(1, "#555c68");
+ctx.fillStyle = apRing;
+ctx.beginPath(); ctx.arc(lx, ly, 126, 0, Math.PI * 2); ctx.fill();
+
+ctx.fillStyle = "#171a20";
+ctx.beginPath(); ctx.arc(lx, ly, 114, 0, Math.PI * 2); ctx.fill();
+
+ctx.strokeStyle = "#3f4652";
+ctx.lineWidth = 1.5;
+ctx.beginPath(); ctx.arc(lx, ly, 102, 0, Math.PI * 2); ctx.stroke();
+
+// Multi-coated optical glass element
+const glass = ctx.createRadialGradient(lx - 26, ly - 28, 6, lx, ly, 92);
+glass.addColorStop(0, "#4e809e");
+glass.addColorStop(0.24, "#24475c");
+glass.addColorStop(0.55, "#172130");
+glass.addColorStop(0.82, "#1c1728");
+glass.addColorStop(1, "#0b0d12");
+ctx.fillStyle = glass;
+ctx.beginPath(); ctx.arc(lx, ly, 88, 0, Math.PI * 2); ctx.fill();
+
+// Internal aperture blades (8-sided subtle iris)
+ctx.strokeStyle = "rgba(130, 168, 198, 0.28)";
+ctx.lineWidth = 1.5;
+ctx.beginPath(); ctx.arc(lx, ly, 58, 0, Math.PI * 2); ctx.stroke();
+ctx.fillStyle = "#080a0e";
+ctx.beginPath(); ctx.arc(lx, ly, 34, 0, Math.PI * 2); ctx.fill();
+
+// Authentic emerald + magenta + cyan lens anti-reflective coating reflections
+ctx.save();
+ctx.beginPath(); ctx.arc(lx, ly, 86, 0, Math.PI * 2); ctx.clip();
+const refl1 = ctx.createRadialGradient(lx - 32, ly - 32, 2, lx - 28, ly - 28, 34);
+refl1.addColorStop(0, "rgba(218, 245, 255, 0.68)");
+refl1.addColorStop(0.5, "rgba(104, 196, 178, 0.28)");
+refl1.addColorStop(1, "rgba(0,0,0,0)");
+ctx.fillStyle = refl1;
+ctx.beginPath(); ctx.ellipse(lx - 30, ly - 30, 32, 17, -0.55, 0, Math.PI * 2); ctx.fill();
+
+const refl2 = ctx.createRadialGradient(lx + 34, ly + 30, 2, lx + 34, ly + 30, 22);
+refl2.addColorStop(0, "rgba(182, 132, 228, 0.42)");
+refl2.addColorStop(1, "rgba(0,0,0,0)");
+ctx.fillStyle = refl2;
+ctx.beginPath(); ctx.arc(lx + 34, ly + 30, 22, 0, Math.PI * 2); ctx.fill();
+
+ctx.fillStyle = "rgba(134, 222, 194, 0.35)";
+ctx.beginPath(); ctx.arc(lx - 14, ly + 42, 7, 0, Math.PI * 2); ctx.fill();
+ctx.restore();
+
+// Fine engraved markings on lens bezel
+ctx.fillStyle = "#b9c1cc";
+ctx.textAlign = "center";
+ctx.font = '600 10.5px "SF Mono", Menlo, monospace';
+ctx.fillText("SUMMILUX  35MM  f/1.4  ASPH", lx, ly - 94);
+ctx.fillStyle = "#8d96a3";
+ctx.font = '500 9.5px "SF Mono", Menlo, monospace';
+ctx.fillText("OPTICAL · ZERO UPLOAD · LOCAL", lx, ly + 105);
+
+// Photographic micro-grain + subtle unprocessed hazy veil
+const imgData = ctx.getImageData(0, 0, 1200, 800);
+const d = imgData.data;
+for (let i = 0; i < d.length; i += 4) {
+  const n = (rand() - 0.5) * 8;
+  d[i]     = Math.min(255, Math.max(0, d[i] * 0.80 + 34 + n));
+  d[i + 1] = Math.min(255, Math.max(0, d[i + 1] * 0.80 + 35 + n));
+  d[i + 2] = Math.min(255, Math.max(0, d[i + 2] * 0.80 + 37 + n));
+}
+ctx.putImageData(imgData, 0, 0);
+
+const vig = ctx.createRadialGradient(600, 395, 260, 600, 400, 740);
+vig.addColorStop(0, "rgba(0,0,0,0)");
+vig.addColorStop(1, "rgba(18, 22, 28, 0.32)");
+ctx.fillStyle = vig;
+ctx.fillRect(0, 0, 1200, 800);
+</script>
 </body></html>`;
 }
 
 function buildDocumentFixtureHtml() {
-  // Dimly photographed paper invoice/spec sheet with gray desk edge and uneven shadow falloff
+  // Authentic dimly photographed paper engineering spec sheet on a dark desk with uneven light falloff & paper grain
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
     width: 1200px; height: 800px; overflow: hidden;
-    background: linear-gradient(135deg, #62666d 0%, #4d5157 100%);
+    background: radial-gradient(circle at 22% 18%, #676c74 0%, #444850 62%, #2f333a 100%);
     display: flex; align-items: center; justify-content: center;
     font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
     position: relative;
   }
   .paper {
-    width: 1020px; height: 700px;
-    background: linear-gradient(148deg, #c2c5ca 0%, #aeb3ba 58%, #969ba4 100%);
-    box-shadow: 0 22px 48px rgba(0,0,0,0.34);
-    padding: 52px 62px;
-    color: #3a3e45;
+    width: 1036px; height: 706px;
+    background: linear-gradient(142deg, #c9ccd1 0%, #b6bac1 52%, #989da6 100%);
+    box-shadow: 0 26px 56px rgba(0,0,0,0.46), 0 4px 12px rgba(0,0,0,0.28);
+    padding: 48px 58px;
+    color: #363a42;
     position: relative;
+    overflow: hidden;
   }
-  .paper::after {
+  .paper::before {
     content: "";
     position: absolute; inset: 0;
-    background: radial-gradient(circle at 82% 85%, rgba(35,38,44,0.28), transparent 58%);
+    background:
+      linear-gradient(90deg, rgba(255,255,255,0.08) 0%, transparent 12%, transparent 88%, rgba(20,24,30,0.14) 100%),
+      radial-gradient(circle at 86% 86%, rgba(26,30,36,0.34), transparent 56%);
     pointer-events: none;
   }
   .head {
     display: flex; justify-content: space-between; align-items: flex-start;
-    border-bottom: 2px solid #595e66; padding-bottom: 18px; margin-bottom: 28px;
+    border-bottom: 2px solid #525760; padding-bottom: 16px; margin-bottom: 24px;
   }
-  .title { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; color: #30343b; }
-  .sub { font-size: 13px; color: #545962; margin-top: 4px; font-family: ui-monospace, Menlo, monospace; }
-  .meta { text-align: right; font-family: ui-monospace, Menlo, monospace; font-size: 13px; line-height: 1.7; color: #454a52; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-bottom: 28px; font-size: 14px; line-height: 1.6; }
-  .label { font-family: ui-monospace, Menlo, monospace; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: #5b6069; margin-bottom: 6px; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 14px; }
-  th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid #8a9099; }
-  th { font-family: ui-monospace, Menlo, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #4f545d; border-bottom: 1.5px solid #5c616a; }
-  td.num, th.num { text-align: right; font-family: ui-monospace, Menlo, monospace; }
+  .title { font-size: 27px; font-weight: 720; letter-spacing: -0.025em; color: #2b2f36; }
+  .sub { font-size: 12.5px; color: #525760; margin-top: 4px; font-family: ui-monospace, Menlo, monospace; }
+  .meta { text-align: right; font-family: ui-monospace, Menlo, monospace; font-size: 12.5px; line-height: 1.65; color: #434851; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; margin-bottom: 24px; font-size: 13.5px; line-height: 1.58; }
+  .label { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; letter-spacing: 0.08em; text-transform: uppercase; color: #595e68; margin-bottom: 5px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 13.5px; }
+  th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid #888e98; }
+  th { font-family: ui-monospace, Menlo, monospace; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #4b5059; border-bottom: 1.5px solid #585d66; }
+  td.num, th.num { text-align: right; font-family: ui-monospace, Menlo, monospace; font-weight: 600; }
   .summary {
-    margin-top: 28px; display: flex; justify-content: space-between; align-items: flex-end;
-    padding-top: 18px; border-top: 1.5px solid #636870;
+    margin-top: 26px; display: flex; justify-content: space-between; align-items: flex-end;
+    padding-top: 16px; border-top: 1.5px solid #60656e;
   }
   .stamp {
-    border: 2px solid #565c66; padding: 6px 14px; font-family: ui-monospace, Menlo, monospace;
-    font-size: 12px; font-weight: 700; letter-spacing: 0.12em; color: #494e56;
+    border: 2px solid #535862; padding: 6px 14px; font-family: ui-monospace, Menlo, monospace;
+    font-size: 11.5px; font-weight: 700; letter-spacing: 0.12em; color: #474c55;
   }
-  .total { font-size: 22px; font-weight: 700; font-family: ui-monospace, Menlo, monospace; color: #2f333a; }
+  .barcode {
+    display: flex; gap: 2px; height: 28px; align-items: stretch; opacity: 0.72;
+  }
+  .barcode i { display: block; background: #30343c; }
+  .total { font-size: 21px; font-weight: 700; font-family: ui-monospace, Menlo, monospace; color: #2b2f36; }
 </style></head><body>
   <div class="paper">
     <div class="head">
       <div>
         <div class="title">DELIVERY AUDIT SPECIFICATION</div>
-        <div class="sub">PIXELPATCH LOCAL PIPELINE · REF #PP-2026-031</div>
+        <div class="sub">PIXELPATCH LOCAL PIPELINE · REF #PP-2026-047</div>
       </div>
       <div class="meta">
-        <div>DATE: 2026-12-24</div>
+        <div>DATE: 2026-12-25</div>
         <div>PROFILE: ECOMMERCE</div>
         <div>EXIF POLICY: STRIP ALL</div>
       </div>
     </div>
     <div class="grid">
       <div>
-        <div class="label">Source Asset</div>
-        <div>Deterministic Local Capture (PNG · sRGB)<br/>Zero external network transfer verified</div>
+        <div class="label">Source Capture</div>
+        <div>Handheld Smartphone Desk Photo (Low Ambient Light)<br/>Zero cloud transfer · Local 127.0.0.1 processing</div>
       </div>
       <div>
         <div class="label">Verification Notes</div>
-        <div>Captured under low ambient desk light.<br/>Run <code>document-scan</code> for high-contrast monochrome legibility.</div>
+        <div>Paper white dimmed under overhead shadow falloff.<br/><code>document-scan</code> snaps paper white &amp; sharpens ink text.</div>
       </div>
     </div>
     <table>
@@ -298,13 +910,19 @@ function buildDocumentFixtureHtml() {
       </thead>
       <tbody>
         <tr><td>Metadata Strip (EXIF / GPS / XMP)</td><td>0 retained chunks</td><td>Pure Rust</td><td class="num">PASS</td></tr>
-        <tr><td>Upscale Risk Guard</td><td>&lt;= 1.5x scale factor</td><td>Deterministic</td><td class="num">PASS</td></tr>
+        <tr><td>Upscale Risk Guard</td><td>&lt;= 1.35x scale factor</td><td>Deterministic</td><td class="num">PASS</td></tr>
         <tr><td>Byte Budget Enforcement</td><td>&lt;= 500 KB per deliverable</td><td>Strict Gate</td><td class="num">PASS</td></tr>
         <tr><td>Recipe Reproducibility</td><td>Bit-identical SHA-256</td><td>Version 1 JSON</td><td class="num">PASS</td></tr>
       </tbody>
     </table>
     <div class="summary">
       <div class="stamp">VERIFIED · LOCALHOST ONLY</div>
+      <div class="barcode">
+        <i style="width:3px"></i><i style="width:1px"></i><i style="width:4px"></i><i style="width:2px"></i>
+        <i style="width:1px"></i><i style="width:3px"></i><i style="width:2px"></i><i style="width:4px"></i>
+        <i style="width:1px"></i><i style="width:2px"></i><i style="width:3px"></i><i style="width:1px"></i>
+        <i style="width:4px"></i><i style="width:2px"></i><i style="width:1px"></i><i style="width:3px"></i>
+      </div>
       <div class="total">4 / 4 GATES PASSED</div>
     </div>
   </div>
@@ -312,71 +930,198 @@ function buildDocumentFixtureHtml() {
 }
 
 function buildAvatarFixtureHtml() {
-  // Wide 1200x800 slightly dim editorial portrait studio frame -> social-avatar center-crops 1:1 to 512x512 + brightens/crisps
+  // Cinematic backlit Leica-style editorial side-profile silhouette portrait against a luminous studio window.
+  // Wide 1200x800 frame with architectural framing -> social-avatar center-crops 1:1 to 512x512 & pops tonal drama.
   return `<!DOCTYPE html>
 <html><head><meta charset="utf-8"><style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { width: 1200px; height: 800px; overflow: hidden; }
+  body { width: 1200px; height: 800px; overflow: hidden; background: #1c222c; }
+  canvas { display: block; width: 1200px; height: 800px; }
 </style></head><body>
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="800" viewBox="0 0 1200 800">
-  <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#8b96a6"/>
-      <stop offset="50%" stop-color="#758091"/>
-      <stop offset="100%" stop-color="#5d6675"/>
-    </linearGradient>
-    <radialGradient id="halo" cx="50%" cy="44%" r="36%">
-      <stop offset="0%" stop-color="#c9d3e0" stop-opacity="0.5"/>
-      <stop offset="100%" stop-color="#6a7485" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="coat" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#313844"/>
-      <stop offset="100%" stop-color="#1f242d"/>
-    </linearGradient>
-    <linearGradient id="skin" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0%" stop-color="#d5b39b"/>
-      <stop offset="100%" stop-color="#b59078"/>
-    </linearGradient>
-  </defs>
-  <rect width="1200" height="800" fill="url(#bg)"/>
-  <!-- Subtle architectural studio wall panels on left/right (cropped away by 1:1 center-crop) -->
-  <rect x="64" y="68" width="210" height="664" rx="8" fill="#687282" opacity="0.45"/>
-  <rect x="926" y="68" width="210" height="664" rx="8" fill="#687282" opacity="0.45"/>
-  <circle cx="600" cy="360" r="320" fill="url(#halo)"/>
+<canvas id="c" width="1200" height="800"></canvas>
+<script>
+const canvas = document.getElementById("c");
+const ctx = canvas.getContext("2d");
 
-  <!-- Clean geometric editorial studio portrait centered in 1200x800 -->
-  <g transform="translate(600, 405)">
-    <!-- Shoulders & minimalist studio jacket -->
-    <path d="M -215 395 C -210 215 -140 155 -68 140 L 68 140 C 140 155 210 215 215 395 Z" fill="url(#coat)"/>
-    <path d="M -52 140 L 0 215 L 52 140 Z" fill="#cfd6df"/>
-    <!-- Neck -->
-    <rect x="-38" y="72" width="76" height="82" rx="28" fill="#ba957d"/>
-    <!-- Head -->
-    <ellipse cx="0" cy="-42" rx="108" ry="132" fill="url(#skin)"/>
-    <!-- Hair silhouette -->
-    <path d="M -112 -52 C -114 -148 -58 -194 6 -192 C 74 -190 116 -140 112 -46 C 98 -108 58 -126 -4 -124 C -62 -122 -96 -96 -112 -52 Z" fill="#232832"/>
-    <!-- Minimalist glasses -->
-    <g stroke="#222730" stroke-width="5.5" fill="rgba(220,234,248,0.16)">
-      <rect x="-82" y="-66" width="66" height="44" rx="14"/>
-      <rect x="16" y="-66" width="66" height="44" rx="14"/>
-      <line x1="-16" y1="-44" x2="16" y2="-44"/>
-    </g>
-    <!-- Subtle eyes & expression -->
-    <circle cx="-48" cy="-44" r="6" fill="#222730"/>
-    <circle cx="48" cy="-44" r="6" fill="#222730"/>
-    <path d="M -24 22 Q 0 36 24 22" fill="none" stroke="#6c5144" stroke-width="4" stroke-linecap="round"/>
-  </g>
+let seed = 73319;
+function rand() {
+  seed = (seed * 1664525 + 1013904223) >>> 0;
+  return seed / 4294967296;
+}
 
-  <!-- Subtle camera crop guides in margins to show 3:2 wide framing -->
-  <g stroke="#d2dae4" stroke-opacity="0.3" stroke-width="1.5" fill="none">
-    <path d="M 48 96 V 48 H 96"/>
-    <path d="M 1152 96 V 48 H 1104"/>
-    <path d="M 48 704 V 752 H 96"/>
-    <path d="M 1152 704 V 752 H 1104"/>
-  </g>
-  <!-- Flat exposure haze so Rust auto_level + contrast + sharpen visibly pops -->
-  <rect width="1200" height="800" fill="#5e6775" opacity="0.18"/>
-</svg>
+// 1. Atmospheric editorial twilight studio background (deep steel blue -> luminous softbox center)
+const bg = ctx.createLinearGradient(0, 0, 1200, 800);
+bg.addColorStop(0, "#243040");
+bg.addColorStop(0.5, "#334257");
+bg.addColorStop(1, "#1b222e");
+ctx.fillStyle = bg;
+ctx.fillRect(0, 0, 1200, 800);
+
+// Architectural studio window blinds & outer framing (cropped off in 1:1 center-crop!)
+ctx.fillStyle = "rgba(15, 20, 28, 0.42)";
+ctx.fillRect(0, 0, 195, 800);
+ctx.fillRect(1005, 0, 195, 800);
+
+// Soft luminous studio window backlight panel behind the profile subject
+ctx.save();
+ctx.filter = "blur(26px)";
+const winGrad = ctx.createRadialGradient(640, 345, 30, 620, 365, 380);
+winGrad.addColorStop(0, "rgba(248, 224, 194, 0.78)");
+winGrad.addColorStop(0.42, "rgba(186, 206, 232, 0.44)");
+winGrad.addColorStop(0.78, "rgba(86, 114, 152, 0.16)");
+winGrad.addColorStop(1, "rgba(24, 32, 44, 0)");
+ctx.fillStyle = winGrad;
+ctx.fillRect(160, 0, 880, 800);
+
+// Soft diagonal Venetian light shafts across backdrop
+ctx.fillStyle = "rgba(252, 235, 212, 0.12)";
+for (let y = 70; y < 740; y += 92) {
+  ctx.beginPath();
+  ctx.moveTo(220, y);
+  ctx.lineTo(980, y - 55);
+  ctx.lineTo(980, y - 22);
+  ctx.lineTo(220, y + 33);
+  ctx.closePath();
+  ctx.fill();
+}
+
+// Shallow depth-of-field lens bokeh circles
+const bokehs = [
+  [365, 210, 44, "rgba(255, 232, 202, 0.18)"],
+  [828, 240, 62, "rgba(186, 214, 246, 0.16)"],
+  [795, 535, 48, "rgba(248, 218, 184, 0.14)"],
+  [412, 540, 36, "rgba(196, 218, 244, 0.14)"],
+];
+for (const [bx, by, br, col] of bokehs) {
+  ctx.fillStyle = col;
+  ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2); ctx.fill();
+}
+ctx.filter = "none";
+ctx.restore();
+
+// 2. Sculptural Rim-Lit Side-Profile Portrait (facing right toward the warm studio key light)
+//    Authentic photographic silhouette with crisp golden rim-light along brow, nose, lips, chin & collar!
+function traceProfilePath() {
+  ctx.beginPath();
+  // Start bottom-left shoulder
+  ctx.moveTo(318, 800);
+  // Left back shoulder curve rising to coat collar
+  ctx.bezierCurveTo(334, 650, 388, 578, 476, 542);
+  // Nape of neck rising into back of head / hair crown
+  ctx.bezierCurveTo(494, 514, 496, 476, 486, 446);
+  ctx.bezierCurveTo(454, 412, 434, 354, 442, 286);
+  ctx.bezierCurveTo(452, 198, 516, 144, 602, 146);
+  // Forehead hairline & brow ridge (facing right)
+  ctx.bezierCurveTo(668, 148, 704, 188, 712, 242);
+  // Forehead down to nasal bridge
+  ctx.bezierCurveTo(718, 266, 718, 282, 712, 294);
+  // Crisp sculpted nose profile
+  ctx.lineTo(738, 344);
+  ctx.quadraticCurveTo(744, 356, 730, 362);
+  ctx.lineTo(714, 364);
+  // Philtrum & sculpted upper/lower lips
+  ctx.bezierCurveTo(722, 376, 728, 384, 714, 392);
+  ctx.bezierCurveTo(724, 400, 720, 412, 708, 416);
+  // Chin & jawline
+  ctx.bezierCurveTo(716, 434, 712, 456, 694, 464);
+  ctx.bezierCurveTo(672, 474, 646, 474, 628, 472);
+  // Throat descending into structured turtleneck / studio coat
+  ctx.bezierCurveTo(626, 502, 636, 526, 662, 542);
+  // Right front shoulder descending
+  ctx.bezierCurveTo(758, 574, 836, 648, 862, 800);
+  ctx.closePath();
+}
+
+// Golden-amber halo glow wrapping right profile edge
+ctx.save();
+ctx.filter = "blur(18px)";
+ctx.strokeStyle = "rgba(255, 224, 182, 0.55)";
+ctx.lineWidth = 10;
+traceProfilePath();
+ctx.stroke();
+ctx.filter = "none";
+ctx.restore();
+
+// Fill silhouette with deep chiaroscuro tonal modeling (NOT flat black — subtle warm-cool bounce light)
+ctx.save();
+traceProfilePath();
+const bodyFill = ctx.createLinearGradient(440, 180, 760, 720);
+bodyFill.addColorStop(0, "#1c222c");
+bodyFill.addColorStop(0.52, "#151922");
+bodyFill.addColorStop(0.85, "#232834");
+bodyFill.addColorStop(1, "#11141c");
+ctx.fillStyle = bodyFill;
+ctx.fill();
+
+// Clip inside silhouette for subtle directional light wrap on cheek, jaw, temple & shoulder
+ctx.clip();
+
+// Subtle warm rim-light wrapping into the right profile contour
+ctx.save();
+ctx.filter = "blur(10px)";
+ctx.strokeStyle = "rgba(246, 206, 162, 0.78)";
+ctx.lineWidth = 11;
+traceProfilePath();
+ctx.stroke();
+ctx.filter = "none";
+ctx.restore();
+
+// Soft studio fill light on cheek plane & coat fold
+ctx.save();
+ctx.filter = "blur(24px)";
+ctx.fillStyle = "rgba(148, 122, 104, 0.24)";
+ctx.beginPath(); ctx.ellipse(660, 355, 58, 82, 0.1, 0, Math.PI * 2); ctx.fill();
+ctx.fillStyle = "rgba(116, 138, 170, 0.18)";
+ctx.beginPath(); ctx.ellipse(472, 660, 120, 110, -0.2, 0, Math.PI * 2); ctx.fill();
+ctx.filter = "none";
+ctx.restore();
+
+// Subtle structured collar seam line
+ctx.strokeStyle = "rgba(220, 200, 178, 0.24)";
+ctx.lineWidth = 2;
+ctx.beginPath();
+ctx.moveTo(474, 542);
+ctx.quadraticCurveTo(568, 578, 664, 542);
+ctx.stroke();
+
+ctx.restore(); // end clip
+
+// Razor-sharp warm rim-light specular edge along forehead, nose, lips & chin
+ctx.save();
+ctx.strokeStyle = "rgba(255, 236, 208, 0.85)";
+ctx.lineWidth = 2.4;
+ctx.lineCap = "round";
+ctx.beginPath();
+ctx.moveTo(646, 158);
+ctx.bezierCurveTo(690, 176, 708, 212, 712, 242);
+ctx.bezierCurveTo(718, 266, 718, 282, 712, 294);
+ctx.lineTo(738, 344);
+ctx.quadraticCurveTo(744, 356, 730, 362);
+ctx.lineTo(714, 364);
+ctx.bezierCurveTo(722, 376, 728, 384, 714, 392);
+ctx.bezierCurveTo(724, 400, 720, 412, 708, 416);
+ctx.bezierCurveTo(716, 434, 712, 456, 694, 464);
+ctx.stroke();
+ctx.restore();
+
+// Subtle 3:2 viewfinder framing crop ticks (cropped away in 1:1 avatar!)
+ctx.strokeStyle = "rgba(220, 232, 246, 0.26)";
+ctx.lineWidth = 1.5;
+for (const [x1, y1, dx, dy] of [[44, 44, 34, 34], [1156, 44, -34, 34], [44, 756, 34, -34], [1156, 756, -34, -34]]) {
+  ctx.beginPath(); ctx.moveTo(x1, y1 + dy); ctx.lineTo(x1, y1); ctx.lineTo(x1 + dx, y1); ctx.stroke();
+}
+
+// 35mm fine film grain + subtle flat RAW haze so Rust social-avatar visibly pops!
+const imgData = ctx.getImageData(0, 0, 1200, 800);
+const d = imgData.data;
+for (let i = 0; i < d.length; i += 4) {
+  const n = (rand() - 0.5) * 9;
+  d[i]     = Math.min(255, Math.max(0, d[i] * 0.78 + 34 + n));
+  d[i + 1] = Math.min(255, Math.max(0, d[i + 1] * 0.78 + 35 + n));
+  d[i + 2] = Math.min(255, Math.max(0, d[i + 2] * 0.78 + 38 + n));
+}
+ctx.putImageData(imgData, 0, 0);
+</script>
 </body></html>`;
 }
 
@@ -761,11 +1506,11 @@ async function renderPresetsWall(browser, items, outPath) {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Real Studio Interactive Demo -> Animated WebP (<=3MB)
+// 4. Real Studio Interactive Demo -> Animated WebP (Light & Dark, <=3MB)
 // ---------------------------------------------------------------------------
 
-async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath, tmpDir) {
-  const framesDir = path.join(tmpDir, "demo-frames");
+async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath, tmpDir, theme = "light") {
+  const framesDir = path.join(tmpDir, `demo-frames-${theme}`);
   ensureDir(framesDir);
 
   const context = await browser.newContext({
@@ -783,19 +1528,19 @@ async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath
     frames.push({ file: f, durationMs });
   }
 
-  await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
+  await page.goto(`${baseUrl}/?theme=${theme}`, { waitUntil: "networkidle" });
   await page.waitForSelector("#emptyStage");
 
-  // 1. Empty drop stage (clearly showing Cmd+V Paste image shortcut)
-  await snap(950);
+  // 1. Brief empty drop stage (shows Cmd+V Paste image shortcut)
+  await snap(650);
 
-  // 2. Real Clipboard Paste (Cmd+V) loading the studio PNG via window paste event
+  // 2. Real Clipboard Paste (Cmd+V) loading the high-detail rangefinder camera PNG
   const imgB64 = fs.readFileSync(sampleImgPath).toString("base64");
   await page.evaluate((b64) => {
     const raw = atob(b64);
     const bytes = new Uint8Array(raw.length);
     for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-    const file = new File([bytes], "studio-camera.png", { type: "image/png" });
+    const file = new File([bytes], "rangefinder-m04.png", { type: "image/png" });
     const dt = new DataTransfer();
     dt.items.add(file);
     const ev = new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt });
@@ -809,34 +1554,33 @@ async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath
   await page.waitForTimeout(220);
   await snap(950);
 
-  // 4. Focus intent input and progressively type Chinese prompt: "去灰提亮，做成电商白底方图"
-  const fullPrompt = "去灰提亮，做成电商白底方图";
+  // 3. Focus intent input and progressively type Chinese prompt: "去灰提亮，做成电商白底方图"
   const chunks = ["去灰", "去灰提亮，", "去灰提亮，做成", "去灰提亮，做成电商", "去灰提亮，做成电商白底方图"];
   await page.focus("#intentInput");
   for (const text of chunks) {
     await page.fill("#intentInput", text);
-    await snap(200);
+    await snap(190);
   }
-  await snap(350);
+  await snap(320);
 
-  // 5. Click Suggest -> shows real SUGGESTED · UNAPPLIED offline recipe review card
+  // 4. Click Suggest -> shows real SUGGESTED · UNAPPLIED offline recipe review card
   await page.click("#suggestBtn");
   await page.waitForSelector("#suggestionBox:not(.hidden)");
   await page.waitForTimeout(220);
-  await snap(1350);
+  await snap(1300);
 
-  // 6. Click Apply Suggestion -> Rust executes the pipeline & renders 1080x1080 white padded square
+  // 5. Click Apply Suggestion -> Rust executes the pipeline & renders 1080x1080 white padded square
   await page.click("#applySuggestionBtn");
   await page.waitForSelector("#suggestionBox", { state: "hidden" });
   await page.waitForFunction(() => {
     const dims = document.getElementById("metricDims")?.textContent || "";
     return dims.includes("1080");
   });
-  await page.waitForTimeout(280);
+  await page.waitForTimeout(260);
   await snap(950);
 
-  // 7. Sweep the before/after split slider smoothly so the change is unmistakable
-  const sweep = [75, 88, 60, 28, 14, 50];
+  // 6. Sweep the before/after split slider smoothly so the change is unmistakable
+  const sweep = [75, 88, 58, 26, 14, 50];
   for (const pct of sweep) {
     await page.evaluate((val) => {
       const slider = document.getElementById("splitSlider");
@@ -848,16 +1592,16 @@ async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath
     await page.waitForTimeout(80);
     await snap(280);
   }
-  await snap(600);
+  await snap(550);
 
-  // 8. Click Export -> downloads real PNG & shows Studio export toast
+  // 7. Click Export -> downloads real PNG & shows clean non-overlapping toast above telemetry bar
   const downloadPromise = page.waitForEvent("download");
   await page.click("#exportBtn");
   const download = await downloadPromise;
   await download.path();
   await page.waitForSelector("#toast:not(.hidden)");
   await page.waitForTimeout(180);
-  await snap(1600);
+  await snap(1500);
 
   await context.close();
 
@@ -871,7 +1615,6 @@ async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath
 
   const sizeBytes = fs.statSync(outWebpPath).size;
   if (sizeBytes > 3 * 1024 * 1024) {
-    // Re-encode with slightly higher compression if over 3MB
     const retryArgs = ["-loop", "0"];
     for (const fr of frames) {
       retryArgs.push("-d", String(fr.durationMs), "-lossy", "-q", "68", "-m", "5", fr.file);
@@ -1003,36 +1746,66 @@ async function main() {
       args: ["--disable-gpu", "--no-sandbox"],
     });
 
-    // --- A. Desktop 1440x900 Studio Captures (Light, Dark, Export Pack & Audit) ---
+    // --- 0. Render high-craft deterministic studio fixtures first ---
+    console.log("Rendering high-detail studio fixtures (serum bottle, rangefinder camera, document, portrait)...");
+    const cleanBefore = path.join(COMPARE_DIR, "clean-product-before.png");
+    const cleanAfter = path.join(COMPARE_DIR, "clean-product-after.png");
+    await renderHtmlFixture(browser, buildSerumBottleFixtureHtml(), 1200, 800, cleanBefore);
+
+    const mktBefore = path.join(COMPARE_DIR, "marketplace-square-before.png");
+    const mktAfter = path.join(COMPARE_DIR, "marketplace-square-after.png");
+    await renderHtmlFixture(browser, buildCameraFixtureHtml(), 1200, 800, mktBefore);
+
+    const docBefore = path.join(COMPARE_DIR, "document-scan-before.png");
+    const docAfter = path.join(COMPARE_DIR, "document-scan-after.png");
+    await renderHtmlFixture(browser, buildDocumentFixtureHtml(), 1200, 800, docBefore);
+
+    const avatarBefore = path.join(COMPARE_DIR, "social-avatar-before.png");
+    const avatarAfter = path.join(COMPARE_DIR, "social-avatar-after.png");
+    await renderHtmlFixture(browser, buildAvatarFixtureHtml(), 1200, 800, avatarBefore);
+
+    // --- A. Desktop 1440x900 Studio Captures (100% self-consistent Light, Dark, Export Pack & Audit) ---
     console.log("Capturing 1440x900 desktop Studio (light, dark, export pack)...");
     const rawLight = path.join(DOCS, "studio-screenshot.png");
     const rawDark = path.join(tmpDir, "studio-dark-raw.png");
     const rawBatch = path.join(DOCS, "studio-batch-screenshot.png");
+    const studioPrompt = "清理产品图，提亮，稍微锐化，导出 1200px";
 
-    {
+    async function captureDesktopStudio(theme, outPath) {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-      await page.goto(`${baseUrl}/?demo=1&tab=history&theme=light`, { waitUntil: "networkidle" });
-      await page.waitForSelector("#suggestionBox:not(.hidden)");
+      await page.goto(`${baseUrl}/?theme=${theme}`, { waitUntil: "networkidle" });
+      await page.setInputFiles("#fileInput", cleanBefore);
+      await page.waitForSelector("#compareViewport:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
-      await page.waitForTimeout(300);
-      await page.screenshot({ path: rawLight, type: "png" });
-      fs.copyFileSync(rawLight, path.join(SITE_ASSETS, "studio-screenshot.png"));
+      await page.fill("#intentInput", studioPrompt);
+      await page.click("#suggestBtn");
+      await page.waitForSelector("#suggestionBox:not(.hidden)");
+      await page.click("#applySuggestionBtn");
+      await page.waitForSelector("#suggestionBox", { state: "hidden" });
+      await page.waitForFunction(() => document.getElementById("applyStateBadge")?.textContent === "APPLIED");
+      await page.click('.itab[data-tab="history"]');
+      await page.waitForTimeout(260);
+      await page.screenshot({ path: outPath, type: "png" });
       await page.close();
     }
 
-    {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-      await page.goto(`${baseUrl}/?demo=1&tab=history&theme=dark`, { waitUntil: "networkidle" });
-      await page.waitForSelector("#suggestionBox:not(.hidden)");
-      await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
-      await page.waitForTimeout(300);
-      await page.screenshot({ path: rawDark, type: "png" });
-      await page.close();
-    }
+    await captureDesktopStudio("light", rawLight);
+    fs.copyFileSync(rawLight, path.join(SITE_ASSETS, "studio-screenshot.png"));
 
+    await captureDesktopStudio("dark", rawDark);
+
+    // Export Pack & Audit capture (full-width focus, real serum bottle photo, clean contact sheet & PASS/WARN badges)
     {
       const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-      await page.goto(`${baseUrl}/?demo=1&surface=batch&audit_profile=ecommerce&theme=light`, { waitUntil: "networkidle" });
+      await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
+      await page.setInputFiles("#fileInput", cleanBefore);
+      await page.waitForSelector("#compareViewport:not(.hidden)");
+      await page.click('.itab[data-tab="presets"]');
+      await page.locator(".preset-item").first().click();
+      await page.waitForFunction(() => document.getElementById("applyStateBadge")?.textContent === "APPLIED");
+      await page.click('[data-surface="batch"]');
+      await page.selectOption("#auditProfileSelect", "ecommerce");
+      await page.click("#runExportPackBtn");
       await page.waitForSelector("#packResults:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("packSheetImg")?.naturalWidth > 0);
       await page.waitForTimeout(300);
@@ -1059,7 +1832,7 @@ async function main() {
     {
       const page = await browser.newPage({ viewport: { width: 1120, height: 640 }, deviceScaleFactor: 1 });
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
-      await page.click("#emptySampleBtn");
+      await page.setInputFiles("#fileInput", avatarBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
       await page.fill("#intentInput", "证件照换蓝底");
@@ -1081,7 +1854,7 @@ async function main() {
       path.join(SITE_ASSETS, "studio-unsupported-hint.png")
     );
 
-    // --- B. Mobile 390px iPhone Studio Captures (3 distinct views) ---
+    // --- B. Mobile 390px iPhone Studio Captures (3 distinct, high-impact visual views) ---
     console.log("Capturing 390px mobile Studio views (compare + export + Xiaohongshu 3:4 <=500KB)...");
     const rawMobCompare = path.join(tmpDir, "mobile-compare-raw.png");
     const rawMobExport = path.join(tmpDir, "mobile-export-raw.png");
@@ -1089,11 +1862,16 @@ async function main() {
 
     {
       const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
-      await page.goto(`${baseUrl}/?demo=1&tab=adjust&theme=light`, { waitUntil: "networkidle" });
+      await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
+      await page.setInputFiles("#fileInput", mktBefore);
+      await page.waitForSelector("#compareViewport:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
-      // Dismiss pending suggestion box and scroll cleanly to top so Before/After split canvas is hero-framed
-      const dismiss = await page.$("#dismissSuggestionBtn");
-      if (dismiss && (await dismiss.isVisible())) await dismiss.click();
+      await page.fill("#intentInput", "去灰提亮，做成电商白底方图");
+      await page.click("#suggestBtn");
+      await page.waitForSelector("#suggestionBox:not(.hidden)");
+      await page.click("#applySuggestionBtn");
+      await page.waitForSelector("#suggestionBox", { state: "hidden" });
+      await page.waitForFunction(() => (document.getElementById("metricDims")?.textContent || "").includes("1080"));
       await page.evaluate(() => window.scrollTo(0, 0));
       await page.waitForTimeout(250);
       await page.screenshot({ path: rawMobCompare, type: "png" });
@@ -1102,32 +1880,40 @@ async function main() {
 
     {
       const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
-      await page.goto(`${baseUrl}/?demo=1&surface=batch&audit_profile=ecommerce&theme=dark`, { waitUntil: "networkidle" });
+      await page.goto(`${baseUrl}/?theme=dark`, { waitUntil: "networkidle" });
+      await page.setInputFiles("#fileInput", cleanBefore);
+      await page.waitForSelector("#compareViewport:not(.hidden)");
+      await page.click('.itab[data-tab="presets"]');
+      await page.locator(".preset-item").first().click();
+      await page.waitForFunction(() => document.getElementById("applyStateBadge")?.textContent === "APPLIED");
+      await page.click('[data-surface="batch"]');
+      await page.selectOption("#auditProfileSelect", "ecommerce");
+      await page.click("#runExportPackBtn");
       await page.waitForSelector("#packResults:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("packSheetImg")?.naturalWidth > 0);
-      await page.waitForTimeout(250);
       await page.evaluate(() => {
         const target = document.getElementById("packResults");
         if (target) target.scrollIntoView({ behavior: "instant", block: "start" });
       });
-      await page.waitForTimeout(200);
+      await page.waitForTimeout(250);
       await page.screenshot({ path: rawMobExport, type: "png" });
       await page.close();
     }
 
-    // Use the README quickstart sample for both the Studio capture and the CLI check.
-    const mktBeforeEarly = path.join(COMPARE_DIR, "marketplace-square-before.png");
-    await renderHtmlFixture(browser, buildProductFixtureHtml(), 1200, 800, mktBeforeEarly);
-    const product = path.join(tmpDir, "product.png");
+    // Xiaohongshu 3:4 + <=500KB mobile capture:
+    // Upper half clearly shows the 3:4 Before/After split comparison of the serum bottle + compression delta;
+    // lower half shows the Chinese intent + telemetry + applied History step (no wall of English JSON!).
     const xhsOutput = path.join(tmpDir, "xhs.jpg");
-    const xhsPrompt = "小红书封面 3:4，压到 500KB 以内";
-    execFileSync(BIN, ["sample", "--output", product, "--width", "1200", "--height", "800"]);
-    execFileSync(BIN, ["apply", "--input", product, "--output", xhsOutput, "--prompt", xhsPrompt, "--json"]);
+    const xhsPrompt = "提亮去灰，小红书封面 3:4，压到 500KB 以内";
+    execFileSync(BIN, ["apply", "--input", cleanBefore, "--output", xhsOutput, "--prompt", xhsPrompt, "--json"]);
+    const xhsCliBytes = fs.statSync(xhsOutput).size;
+    const xhsBeforeBytes = fs.statSync(cleanBefore).size;
+    const xhsDeltaPct = (((xhsCliBytes - xhsBeforeBytes) / xhsBeforeBytes) * 100).toFixed(1);
 
     {
       const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
-      await page.setInputFiles("#fileInput", product);
+      await page.setInputFiles("#fileInput", cleanBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
       await page.waitForFunction(() => document.getElementById("afterImg")?.naturalWidth > 0);
       await page.fill("#intentInput", xhsPrompt);
@@ -1145,15 +1931,12 @@ async function main() {
           !Buffer.from(studioImage.split(",")[1], "base64").equals(cliImage)) {
         throw new Error("Studio and CLI generated different Xiaohongshu covers");
       }
-      console.log("Xiaohongshu JPEG:", cliImage.length, "bytes");
-      // Switch to History tab so bottom half shows the Chinese prompt history + Applied Pipeline (center_crop 3:4)
+      console.log(`Xiaohongshu JPEG: ${cliImage.length} bytes (${fmtKb(cliImage.length)}, ${xhsDeltaPct}%)`);
+      // Keep the 3:4 split image + Chinese intent bar + compression telemetry + compact History step in frame!
       await page.click('.itab[data-tab="history"]');
-      // Re-open the suggestion panel so the 390px view clearly shows BOTH the 3:4 compressed size telemetry AND the <=500KB suggestion card
-      await page.click("#suggestBtn");
-      await page.waitForSelector("#suggestionBox:not(.hidden)");
       await page.evaluate(() => {
-        const tel = document.getElementById("telemetryBar");
-        if (tel) tel.scrollIntoView({ behavior: "instant", block: "start" });
+        const intent = document.getElementById("intentForm");
+        if (intent) intent.scrollIntoView({ behavior: "instant", block: "start" });
       });
       await page.waitForTimeout(250);
       await page.screenshot({ path: rawMobXhs, type: "png" });
@@ -1174,27 +1957,12 @@ async function main() {
 
     await renderIphoneFrame(browser, rawMobXhs, path.join(DOCS, "iphone-xhs-targetkb.png"), {
       theme: "light",
-      caption: "v0.4.7 · 390px · 3:4 Crop & Target <=500KB",
+      caption: `v0.4.7 · 3:4 1080×1440 · ${fmtKb(xhsCliBytes)} (${xhsDeltaPct}%)`,
     });
     fs.copyFileSync(path.join(DOCS, "iphone-xhs-targetkb.png"), path.join(SITE_ASSETS, "iphone-xhs-targetkb.png"));
 
     // --- C. Real Before/After Comparisons (4 Real Presets) ---
-    console.log("Generating deterministic fixtures & running real pixelpatch apply presets...");
-    const cleanBefore = path.join(COMPARE_DIR, "clean-product-before.png");
-    const cleanAfter = path.join(COMPARE_DIR, "clean-product-after.png");
-    execFileSync(BIN, ["sample", "--output", cleanBefore, "--width", "1200", "--height", "800"]);
-
-    const mktBefore = mktBeforeEarly;
-    const mktAfter = path.join(COMPARE_DIR, "marketplace-square-after.png");
-
-    const docBefore = path.join(COMPARE_DIR, "document-scan-before.png");
-    const docAfter = path.join(COMPARE_DIR, "document-scan-after.png");
-    await renderHtmlFixture(browser, buildDocumentFixtureHtml(), 1200, 800, docBefore);
-
-    const avatarBefore = path.join(COMPARE_DIR, "social-avatar-before.png");
-    const avatarAfter = path.join(COMPARE_DIR, "social-avatar-after.png");
-    await renderHtmlFixture(browser, buildAvatarFixtureHtml(), 1200, 800, avatarBefore);
-
+    console.log("Running real pixelpatch apply presets on all 4 studio fixtures...");
     const presetJobs = [
       { id: "clean-product", title: "Clean Product Photo", beforePath: cleanBefore, afterPath: cleanAfter },
       { id: "marketplace-square", title: "Marketplace Square 1:1", beforePath: mktBefore, afterPath: mktAfter },
@@ -1229,12 +1997,17 @@ async function main() {
 
     await renderPresetsWall(browser, presetMetrics, path.join(DOCS, "presets-before-after.png"));
 
-    // --- D. Real Studio Interactive Workflow Animated WebP ---
-    console.log("Recording real Studio workflow animated WebP...");
-    const demoWebp = path.join(DOCS, "studio-demo.webp");
-    const webpBytes = await recordStudioDemoWebp(browser, baseUrl, mktBefore, demoWebp, tmpDir);
-    fs.copyFileSync(demoWebp, path.join(SITE_ASSETS, "studio-demo.webp"));
-    console.log(`Generated ${demoWebp} (${fmtKb(webpBytes)})`);
+    // --- D. Real Studio Interactive Workflow Animated WebPs (Light & Dark) ---
+    console.log("Recording real Studio workflow animated WebPs (light & dark)...");
+    const demoWebpLight = path.join(DOCS, "studio-demo.webp");
+    const webpLightBytes = await recordStudioDemoWebp(browser, baseUrl, mktBefore, demoWebpLight, tmpDir, "light");
+    fs.copyFileSync(demoWebpLight, path.join(SITE_ASSETS, "studio-demo.webp"));
+    console.log(`Generated ${demoWebpLight} (${fmtKb(webpLightBytes)})`);
+
+    const demoWebpDark = path.join(DOCS, "studio-demo-dark.webp");
+    const webpDarkBytes = await recordStudioDemoWebp(browser, baseUrl, mktBefore, demoWebpDark, tmpDir, "dark");
+    fs.copyFileSync(demoWebpDark, path.join(SITE_ASSETS, "studio-demo-dark.webp"));
+    console.log(`Generated ${demoWebpDark} (${fmtKb(webpDarkBytes)})`);
 
     // --- E. Refresh 1200x630 OG Preview ---
     console.log("Rendering fresh v0.4.7 OG preview card...");
@@ -1243,7 +2016,12 @@ async function main() {
     console.log(
       JSON.stringify(
         {
-          demo_webp_kb: Number((webpBytes / 1024).toFixed(1)),
+          demo_webp_light_kb: Number((webpLightBytes / 1024).toFixed(1)),
+          demo_webp_dark_kb: Number((webpDarkBytes / 1024).toFixed(1)),
+          xhs_jpeg_bytes: xhsCliBytes,
+          xhs_jpeg_kb: Number((xhsCliBytes / 1024).toFixed(1)),
+          xhs_before_kb: Number((xhsBeforeBytes / 1024).toFixed(1)),
+          xhs_delta_pct: xhsDeltaPct,
           presets: presetMetrics.map(({ rawReport, ...rest }) => ({
             id: rest.id,
             dims: rest.dims,

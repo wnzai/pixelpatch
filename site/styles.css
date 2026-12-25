@@ -54,11 +54,13 @@
 html {
   scroll-behavior: smooth;
   max-width: 100%;
+  overflow-x: clip;
 }
 
 body {
   margin: 0;
   max-width: 100%;
+  overflow-x: clip;
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -545,6 +547,7 @@ section[id], main[id] {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
 }
 
 .spec-row:last-child {
@@ -1530,6 +1533,16 @@ section[id], main[id] {
   .section-head-split {
     gap: 8px;
   }
+  .data-table th,
+  .data-table td {
+    padding: 10px 10px;
+    font-size: 12.5px;
+    white-space: normal;
+  }
+  .data-table td.cell-time,
+  .data-table td[data-col="mem"] {
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 820px) {
@@ -1549,7 +1562,7 @@ section[id], main[id] {
 @media (max-width: 680px) {
   .nav-inner {
     min-height: 52px;
-    padding: 0;
+    padding-inline: 16px;
     flex-wrap: nowrap;
     gap: 8px;
   }
@@ -1665,8 +1678,9 @@ section[id], main[id] {
 }
 
 @media (max-width: 600px) {
-  .container {
-    padding: 0 14px;
+  .container,
+  .nav-inner {
+    padding-inline: 14px;
   }
   .hero {
     padding: 24px 0 42px;
@@ -1710,11 +1724,16 @@ section[id], main[id] {
   }
   .install-tabs {
     display: grid;
-    grid-template-columns: 1.5fr 1fr 1fr;
+    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr) minmax(0, 1fr);
+    width: 100%;
   }
   .tab-btn {
     padding-inline: 4px;
     min-height: 36px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .shot-tab {
     min-height: 36px;

@@ -58,8 +58,8 @@
       "devices.macLight": "macOS Desktop · Light Studio (1440px)",
       "devices.macDark": "macOS Desktop · Obsidian Dark (1440px)",
       "devices.phoneCompare": "390px Mobile · Split Compare & Telemetry",
-      "devices.xhsSample": "The 1200×800 <code>pixelpatch sample</code> image yields a 1080×1440 JPEG (76,711 bytes) with the 500 KB Xiaohongshu prompt. Studio and CLI outputs match byte for byte.",
-      "devices.phoneXhs": "3:4 · 1080×1440 · 74.9 KB JPEG",
+      "devices.xhsSample": "Running the Xiaohongshu 3:4 <=500 KB prompt in Studio and CLI produces byte-identical 1080×1440 JPEGs (407.4 KB / -66.2% on the 1200×800 product shot; 76,711 bytes on <code>pixelpatch sample</code>).",
+      "devices.phoneXhs": "3:4 · 1080×1440 · 407.4 KB (-66.2%)",
       "devices.phoneExport": "390px Mobile · Export Pack & Audit Gate",
       "pipeline.kicker": "TRANSPARENT CONTRACT",
       "pipeline.title": "Review the recipe before applying it",
@@ -179,8 +179,8 @@
       "devices.macLight": "macOS 桌面端 · 亮色工作台 (1440px)",
       "devices.macDark": "macOS 桌面端 · 黑曜石暗色 (1440px)",
       "devices.phoneCompare": "390px 移动端 · 分屏对比与遥测",
-      "devices.xhsSample": "使用 <code>pixelpatch sample</code> 生成 1200×800 样图，输入小红书封面 500 KB 限额提示后得到 1080×1440 JPEG（76,711 字节）。工作台和 CLI 输出逐字节一致。",
-      "devices.phoneXhs": "小红书 3:4 · 1080×1440 · 74.9 KB JPEG",
+      "devices.xhsSample": "在工作台和 CLI 中执行小红书 3:4 ≤500 KB 提示会生成逐字节一致的 1080×1440 JPEG（1200×800 商品样图压至 407.4 KB / -66.2%，<code>pixelpatch sample</code> 样图为 76,711 字节）。",
+      "devices.phoneXhs": "小红书 3:4 · 1080×1440 · 407.4 KB (-66.2%)",
       "devices.phoneExport": "390px 移动端 · 导出包与质量门禁",
       "pipeline.kicker": "透明可控的配方协议",
       "pipeline.title": "改任何一个像素前，先看清完整配方",
@@ -272,6 +272,7 @@
   const HERO_SHOTS = {
     demo: {
       src: "assets/studio-demo.webp",
+      srcDark: "assets/studio-demo-dark.webp",
       width: 1120,
       height: 690,
       altZh: "粘贴图片，输入中文意图，审阅白底方图配方并应用、对比和导出",
@@ -325,8 +326,8 @@
       afterW: 1080,
       afterH: 1080,
       dims: "1200×800 → 1080×1080",
-      size: "458.9 KB → 685.9 KB",
-      time: "59.6 ms",
+      size: "1187.3 KB → 1107.4 KB (-6.7%)",
+      time: "61.7 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset marketplace-square",
     },
     "clean-product": {
@@ -337,8 +338,8 @@
       afterW: 1200,
       afterH: 800,
       dims: "1200×800",
-      size: "250.6 KB → 274.8 KB",
-      time: "54.1 ms",
+      size: "1203.8 KB → 2376.3 KB (+97.4%)",
+      time: "60.8 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset clean-product",
     },
     "document-scan": {
@@ -349,8 +350,8 @@
       afterW: 1200,
       afterH: 800,
       dims: "1200×800",
-      size: "505.9 KB → 701.0 KB",
-      time: "52.8 ms",
+      size: "571.6 KB → 705.2 KB (+23.4%)",
+      time: "53.2 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset document-scan",
     },
     "social-avatar": {
@@ -361,8 +362,8 @@
       afterW: 512,
       afterH: 512,
       dims: "1200×800 → 512×512",
-      size: "263.5 KB → 166.3 KB (-36.9%)",
-      time: "17.9 ms",
+      size: "1180.9 KB → 566.7 KB (-52.0%)",
+      time: "21.4 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset social-avatar",
     },
   };
@@ -569,6 +570,21 @@
     }
   }
 
+  function renderHeroShot(key) {
+    const shot = HERO_SHOTS[key];
+    if (!shot) return;
+    activeHeroShot = key;
+    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const resolvedSrc = isDark && shot.srcDark ? shot.srcDark : shot.src;
+    if (heroShotImg.getAttribute("src") !== resolvedSrc) {
+      heroShotImg.src = resolvedSrc;
+    }
+    heroShotImg.width = shot.width;
+    heroShotImg.height = shot.height;
+    heroShotImg.alt = activeLang === "zh" ? shot.altZh : shot.alt;
+    heroShotCaption.innerHTML = shot.caption[activeLang];
+  }
+
   function applyTheme(theme) {
     const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
@@ -582,6 +598,7 @@
       : "https://api.star-history.com/svg?repos=wnzai/pixelpatch&type=Date";
     if (starHistoryImg.src !== chartUrl) starHistoryImg.src = chartUrl;
     starHistoryImg.closest("a").href = chartUrl;
+    renderHeroShot(activeHeroShot);
   }
 
   // Mobile drawer handling
@@ -694,9 +711,7 @@
     showInstallCommand(installEntry.cmd);
     installNote.textContent = installEntry.note[activeLang];
 
-    const shot = HERO_SHOTS[activeHeroShot];
-    heroShotImg.alt = activeLang === "zh" ? shot.altZh : shot.alt;
-    heroShotCaption.innerHTML = shot.caption[activeLang];
+    renderHeroShot(activeHeroShot);
 
     syncThemeControls(document.documentElement.getAttribute("data-theme") || initialTheme);
     setDrawerOpen(!mobileDrawer.hidden);
@@ -729,16 +744,7 @@
       });
       btn.classList.add("active");
       btn.setAttribute("aria-pressed", "true");
-      const key = btn.dataset.shot;
-      const shot = HERO_SHOTS[key];
-      if (shot) {
-        activeHeroShot = key;
-        heroShotImg.src = shot.src;
-        heroShotImg.width = shot.width;
-        heroShotImg.height = shot.height;
-        heroShotImg.alt = activeLang === "zh" ? shot.altZh : shot.alt;
-        heroShotCaption.innerHTML = shot.caption[activeLang];
-      }
+      renderHeroShot(btn.dataset.shot);
     });
   });
 

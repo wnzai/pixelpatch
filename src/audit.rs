@@ -354,7 +354,7 @@ pub struct PixelToneAudit {
     pub has_uniform_white_border: bool,
 }
 
-/// Scans encoded PNG/JPEG/WebP container headers for EXIF/XMP/IPTC/text metadata chunks.
+/// Scans encoded PNG/JPEG/WebP/GIF container headers for EXIF/XMP/IPTC/text/comment metadata chunks.
 pub fn detect_embedded_metadata(bytes: &[u8]) -> MetadataScan {
     let mut markers = Vec::new();
 
@@ -366,7 +366,7 @@ pub fn detect_embedded_metadata(bytes: &[u8]) -> MetadataScan {
                 u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
                     as usize;
             let chunk_type = &bytes[pos + 4..pos + 8];
-            if matches!(chunk_type, b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt") {
+            if matches!(chunk_type, b"eXIf" | b"tEXt" | b"iTXt" | b"zTXt" | b"tIME") {
                 let tag = format!("PNG:{}", String::from_utf8_lossy(chunk_type));
                 if !markers.contains(&tag) {
                     markers.push(tag);
@@ -418,7 +418,9 @@ pub fn detect_embedded_metadata(bytes: &[u8]) -> MetadataScan {
                     let payload = &bytes[pos + 2..pos + seg_len];
                     let tag = if payload.starts_with(b"Exif\0\0") {
                         "JPEG:EXIF"
-                    } else if payload.starts_with(b"http://ns.adobe.com/xap/") {
+                    } else if payload.starts_with(b"http://ns.adobe.com/xap/")
+                        || payload.starts_with(b"http://ns.adobe.com/xmp/")
+                    {
                         "JPEG:XMP"
                     } else {
                         "JPEG:APP1"
@@ -462,6 +464,126 @@ pub fn detect_embedded_metadata(bytes: &[u8]) -> MetadataScan {
                 break;
             }
             pos = next;
+        }
+    } else if bytes.len() >= 14 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        // GIF block scan for Comment (0x21 0xFE) and XMP Application (0x21 0xFF "XMP DataXMP") extensions.
+        let packed = bytes[10];
+        let mut pos = 13usize;
+        if (packed & 0x80) != 0 {
+            let gct_size = 3usize * (1usize << ((packed & 0x07) + 1));
+            pos = pos.saturating_add(gct_size);
+        }
+        while pos < bytes.len() {
+            match bytes[pos] {
+                0x3B => break, // Trailer
+                0x2C => {
+                    // Image Descriptor
+                    if pos + 10 > bytes.len() {
+                        break;
+                    }
+                    let img_packed = bytes[pos + 9];
+                    pos += 10;
+                    if (img_packed & 0x80) != 0 {
+                        let lct_size = 3usize * (1usize << ((img_packed & 0x07) + 1));
+                        pos = pos.saturating_add(lct_size);
+                    }
+                    if pos >= bytes.len() {
+                        break;
+                    }
+                    pos += 1; // LZW minimum code size
+                    while pos < bytes.len() {
+                        let sub_len = bytes[pos] as usize;
+                        pos += 1;
+                        if sub_len == 0 {
+                            break;
+                        }
+                        pos = pos.saturating_add(sub_len);
+                    }
+                }
+                0x21 => {
+                    // Extension Introducer
+                    if pos + 2 > bytes.len() {
+                        break;
+                    }
+                    let label = bytes[pos + 1];
+                    pos += 2;
+                    if label == 0xFE {
+                        let mut has_data = false;
+                        while pos < bytes.len() {
+                            let sub_len = bytes[pos] as usize;
+                            pos += 1;
+                            if sub_len == 0 {
+                                break;
+                            }
+                            has_data = true;
+                            pos = pos.saturating_add(sub_len);
+                        }
+                        if has_data && !markers.iter().any(|m| m == "GIF:COM") {
+                            markers.push("GIF:COM".into());
+                        }
+                    } else if label == 0xFF {
+                        if pos >= bytes.len() {
+                            break;
+                        }
+                        let block_size = bytes[pos] as usize;
+                        pos += 1;
+                        let is_xmp = block_size == 11
+                            && pos + 11 <= bytes.len()
+                            && &bytes[pos..pos + 11] == b"XMP DataXMP";
+                        pos = pos.saturating_add(block_size);
+                        if is_xmp {
+                            if !markers.iter().any(|m| m == "GIF:XMP") {
+                                markers.push("GIF:XMP".into());
+                            }
+                            let start = pos;
+                            let mut standard_ok = false;
+                            let mut scan = start;
+                            while scan < bytes.len() {
+                                let sub_len = bytes[scan] as usize;
+                                scan += 1;
+                                if sub_len == 0 {
+                                    standard_ok = true;
+                                    break;
+                                }
+                                scan = scan.saturating_add(sub_len);
+                            }
+                            if standard_ok
+                                && scan <= bytes.len()
+                                && (scan == bytes.len()
+                                    || matches!(bytes[scan], 0x21 | 0x2C | 0x3B))
+                            {
+                                pos = scan;
+                            } else if let Some(rel) = bytes[start..]
+                                .windows(4)
+                                .position(|w| w == [0x02, 0x01, 0x00, 0x00])
+                            {
+                                pos = start + rel + 4;
+                            } else {
+                                break;
+                            }
+                        } else {
+                            while pos < bytes.len() {
+                                let sub_len = bytes[pos] as usize;
+                                pos += 1;
+                                if sub_len == 0 {
+                                    break;
+                                }
+                                pos = pos.saturating_add(sub_len);
+                            }
+                        }
+                    } else {
+                        while pos < bytes.len() {
+                            let sub_len = bytes[pos] as usize;
+                            pos += 1;
+                            if sub_len == 0 {
+                                break;
+                            }
+                            pos = pos.saturating_add(sub_len);
+                        }
+                    }
+                }
+                _ => break,
+            }
         }
     }
 
@@ -556,16 +678,41 @@ pub fn audit_processed_item(
     report: &ProcessReport,
     policy: &AuditPolicy,
 ) -> ItemAudit {
+    audit_processed_item_inner(id, label, filename, img, None, report, policy)
+}
+
+pub fn audit_processed_item_with_bytes(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    filename: impl Into<String>,
+    img: &RgbaImage,
+    encoded: &[u8],
+    report: &ProcessReport,
+    policy: &AuditPolicy,
+) -> ItemAudit {
+    audit_processed_item_inner(id, label, filename, img, Some(encoded), report, policy)
+}
+
+fn audit_processed_item_inner(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    filename: impl Into<String>,
+    img: &RgbaImage,
+    encoded: Option<&[u8]>,
+    report: &ProcessReport,
+    policy: &AuditPolicy,
+) -> ItemAudit {
     let tone = analyze_pixel_tone(img);
     let mut findings = Vec::new();
 
-    let upscale_ratio = if report.before.width > 0 && report.before.height > 0 {
+    let raw_ratio = if report.before.width > 0 && report.before.height > 0 {
         let rx = report.after.width as f64 / report.before.width as f64;
         let ry = report.after.height as f64 / report.before.height as f64;
         Some(round2(rx.max(ry)))
     } else {
         None
     };
+    let upscale_ratio = report.effective_scale_ratio.map(round2).or(raw_ratio);
 
     if let Some(ratio) = upscale_ratio
         && ratio > policy.max_upscale_ratio + 1e-6
@@ -575,10 +722,19 @@ pub fn audit_processed_item(
         } else {
             AuditSeverity::Warn
         };
-        findings.push(AuditFinding {
-            code: "upscale_risk".into(),
-            severity: sev,
-            message: format!(
+        let framed_differently = raw_ratio.is_some_and(|raw| (raw - ratio).abs() > 0.02);
+        let message = if framed_differently {
+            format!(
+                "Upscaled content {:.2}x (source {}x{}, output {}x{}, limit {:.2}x)",
+                ratio,
+                report.before.width,
+                report.before.height,
+                report.after.width,
+                report.after.height,
+                policy.max_upscale_ratio
+            )
+        } else {
+            format!(
                 "Upscaled {:.2}x from {}x{} to {}x{} (limit {:.2}x)",
                 ratio,
                 report.before.width,
@@ -586,13 +742,31 @@ pub fn audit_processed_item(
                 report.after.width,
                 report.after.height,
                 policy.max_upscale_ratio
-            ),
+            )
+        };
+        findings.push(AuditFinding {
+            code: "upscale_risk".into(),
+            severity: sev,
+            message,
             detail: Some(
                 "Use a higher-resolution source or a smaller export target to avoid interpolation softness."
                     .into(),
             ),
         });
     }
+
+    let (metadata_stripped, metadata_markers) = if report.metadata_stripped {
+        (true, None)
+    } else if let Some(bytes) = encoded {
+        let meta = detect_embedded_metadata(bytes);
+        if meta.has_metadata {
+            (false, Some(meta.markers.join(", ")))
+        } else {
+            (true, None)
+        }
+    } else {
+        (false, None)
+    };
 
     evaluate_common_rules(
         &mut findings,
@@ -601,8 +775,8 @@ pub fn audit_processed_item(
         report.after.bytes,
         report.after.mean_luminance,
         report.after.luminance_std,
-        report.metadata_stripped,
-        None,
+        metadata_stripped,
+        metadata_markers,
         &tone,
         policy,
     );
@@ -660,7 +834,7 @@ pub fn audit_processed_item(
         upscale_ratio,
         shadow_clip_percent: tone.shadow_clip_percent,
         highlight_clip_percent: tone.highlight_clip_percent,
-        metadata_stripped: report.metadata_stripped,
+        metadata_stripped,
         findings,
     }
 }

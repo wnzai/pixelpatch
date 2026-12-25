@@ -2691,6 +2691,316 @@ fn decode_rejects_images_over_the_pixel_cap_before_allocating() {
         .unwrap_err()
         .to_string();
     assert!(!err.contains("at most 200 MP"), "{err}");
+
+    // Barely over 200 MP rounds up so the message never contradicts itself with "(200 MP); ... at most 200 MP".
+    let err = decode_rgba(&png_header_only(20_001, 10_001))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("201 MP"), "{err}");
+    assert!(!err.contains("(200 MP)"), "{err}");
+}
+
+#[test]
+fn audit_upscale_ratio_tracks_pad_square_crop_and_target_kb_downscale() {
+    let ecommerce = find_audit_profile("ecommerce").unwrap();
+
+    // 1. PadSquare on a wide 1200x600 source downscales content to 908x454 (0.76x) inside 1080x1080.
+    // Must NOT emit a false-positive upscale_risk warning.
+    let wide = generate_sample_png_bytes(1200, 600).unwrap();
+    let pad_recipe = find_preset("marketplace-square").unwrap().recipe;
+    let padded = process_bytes(&wide, &pad_recipe, EncodeOptions::default()).unwrap();
+    assert_eq!(padded.report.effective_scale_ratio, Some(0.76));
+    let padded_audit = audit_processed_item(
+        "pad-wide",
+        "pad-wide",
+        "pad-wide.png",
+        &padded.image,
+        &padded.report,
+        &ecommerce.policy,
+    );
+    assert_eq!(padded_audit.upscale_ratio, Some(0.76));
+    assert!(
+        !padded_audit
+            .findings
+            .iter()
+            .any(|f| f.code == "upscale_risk"),
+        "unexpected upscale_risk: {:?}",
+        padded_audit.findings
+    );
+
+    // 2. PadSquare on a 400x200 source upscales content to 908x454 (2.27x, not canvas 5.40x).
+    let small_wide = generate_sample_png_bytes(400, 200).unwrap();
+    let padded_small = process_bytes(&small_wide, &pad_recipe, EncodeOptions::default()).unwrap();
+    assert_eq!(padded_small.report.effective_scale_ratio, Some(2.27));
+    let padded_small_audit = audit_processed_item(
+        "pad-small",
+        "pad-small",
+        "pad-small.png",
+        &padded_small.image,
+        &padded_small.report,
+        &ecommerce.policy,
+    );
+    assert_eq!(padded_small_audit.upscale_ratio, Some(2.27));
+    let upscale_finding = padded_small_audit
+        .findings
+        .iter()
+        .find(|f| f.code == "upscale_risk")
+        .expect("expected upscale_risk for 2.27x");
+    assert_eq!(upscale_finding.severity, AuditSeverity::Warn);
+
+    // 3. Crop 200x200 from 1000x1000 then Resize to 540x540 is a 2.70x content upscale (Fail >= 2.5x),
+    // even though final canvas 540x540 is smaller than source 1000x1000.
+    let big = generate_sample_png_bytes(1000, 1000).unwrap();
+    let crop_resize = Recipe::new(
+        "Crop then upscale",
+        vec![
+            Operation::Crop {
+                x: 100,
+                y: 100,
+                width: 200,
+                height: 200,
+            },
+            Operation::Resize {
+                width: Some(540),
+                height: Some(540),
+                fit: ResizeFit::Exact,
+            },
+        ],
+    );
+    let cropped = process_bytes(&big, &crop_resize, EncodeOptions::default()).unwrap();
+    assert_eq!(cropped.report.effective_scale_ratio, Some(2.7));
+    let cropped_audit = audit_processed_item(
+        "crop-up",
+        "crop-up",
+        "crop-up.png",
+        &cropped.image,
+        &cropped.report,
+        &ecommerce.policy,
+    );
+    assert_eq!(cropped_audit.upscale_ratio, Some(2.7));
+    let crop_finding = cropped_audit
+        .findings
+        .iter()
+        .find(|f| f.code == "upscale_risk")
+        .expect("expected upscale_risk for cropped 2.70x upscale");
+    assert_eq!(crop_finding.severity, AuditSeverity::Fail);
+
+    // 4. Target-KB downscaling reduces effective_scale_ratio below the pre-budget resize scale.
+    let xhs_recipe = Recipe::new(
+        "3:4 cover",
+        vec![
+            Operation::CenterCrop {
+                aspect_w: 3,
+                aspect_h: 4,
+            },
+            Operation::Resize {
+                width: Some(1080),
+                height: Some(1440),
+                fit: ResizeFit::Cover,
+            },
+        ],
+    );
+    let src_1200 = generate_sample_png_bytes(1200, 800).unwrap();
+    let budgeted = process_bytes(
+        &src_1200,
+        &xhs_recipe,
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+            target_max_bytes: Some(8 * 1024),
+        },
+    )
+    .unwrap();
+    assert!(
+        budgeted.report.effective_scale_ratio.unwrap() < 1.8,
+        "expected target_max_bytes downscale to lower effective_scale_ratio, got {:?}",
+        budgeted.report.effective_scale_ratio
+    );
+}
+
+#[test]
+fn detect_embedded_metadata_covers_gif_png_time_and_extended_xmp() {
+    // 1. PNG tIME, post-IDAT iTXt (XMP), and post-IDAT eXIf chunks.
+    let base_png = generate_sample_png_bytes(64, 64).unwrap();
+    let iend_pos = base_png.len() - 12;
+    let time_chunk = png_chunk(b"tIME", &[0x07, 0xEA, 12, 25, 12, 0, 0]);
+    let mut png_with_time = Vec::new();
+    png_with_time.extend_from_slice(&base_png[..iend_pos]);
+    png_with_time.extend_from_slice(&time_chunk);
+    png_with_time.extend_from_slice(&base_png[iend_pos..]);
+    let scan_time = detect_embedded_metadata(&png_with_time);
+    assert!(scan_time.has_metadata);
+    assert!(scan_time.markers.iter().any(|m| m == "PNG:tIME"));
+
+    let mut itxt_payload = b"XML:com.adobe.xmp\0\0\0\0\0".to_vec();
+    itxt_payload.extend_from_slice(b"<x:xmpmeta/>");
+    let mut png_post_idat_xmp = Vec::new();
+    png_post_idat_xmp.extend_from_slice(&base_png[..iend_pos]);
+    png_post_idat_xmp.extend_from_slice(&png_chunk(b"iTXt", &itxt_payload));
+    png_post_idat_xmp.extend_from_slice(&base_png[iend_pos..]);
+    let scan_xmp = detect_embedded_metadata(&png_post_idat_xmp);
+    assert!(scan_xmp.has_metadata);
+    assert!(scan_xmp.markers.iter().any(|m| m == "PNG:iTXt"));
+
+    // 2. JPEG Extended XMP APP1 segment is labeled JPEG:XMP.
+    let base_jpg = encode_image(
+        &generate_sample_photo(64, 64),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 85,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap()
+    .0;
+    let ext_xmp = b"http://ns.adobe.com/xmp/extension/\x00guid-123456789012345678901234567<x/>";
+    let mut jpg_ext_xmp = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    jpg_ext_xmp.extend_from_slice(&((ext_xmp.len() + 2) as u16).to_be_bytes());
+    jpg_ext_xmp.extend_from_slice(ext_xmp);
+    jpg_ext_xmp.extend_from_slice(&base_jpg[2..]);
+    let scan_jpg = detect_embedded_metadata(&jpg_ext_xmp);
+    assert!(scan_jpg.has_metadata);
+    assert!(scan_jpg.markers.iter().any(|m| m == "JPEG:XMP"));
+
+    // 3. Minimal valid 1x1 GIF89a with NETSCAPE2.0 (not metadata), Comment (GIF:COM), and XMP (GIF:XMP).
+    let minimal_gif_head: &[u8] = &[
+        b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255,
+    ];
+    let gif_frame: &[u8] = &[0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0x4C, 0x01, 0x00];
+    let netscape_ext: &[u8] = &[
+        0x21, 0xFF, 0x0B, b'N', b'E', b'T', b'S', b'C', b'A', b'P', b'E', b'2', b'.', b'0', 3, 1,
+        0, 0, 0,
+    ];
+
+    let mut gif_clean = Vec::new();
+    gif_clean.extend_from_slice(minimal_gif_head);
+    gif_clean.extend_from_slice(netscape_ext);
+    gif_clean.extend_from_slice(gif_frame);
+    gif_clean.push(0x3B);
+    assert!(!detect_embedded_metadata(&gif_clean).has_metadata);
+
+    // GIF with Comment Extension + Adobe XMP Application Extension (with magic trailer)
+    let mut gif_dirty = Vec::new();
+    gif_dirty.extend_from_slice(minimal_gif_head);
+    gif_dirty.extend_from_slice(gif_frame);
+    // Adobe XMP extension with raw packet + 258-byte magic trailer
+    gif_dirty.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+    gif_dirty.extend_from_slice(b"XMP DataXMP");
+    gif_dirty.extend_from_slice(b"<?xpacket begin=\"\"?><x:xmpmeta/><?xpacket end=\"w\"?>");
+    gif_dirty.push(0x01);
+    for b in (0u8..=255u8).rev() {
+        gif_dirty.push(b);
+    }
+    gif_dirty.push(0x00);
+    // Comment extension placed AFTER XMP to verify parser stays synchronized
+    gif_dirty.extend_from_slice(&[0x21, 0xFE, 6]);
+    gif_dirty.extend_from_slice(b"secret");
+    gif_dirty.push(0x00);
+    gif_dirty.push(0x3B);
+
+    let scan_gif = detect_embedded_metadata(&gif_dirty);
+    assert!(scan_gif.has_metadata);
+    assert!(
+        scan_gif.markers.iter().any(|m| m == "GIF:XMP"),
+        "{:?}",
+        scan_gif.markers
+    );
+    assert!(
+        scan_gif.markers.iter().any(|m| m == "GIF:COM"),
+        "{:?}",
+        scan_gif.markers
+    );
+}
+
+#[test]
+fn keep_metadata_passthrough_audit_matches_standalone_audit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let in_dir = tmp.path().join("in");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+
+    // Clean PNG (no embedded metadata)
+    let clean_png = generate_sample_png_bytes(420, 300).unwrap();
+    std::fs::write(in_dir.join("clean.png"), &clean_png).unwrap();
+
+    // Dirty PNG (contains tEXt chunk)
+    let iend_pos = clean_png.len() - 12;
+    let mut dirty_png = Vec::new();
+    dirty_png.extend_from_slice(&clean_png[..iend_pos]);
+    dirty_png.extend_from_slice(&png_chunk(b"tEXt", b"Author\0Jane"));
+    dirty_png.extend_from_slice(&clean_png[iend_pos..]);
+    std::fs::write(in_dir.join("dirty.png"), &dirty_png).unwrap();
+
+    let recipe = Recipe {
+        strip_metadata: false,
+        ..Recipe::default()
+    };
+    let ecommerce = find_audit_profile("ecommerce").unwrap();
+    let summary = pixelpatch::batch::run_batch_with_audit(
+        &BatchOptions {
+            input_dir: in_dir,
+            output_dir: out_dir.clone(),
+            recursive: false,
+            overwrite: false,
+            format_override: None,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: None,
+        },
+        &recipe,
+        &ecommerce.id,
+        &ecommerce.policy,
+    )
+    .unwrap();
+
+    let batch_audit = summary.audit.unwrap();
+    let standalone_audit =
+        pixelpatch::audit::audit_path(&out_dir, false, &ecommerce.id, &ecommerce.policy).unwrap();
+
+    let clean_batch = batch_audit
+        .items
+        .iter()
+        .find(|i| i.filename == "clean.png")
+        .unwrap();
+    let clean_standalone = standalone_audit
+        .items
+        .iter()
+        .find(|i| i.filename == "clean.png")
+        .unwrap();
+    assert!(clean_batch.metadata_stripped);
+    assert_eq!(
+        clean_batch.metadata_stripped,
+        clean_standalone.metadata_stripped
+    );
+    assert!(
+        !clean_batch
+            .findings
+            .iter()
+            .any(|f| f.code == "metadata_present")
+    );
+
+    let dirty_batch = batch_audit
+        .items
+        .iter()
+        .find(|i| i.filename == "dirty.png")
+        .unwrap();
+    let dirty_standalone = standalone_audit
+        .items
+        .iter()
+        .find(|i| i.filename == "dirty.png")
+        .unwrap();
+    assert!(!dirty_batch.metadata_stripped);
+    assert_eq!(
+        dirty_batch.metadata_stripped,
+        dirty_standalone.metadata_stripped
+    );
+    let batch_msg = &dirty_batch
+        .findings
+        .iter()
+        .find(|f| f.code == "metadata_present")
+        .unwrap()
+        .message;
+    assert!(batch_msg.contains("PNG:tEXt"), "{batch_msg}");
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]

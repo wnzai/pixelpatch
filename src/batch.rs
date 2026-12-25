@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::audit::{
-    AuditPolicy, AuditSummary, audit_encoded_bytes, audit_failed_item, audit_processed_item,
-    summarize_audit,
+    AuditPolicy, AuditSummary, audit_encoded_bytes, audit_failed_item,
+    audit_processed_item_with_bytes, summarize_audit,
 };
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
@@ -271,11 +271,12 @@ pub fn run_batch_with_audit(
                 succeeded += 1;
                 total_before += processed.report.before.bytes;
                 total_after += processed.report.after.bytes;
-                audit_items.push(audit_processed_item(
+                audit_items.push(audit_processed_item_with_bytes(
                     rel_display,
                     fname,
                     out_fname,
                     &processed.image,
+                    &processed.encoded,
                     &processed.report,
                     audit_policy,
                 ));

@@ -4,7 +4,7 @@ use std::time::Instant;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{AuditPolicy, AuditSummary, audit_processed_item, summarize_audit};
+use crate::audit::{AuditPolicy, AuditSummary, audit_processed_item_with_bytes, summarize_audit};
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
@@ -318,11 +318,12 @@ pub fn render_export_pack_with_audit(
         );
         total_out_bytes += processed.encoded.len();
 
-        let item_audit = audit_processed_item(
+        let item_audit = audit_processed_item_with_bytes(
             &variant.id,
             &variant.label,
             &filename,
             &processed.image,
+            &processed.encoded,
             &processed.report,
             audit_policy,
         );

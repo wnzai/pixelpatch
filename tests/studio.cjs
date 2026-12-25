@@ -118,6 +118,9 @@ async function check(page, url) {
   await page.locator(".preset-item").first().click();
   const preset = JSON.parse(await el("recipeJsonArea").inputValue());
   await tab("adjust").click();
+  // Fine-grained 0.01 sliders display exact preset values without snapping (e.g. +0.16 EV, +0.05).
+  assert.equal(await el("valExposure").innerText(), "+0.16 EV");
+  assert.equal(await el("valSaturation").innerText(), "+0.05");
   await el("ctrlContrast").focus();
   await page.keyboard.press("ArrowRight");
   const latest = await el("recipeJsonArea").inputValue();

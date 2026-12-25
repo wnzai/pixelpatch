@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audit::{
     AuditPolicy, AuditProfile, AuditSummary, audit_encoded_bytes, audit_failed_item,
-    audit_processed_item, builtin_audit_profiles, find_audit_profile, summarize_audit,
+    audit_processed_item_with_bytes, builtin_audit_profiles, find_audit_profile, summarize_audit,
 };
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::export_pack::{
@@ -766,11 +766,12 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                     succeeded += 1;
                     total_before += before_len;
                     total_after += processed.encoded.len();
-                    audit_items.push(audit_processed_item(
+                    audit_items.push(audit_processed_item_with_bytes(
                         item_id,
                         &fname,
                         &output_filename,
                         &processed.image,
+                        &processed.encoded,
                         &processed.report,
                         &policy,
                     ));

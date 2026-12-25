@@ -75,6 +75,17 @@ async function check(page, url) {
   }
   await page.locator('[data-surface="batch"]').click();
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+  // Audit profile summary formats width-only dimensions cleanly, lists alpha gate on strict, and reflects Max KB override.
+  await el("auditProfileSelect").selectOption("web-delivery");
+  const webSummary = await el("auditProfileSummary").innerText();
+  assert.match(webSummary, /min 320px width/);
+  assert.doesNotMatch(webSummary, /320×0px/);
+  await el("auditProfileSelect").selectOption("strict");
+  assert.match(await el("auditProfileSummary").innerText(), /alpha preserved/);
+  await el("auditMaxKbInput").fill("100");
+  assert.match(await el("auditProfileSummary").innerText(), /budget ≤100 KB \(override\)/);
+  await el("auditMaxKbInput").fill("");
+  await el("auditProfileSelect").selectOption("balanced");
   await page.locator('[data-surface="single"]').click();
   await tab("adjust").click();
   await page.setViewportSize({width: 1440, height: 900});
@@ -121,6 +132,15 @@ async function check(page, url) {
   // Fine-grained 0.01 sliders display exact preset values without snapping (e.g. +0.16 EV, +0.05).
   assert.equal(await el("valExposure").innerText(), "+0.16 EV");
   assert.equal(await el("valSaturation").innerText(), "+0.05");
+  // PSNR telemetry always formats to two decimal places matching CLI output.
+  await page.waitForFunction(() => /^\d+\.\d{2} dB$/.test(document.querySelector("#metricPsnr").textContent));
+  // Imported recipe JSON values outside the visual slider range still display their exact value.
+  await tab("history").click();
+  await el("recipeJsonArea").fill(JSON.stringify({version: 1, name: "High EV", strip_metadata: true, operations: [{op: "exposure", stops: 3.0}]}));
+  await el("applyJsonBtn").click();
+  await tab("adjust").click();
+  assert.equal(await el("valExposure").innerText(), "+3.00 EV");
+  await el("undoBtn").click();
   await el("ctrlContrast").focus();
   await page.keyboard.press("ArrowRight");
   const latest = await el("recipeJsonArea").inputValue();

@@ -787,14 +787,26 @@ fn audit_processed_item_inner(
         } else {
             AuditSeverity::Warn
         };
+        let (message, detail) = if report.output_format.eq_ignore_ascii_case("jpeg") {
+            (
+                format!(
+                    "Transparent source alpha was flattened to opaque white for {} output",
+                    report.output_format.to_uppercase()
+                ),
+                "Export as PNG or WebP to preserve transparency.",
+            )
+        } else {
+            (
+                "Transparent source alpha was flattened onto an opaque background during processing"
+                    .to_string(),
+                "Use a transparent pad_square background or omit opaque padding to preserve transparency.",
+            )
+        };
         findings.push(AuditFinding {
             code: "alpha_flattened".into(),
             severity: sev,
-            message: format!(
-                "Transparent source alpha was flattened to opaque white for {} output",
-                report.output_format.to_uppercase()
-            ),
-            detail: Some("Export as PNG or WebP to preserve transparency.".into()),
+            message,
+            detail: Some(detail.into()),
         });
     }
 

@@ -813,12 +813,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
         let contact_sheet_base64 = if !sheet_images.is_empty() {
             build_contact_sheet(
                 &sheet_images,
-                &ContactSheetOptions {
-                    columns: sheet_images.len().min(4) as u32,
-                    tile_size: 220,
-                    padding: 14,
-                    ..ContactSheetOptions::default()
-                },
+                &ContactSheetOptions::for_batch(sheet_images.len()),
             )
             .ok()
             .map(|s| base64::engine::general_purpose::STANDARD.encode(&s.encoded_png))

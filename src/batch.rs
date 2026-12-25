@@ -325,12 +325,7 @@ pub fn run_batch_with_audit(
         }
         let sheet = build_contact_sheet(
             &rendered_for_sheet,
-            &ContactSheetOptions {
-                columns: rendered_for_sheet.len().min(4) as u32,
-                tile_size: 240,
-                padding: 16,
-                ..ContactSheetOptions::default()
-            },
+            &ContactSheetOptions::for_batch(rendered_for_sheet.len()),
         )?;
         if let Some(parent) = sheet_path.parent()
             && !parent.as_os_str().is_empty()

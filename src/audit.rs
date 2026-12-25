@@ -953,7 +953,7 @@ pub fn audit_path(
     policy.validate()?;
 
     if !input.exists() {
-        return Err(PixelPatchError::BatchConflict(format!(
+        return Err(PixelPatchError::Audit(format!(
             "audit input does not exist: {}",
             input.display()
         )));
@@ -979,7 +979,7 @@ pub fn audit_path(
     };
 
     if files.is_empty() {
-        return Err(PixelPatchError::BatchConflict(format!(
+        return Err(PixelPatchError::Audit(format!(
             "no supported images found at {}",
             input.display()
         )));

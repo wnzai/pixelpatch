@@ -170,6 +170,9 @@
               <p class="install-note" id="upgradeNote" data-i18n="hero.upgrade">
                 <strong>Upgrading:</strong> run the same install command again. Saved recipe JSON files keep working and produce byte-identical output.
               </p>
+              <p class="install-note" id="firstRunNote" data-i18n="hero.firstRun">
+                <strong>First run:</strong> run <code>pixelpatch doctor</code> or <code>pixelpatch serve</code> (if <code>pixelpatch</code> is not found, add <code>~/.local/bin</code> to <code>PATH</code> as printed by the installer).
+              </p>
             </div>
 
             <div class="hero-links">
@@ -463,14 +466,14 @@
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>marketplace-square</code></td>
-                <td data-col="io">1920×1080 → 1080×1080 white PNG</td>
+                <td data-col="io" data-i18n="bench.ioMkt">1920×1080 → 1080×1080 white PNG</td>
                 <td data-col="size">401.1 KB → 202.0 KB (-49.6%)</td>
                 <td class="cell-time" data-col="time"><strong>121.52 ms</strong><br />115.30 ms</td>
                 <td data-col="mem">56.8 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>document-scan</code></td>
-                <td data-col="io">1920×1080 → 1920×1080 mono PNG</td>
+                <td data-col="io" data-i18n="bench.ioDoc">1920×1080 → 1920×1080 mono PNG</td>
                 <td data-col="size">401.1 KB → 414.2 KB</td>
                 <td class="cell-time" data-col="time"><strong>119.11 ms</strong><br />113.30 ms</td>
                 <td data-col="mem">37.0 MiB</td>
@@ -484,15 +487,15 @@
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>export-pack</code> + <code>audit</code></td>
-                <td data-col="io">1920×1080 → 3 sizes + sheet + JSON</td>
+                <td data-col="io" data-i18n="bench.ioPack">1920×1080 → 3 sizes + sheet + JSON</td>
                 <td data-col="size"><code>ecommerce-pack</code> + <code>ecommerce</code></td>
                 <td class="cell-time" data-col="time"><strong>394.96 ms</strong><br />387.88 ms</td>
                 <td data-col="mem">103.8 MiB</td>
               </tr>
               <tr>
-                <td class="cell-workload" data-col="workload"><code>audit</code> (standalone)</td>
-                <td data-col="io">3-file folder → quality JSON</td>
-                <td data-col="size">Read-only (no re-encode)</td>
+                <td class="cell-workload" data-col="workload" data-i18n="bench.wkAudit"><code>audit</code> (standalone)</td>
+                <td data-col="io" data-i18n="bench.ioAudit">3-file folder → quality JSON</td>
+                <td data-col="size" data-i18n="bench.szAudit">Read-only (no re-encode)</td>
                 <td class="cell-time" data-col="time"><strong>9.67 ms</strong><br />—</td>
                 <td data-col="mem">13.2 MiB</td>
               </tr>

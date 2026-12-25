@@ -20,6 +20,8 @@
         "Repair product photos, clean up scans and crop portraits. Paste or drop an image, review a recipe in English or Chinese and export it within a size limit. PixelPatch processes every pixel locally.",
       "hero.upgrade":
         "<strong>Upgrading:</strong> run the same install command again. Saved recipe JSON files keep working and produce byte-identical output.",
+      "hero.firstRun":
+        "<strong>First run:</strong> run <code>pixelpatch doctor</code> or <code>pixelpatch serve</code> (if <code>pixelpatch</code> is not found, add <code>~/.local/bin</code> to <code>PATH</code> as printed by the installer).",
       "hero.download": "Download v0.4.7",
       "hero.tryCompare": "Inspect Outputs",
       "hero.docs": "Docs",
@@ -78,6 +80,12 @@
       "bench.thSize": "Size Delta",
       "bench.thTime": "Median Wall / Rust Time",
       "bench.thMem": "Peak RSS",
+      "bench.ioMkt": "1920×1080 → 1080×1080 white PNG",
+      "bench.ioDoc": "1920×1080 → 1920×1080 mono PNG",
+      "bench.ioPack": "1920×1080 → 3 sizes + sheet + JSON",
+      "bench.wkAudit": "<code>audit</code> (standalone)",
+      "bench.ioAudit": "3-file folder → quality JSON",
+      "bench.szAudit": "Read-only (no re-encode)",
       "privacy.kicker": "PRIVACY & SECURITY",
       "privacy.title": "Your photos never leave localhost",
       "privacy.p1":
@@ -133,6 +141,8 @@
       "hero.lead":
         "修复商品图、增强文档扫描件、裁切人像。粘贴或拖入图片，用中文或英文描述需求，确认配方后按目标体积导出。所有像素都在本机处理。",
       "hero.upgrade": "<strong>升级：</strong>重新运行同一条安装命令即可。已保存的配方 JSON 可继续使用，输出逐字节一致。",
+      "hero.firstRun":
+        "<strong>首次运行：</strong>安装后运行 <code>pixelpatch doctor</code> 自检，或运行 <code>pixelpatch serve</code> 打开本地工作台（若提示找不到命令，请按终端提示将 <code>~/.local/bin</code> 加入 <code>PATH</code>）。",
       "hero.download": "下载 v0.4.7",
       "hero.tryCompare": "查看前后对比",
       "hero.docs": "中文文档",
@@ -191,6 +201,12 @@
       "bench.thSize": "体积变化",
       "bench.thTime": "总耗时 / Rust 耗时中位数",
       "bench.thMem": "峰值内存 (RSS)",
+      "bench.ioMkt": "1920×1080 → 1080×1080 白底方图 PNG",
+      "bench.ioDoc": "1920×1080 → 1920×1080 黑白扫描 PNG",
+      "bench.ioPack": "1920×1080 → 3 规格 + 联系表 + 审计 JSON",
+      "bench.wkAudit": "<code>audit</code>（独立只读审计）",
+      "bench.ioAudit": "3 图目录 → 质量报告 JSON",
+      "bench.szAudit": "只读扫描（不重编码）",
       "privacy.kicker": "隐私与安全边界",
       "privacy.title": "你的照片永远停留在 localhost",
       "privacy.p1":
@@ -214,7 +230,7 @@
       "stars.kicker": "开源社区增长",
       "stars.title": "Star History",
       "stars.cta": "去 GitHub 点 Star",
-      "eco.kicker": "相关项目互推",
+      "eco.kicker": "相关项目推荐",
       "eco.title": "同样克制、本地优先的生态工具",
       "eco.skyphone":
         "单二进制 Rust CLI 与桌面/Android 应用，通过 WebRTC + ChatGPT Skydive 语音控制手机。",
@@ -750,15 +766,37 @@
   });
 
   copyBtn.addEventListener("click", async () => {
+    const text = installCmd.textContent || "";
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(installCmd.textContent);
-      copyBtn.textContent = activeLang === "zh" ? "已复制" : "Copied";
-      setTimeout(() => {
-        copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
-      }, 1500);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
     } catch {
-      copyBtn.textContent = activeLang === "zh" ? "复制失败" : "Failed";
+      copied = false;
     }
+    if (!copied) {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch {
+        copied = false;
+      }
+    }
+    copyBtn.textContent = copied
+      ? (activeLang === "zh" ? "已复制" : "Copied")
+      : (activeLang === "zh" ? "复制失败" : "Failed");
+    setTimeout(() => {
+      copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
+    }, 1500);
   });
 
   // Interactive Before/After Slider

@@ -129,7 +129,7 @@ pub fn generate_sample_photo(width: u32, height: u32) -> RgbaImage {
                         }
                     } else {
                         // High-frequency resolution stripes for verifying sharpening.
-                        let stripe = ((rx / 2) % 2) == 0;
+                        let stripe = (rx / 2).is_multiple_of(2);
                         let v = if stripe { 196.0 } else { 54.0 };
                         rgb = [v, v, v];
                     }

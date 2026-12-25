@@ -90,6 +90,26 @@ pub struct ProcessedImage {
     pub report: ProcessReport,
 }
 
+/// Largest pixel count PixelPatch decodes. A 200 MP phone photo
+/// (16320x12240) or a wide panorama still fits; a tiny compressed PNG that
+/// declares 20000x20000 is rejected before it can allocate gigabytes.
+pub const MAX_DECODE_PIXELS: u64 = 200_000_000;
+
+fn check_decode_dimensions((width, height): (u32, u32)) -> Result<()> {
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels > MAX_DECODE_PIXELS {
+        return Err(PixelPatchError::InvalidParameter {
+            name: "input",
+            reason: format!(
+                "image is {width}x{height} ({} MP); PixelPatch decodes at most {} MP. Downscale it first",
+                pixels / 1_000_000,
+                MAX_DECODE_PIXELS / 1_000_000
+            ),
+        });
+    }
+    Ok(())
+}
+
 pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
     if bytes.is_empty() {
         return Err(PixelPatchError::InvalidParameter {
@@ -114,6 +134,7 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
         });
     }
     let mut decoder = reader.into_decoder()?;
+    check_decode_dimensions(decoder.dimensions())?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut dyn_img = DynamicImage::from_decoder(decoder)?;
     if orientation != Orientation::NoTransforms {

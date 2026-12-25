@@ -2,7 +2,7 @@
 name = "pixelpatch"
 version = "0.4.4"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "Local-first deterministic Rust image repair pipeline with offline natural-language recipe suggestions and a zero-upload web studio."
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/wnzai/pixelpatch"

@@ -356,11 +356,15 @@
 
   async function init() {
     const params = new URLSearchParams(window.location.search);
-    const paramTheme = params.get("theme");
-    const savedTheme = paramTheme === "dark" || paramTheme === "light"
-      ? paramTheme
-      : (localStorage.getItem("pixelpatch_studio_theme") || "light");
-    applyTheme(savedTheme);
+    applyTheme(resolveTheme(params.get("theme")));
+    // Without a saved choice, keep following the system setting live.
+    if (systemDark.addEventListener) {
+      systemDark.addEventListener("change", () => {
+        if (!readSavedTheme() && !isThemeName(params.get("theme"))) {
+          applyTheme(systemDark.matches ? "dark" : "light");
+        }
+      });
+    }
 
     try {
       const [healthRes, presetsRes, tplRes, auditRes] = await Promise.all([
@@ -422,6 +426,31 @@
     }
   }
 
+  const THEME_KEY = "pixelpatch_studio_theme";
+  const systemDark = window.matchMedia
+    ? window.matchMedia("(prefers-color-scheme: dark)")
+    : { matches: false };
+
+  function isThemeName(value) {
+    return value === "dark" || value === "light";
+  }
+
+  function readSavedTheme() {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      return isThemeName(saved) ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // `?theme=` (used by screenshots) wins, then the user's last manual choice,
+  // then the operating system's light/dark setting.
+  function resolveTheme(paramTheme) {
+    if (isThemeName(paramTheme)) return paramTheme;
+    return readSavedTheme() || (systemDark.matches ? "dark" : "light");
+  }
+
   function applyTheme(theme) {
     const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
@@ -437,7 +466,11 @@
     els.studioThemeBtn.addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       applyTheme(next);
-      localStorage.setItem("pixelpatch_studio_theme", next);
+      try {
+        localStorage.setItem(THEME_KEY, next);
+      } catch {
+        // Storage can be disabled; the switch still applies to this page.
+      }
     });
 
     els.errorDismissBtn.addEventListener("click", clearError);

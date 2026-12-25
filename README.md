@@ -17,7 +17,7 @@
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0A0A0A.svg)](#license)
-[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-0A0A0A.svg)](https://www.rust-lang.org/)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-0A0A0A.svg)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-0A0A0A.svg)](#supported-platforms--known-limitations)
 [![Zero Upload](https://img.shields.io/badge/pixels-100%25%20localhost-0A0A0A.svg)](#privacy--security-boundary)
 
@@ -59,7 +59,7 @@ curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | 
 irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 ```
 
-**From source (Rust 1.85+, zero C toolchain)**:
+**From source (Rust 1.88+, zero C toolchain)**:
 
 ```sh
 cargo install --git https://github.com/wnzai/pixelpatch --tag v0.4.4
@@ -229,7 +229,7 @@ python3 scripts/benchmark.py
 ## Supported Platforms & Known Limitations
 
 - **Prebuilt Release targets**: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc` (unsigned community binaries verified via SHA-256; or build from source via `cargo install`).
-- **Inputs**: PNG, JPEG, WebP, BMP and GIF. HEIC/HEIF and AVIF (the iPhone default) are not decoded. They fail with a message telling you to convert to JPEG first, and `batch` counts them as failed instead of ignoring them.
+- **Inputs**: PNG, JPEG, WebP, BMP and GIF. HEIC/HEIF and AVIF (the iPhone default) are not decoded. They fail with a message telling you to convert to JPEG first, and `batch` counts them as failed instead of ignoring them. Images over 200 megapixels (for example 20000×20000) are rejected before decoding with a message to downscale first, so a small but highly compressed file cannot exhaust memory.
 - **Lossless WebP only**: WebP export uses pure-Rust `image-webp` lossless mode to stay C-toolchain-free. Re-encoding animated images processes only the first frame and emits a warning.
 - **Web batch/audit cap**: Browser `/api/batch` and `/api/audit` cap requests at 24 files; use `pixelpatch batch` or `pixelpatch audit` CLI for large folders.
 - **Honest non-generative scope (`unsupported_hints`)**: No AI portrait matting, ID-photo background replacement, diffusion synthesis, layer stacks, or PSD editing. When asked for an unsupported task like `证件照换蓝底`, PixelPatch explicitly returns `unsupported_hints` and disables Apply rather than faking an edit:

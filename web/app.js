@@ -841,6 +841,8 @@
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
     els.auditProfileSelect.addEventListener("change", updateAuditProfileSummary);
+    els.auditMaxKbInput.addEventListener("input", updateAuditProfileSummary);
+    els.auditMaxKbInput.addEventListener("change", updateAuditProfileSummary);
     els.exportTemplateSelect.addEventListener("change", updateTemplateSummary);
     els.runExportPackBtn.addEventListener("click", runExportPack);
     els.downloadPackSheetBtn.addEventListener("click", () => {
@@ -973,10 +975,27 @@
     const prof = state.auditProfiles.find((p) => p.id === id);
     if (!prof) return;
     const pol = prof.policy;
+    const maxKbRaw = els.auditMaxKbInput.value.trim();
+    const customKb = maxKbRaw !== "" ? Number(maxKbRaw) : NaN;
+    const hasCustomKb = Number.isInteger(customKb) && customKb >= 1 && customKb <= 50000;
+    const budgetText = hasCustomKb
+      ? `budget ≤${customKb} KB (override)`
+      : pol.max_bytes
+        ? `budget ≤${Math.round(pol.max_bytes / 1024)} KB`
+        : "no byte cap";
+    const dimsText =
+      pol.min_width && pol.min_height
+        ? `min ${pol.min_width}×${pol.min_height}px`
+        : pol.min_width
+          ? `min ${pol.min_width}px width`
+          : pol.min_height
+            ? `min ${pol.min_height}px height`
+            : "any dims";
     const rules = [
       `max upscale ${pol.max_upscale_ratio.toFixed(2)}×`,
-      pol.max_bytes ? `budget ≤${Math.round(pol.max_bytes / 1024)} KB` : "no byte cap",
-      pol.min_width || pol.min_height ? `min ${pol.min_width ?? 0}×${pol.min_height ?? 0}px` : "any dims",
+      budgetText,
+      dimsText,
+      ...(pol.require_alpha_preserved ? ["alpha preserved"] : []),
       pol.require_metadata_stripped ? "EXIF strip required" : "metadata optional",
     ];
     els.auditProfileSummary.textContent = `${prof.summary} Active gates: ${rules.join(" · ")}.`;
@@ -1299,6 +1318,12 @@
   }
 
   function syncControlsFromRecipe() {
+    let expVal = 0;
+    let briVal = 0;
+    let conVal = 0;
+    let satVal = 0;
+    let tempVal = 0;
+    let shpVal = 0;
     els.ctrlExposure.value = 0;
     els.ctrlBrightness.value = 0;
     els.ctrlContrast.value = 0;
@@ -1317,12 +1342,12 @@
 
     for (const op of state.recipe.operations || []) {
       switch (op.op) {
-        case "exposure": els.ctrlExposure.value = op.stops; break;
-        case "brightness": els.ctrlBrightness.value = op.delta; break;
-        case "contrast": els.ctrlContrast.value = op.amount; break;
-        case "saturation": els.ctrlSaturation.value = op.amount; break;
-        case "temperature": els.ctrlTemperature.value = op.shift; break;
-        case "sharpen": els.ctrlSharpen.value = op.amount; break;
+        case "exposure": expVal = Number(op.stops) || 0; els.ctrlExposure.value = expVal; break;
+        case "brightness": briVal = Number(op.delta) || 0; els.ctrlBrightness.value = briVal; break;
+        case "contrast": conVal = Number(op.amount) || 0; els.ctrlContrast.value = conVal; break;
+        case "saturation": satVal = Number(op.amount) || 0; els.ctrlSaturation.value = satVal; break;
+        case "temperature": tempVal = Number(op.shift) || 0; els.ctrlTemperature.value = tempVal; break;
+        case "sharpen": shpVal = Number(op.amount) || 0; els.ctrlSharpen.value = shpVal; break;
         case "auto_level": els.ctrlAutoLevel.checked = true; break;
         case "grayscale": els.ctrlGrayscale.checked = true; break;
         case "center_crop": {
@@ -1348,12 +1373,12 @@
       }
     }
 
-    els.valExposure.textContent = `${parseFloat(els.ctrlExposure.value) >= 0 ? "+" : ""}${parseFloat(els.ctrlExposure.value).toFixed(2)} EV`;
-    els.valBrightness.textContent = `${parseFloat(els.ctrlBrightness.value) >= 0 ? "+" : ""}${parseFloat(els.ctrlBrightness.value).toFixed(2)}`;
-    els.valContrast.textContent = `${parseFloat(els.ctrlContrast.value) >= 0 ? "+" : ""}${parseFloat(els.ctrlContrast.value).toFixed(2)}`;
-    els.valSaturation.textContent = `${parseFloat(els.ctrlSaturation.value) >= 0 ? "+" : ""}${parseFloat(els.ctrlSaturation.value).toFixed(2)}`;
-    els.valTemperature.textContent = `${parseFloat(els.ctrlTemperature.value) >= 0 ? "+" : ""}${parseFloat(els.ctrlTemperature.value).toFixed(2)}`;
-    els.valSharpen.textContent = parseFloat(els.ctrlSharpen.value).toFixed(2);
+    els.valExposure.textContent = `${expVal >= 0 ? "+" : ""}${expVal.toFixed(2)} EV`;
+    els.valBrightness.textContent = `${briVal >= 0 ? "+" : ""}${briVal.toFixed(2)}`;
+    els.valContrast.textContent = `${conVal >= 0 ? "+" : ""}${conVal.toFixed(2)}`;
+    els.valSaturation.textContent = `${satVal >= 0 ? "+" : ""}${satVal.toFixed(2)}`;
+    els.valTemperature.textContent = `${tempVal >= 0 ? "+" : ""}${tempVal.toFixed(2)}`;
+    els.valSharpen.textContent = shpVal.toFixed(2);
   }
 
   function renderPipeline() {
@@ -1475,7 +1500,7 @@
     els.metricPsnr.textContent = r.comparison.identical_pixels
       ? "Identical"
       : r.comparison.psnr_db != null
-        ? `${r.comparison.psnr_db} dB`
+        ? `${Number(r.comparison.psnr_db).toFixed(2)} dB`
         : "Resized";
     els.metricTime.textContent = `${r.total_duration_ms.toFixed(1)} ms`;
     els.metricMeta.textContent = r.metadata_stripped ? "Stripped" : "Kept";
@@ -1589,7 +1614,8 @@
 
   function formatFindingsHtml(auditItem) {
     if (!auditItem || !auditItem.findings || auditItem.findings.length === 0) {
-      return '<div class="tile-clean-note">All quality gates passed · EXIF clean</div>';
+      const exifNote = auditItem?.metadata_stripped === false ? "" : " · EXIF clean";
+      return `<div class="tile-clean-note">All quality gates passed${exifNote}</div>`;
     }
     return `<div class="finding-list">${auditItem.findings
       .map(

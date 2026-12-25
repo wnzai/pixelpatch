@@ -469,12 +469,17 @@ pub fn builtin_presets() -> Vec<Preset> {
         Preset {
             id: "web-optimize".into(),
             label: "Web 1600px Fit".into(),
-            summary: "Fits inside 1600px bounding box with light post-resize sharpening.".into(),
+            summary:
+                "Scales longest edge to 1600px (aspect-preserving) with light post-resize sharpening."
+                    .into(),
             category: "Delivery".into(),
             recipe: Recipe {
                 version: 1,
                 name: Some("Web 1600px Fit".into()),
-                description: Some("Resizes oversized exports cleanly for web publishing.".into()),
+                description: Some(
+                    "Scales the longest edge to 1600px (including smaller sources) with light sharpening for web publishing."
+                        .into(),
+                ),
                 strip_metadata: true,
                 operations: vec![
                     Operation::Resize {

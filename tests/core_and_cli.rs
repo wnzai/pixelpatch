@@ -3051,3 +3051,219 @@ fn batch_detects_outputs_that_differ_only_in_case() {
     }
     assert_eq!(std::fs::read(in_dir.join("photo.jpg")).unwrap(), jpeg);
 }
+
+#[test]
+fn opaque_pad_square_reports_alpha_flattened_in_report_and_audit() {
+    let alpha_img = generate_alpha_fixture(120, 80);
+    let (alpha_png, _) = encode_image(&alpha_img, EncodeOptions::default()).unwrap();
+
+    // 1. Opaque white pad_square (marketplace-square) flattens transparency even when saved as PNG.
+    let mkt = find_preset("marketplace-square").unwrap();
+    let mkt_out = process_bytes(&alpha_png, &mkt.recipe, EncodeOptions::default()).unwrap();
+    assert!(mkt_out.report.before.has_alpha);
+    assert!(!mkt_out.report.after.has_alpha);
+    assert!(!mkt_out.report.alpha_preserved);
+
+    let balanced = find_audit_profile("balanced").unwrap();
+    let warn_audit = pixelpatch::audit::audit_processed_item_with_bytes(
+        "mkt",
+        "Marketplace",
+        "mkt.png",
+        &mkt_out.image,
+        &mkt_out.encoded,
+        &mkt_out.report,
+        &balanced.policy,
+    );
+    let finding = warn_audit
+        .findings
+        .iter()
+        .find(|f| f.code == "alpha_flattened")
+        .expect("opaque pad_square on transparent source must report alpha_flattened");
+    assert_eq!(finding.severity, AuditSeverity::Warn);
+    assert!(
+        finding.message.contains("opaque background"),
+        "expected non-JPEG alpha flattening message, got: {}",
+        finding.message
+    );
+
+    let strict = find_audit_profile("strict").unwrap();
+    let fail_audit = pixelpatch::audit::audit_processed_item_with_bytes(
+        "mkt",
+        "Marketplace",
+        "mkt.png",
+        &mkt_out.image,
+        &mkt_out.encoded,
+        &mkt_out.report,
+        &strict.policy,
+    );
+    assert_eq!(fail_audit.status, AuditSeverity::Fail);
+    assert!(
+        fail_audit
+            .findings
+            .iter()
+            .any(|f| f.code == "alpha_flattened" && f.severity == AuditSeverity::Fail)
+    );
+
+    // 2. Transparent pad_square background preserves alpha and does not trigger alpha_flattened.
+    let transparent_pad = Recipe::new(
+        "Transparent Pad",
+        vec![Operation::PadSquare {
+            size: 160,
+            padding_percent: 8.0,
+            background: [0, 0, 0, 0],
+        }],
+    );
+    let tp_out = process_bytes(&alpha_png, &transparent_pad, EncodeOptions::default()).unwrap();
+    assert!(tp_out.report.after.has_alpha);
+    assert!(tp_out.report.alpha_preserved);
+    let tp_audit = pixelpatch::audit::audit_processed_item_with_bytes(
+        "tp",
+        "Transparent Pad",
+        "tp.png",
+        &tp_out.image,
+        &tp_out.encoded,
+        &tp_out.report,
+        &strict.policy,
+    );
+    assert!(
+        !tp_audit
+            .findings
+            .iter()
+            .any(|f| f.code == "alpha_flattened")
+    );
+
+    // 3. Opaque source + marketplace-square stays alpha_preserved=true with no alpha_flattened finding.
+    let opaque_png = generate_sample_png_bytes(1200, 800).unwrap();
+    let opaque_mkt = process_bytes(&opaque_png, &mkt.recipe, EncodeOptions::default()).unwrap();
+    assert!(!opaque_mkt.report.before.has_alpha);
+    assert!(opaque_mkt.report.alpha_preserved);
+    let opaque_audit = pixelpatch::audit::audit_processed_item_with_bytes(
+        "op",
+        "Opaque Mkt",
+        "op.png",
+        &opaque_mkt.image,
+        &opaque_mkt.encoded,
+        &opaque_mkt.report,
+        &strict.policy,
+    );
+    assert!(
+        !opaque_audit
+            .findings
+            .iter()
+            .any(|f| f.code == "alpha_flattened")
+    );
+
+    // 4. Cropping a transparent PNG into an opaque interior does not falsely claim alpha was flattened.
+    let mut bordered = image::RgbaImage::from_pixel(100, 100, image::Rgba([0, 0, 0, 0]));
+    for y in 25..75 {
+        for x in 25..75 {
+            bordered.put_pixel(x, y, image::Rgba([120, 160, 200, 255]));
+        }
+    }
+    let (bordered_png, _) = encode_image(&bordered, EncodeOptions::default()).unwrap();
+    let crop_recipe = Recipe::new(
+        "Interior Crop",
+        vec![Operation::Crop {
+            x: 30,
+            y: 30,
+            width: 40,
+            height: 40,
+        }],
+    );
+    let cropped_out = process_bytes(&bordered_png, &crop_recipe, EncodeOptions::default()).unwrap();
+    assert!(cropped_out.report.before.has_alpha);
+    assert!(!cropped_out.report.after.has_alpha);
+    assert!(cropped_out.report.alpha_preserved);
+
+    // 5. ecommerce-pack on transparent PNG under strict flags both hero-1600 (JPEG) and marketplace-1080 (opaque pad_square).
+    let tpl = find_export_template("ecommerce-pack").unwrap();
+    let pack = render_export_pack_with_audit(
+        &alpha_png,
+        "alpha",
+        &Recipe::default(),
+        &tpl,
+        false,
+        &strict.id,
+        &strict.policy,
+    )
+    .unwrap();
+    let audit = pack.summary.audit.unwrap();
+    let hero = audit.items.iter().find(|i| i.id == "hero-1600").unwrap();
+    let square = audit
+        .items
+        .iter()
+        .find(|i| i.id == "marketplace-1080")
+        .unwrap();
+    let thumb = audit.items.iter().find(|i| i.id == "thumb-400").unwrap();
+    assert!(
+        hero.findings
+            .iter()
+            .any(|f| f.code == "alpha_flattened" && f.severity == AuditSeverity::Fail)
+    );
+    assert!(
+        square
+            .findings
+            .iter()
+            .any(|f| f.code == "alpha_flattened" && f.severity == AuditSeverity::Fail)
+    );
+    assert!(!thumb.findings.iter().any(|f| f.code == "alpha_flattened"));
+}
+
+#[test]
+fn all_builtin_presets_and_templates_succeed_on_landscape_portrait_and_alpha() {
+    let landscape = generate_sample_png_bytes(180, 120).unwrap();
+    let portrait = generate_sample_png_bytes(120, 180).unwrap();
+    let (alpha, _) =
+        encode_image(&generate_alpha_fixture(150, 105), EncodeOptions::default()).unwrap();
+    let inputs = [
+        ("landscape", &landscape, 180u32, 120u32, false),
+        ("portrait", &portrait, 120, 180, false),
+        ("alpha", &alpha, 150, 105, true),
+    ];
+
+    let presets = pixelpatch::recipe::builtin_presets();
+    assert_eq!(presets.len(), 10);
+    for preset in &presets {
+        for (label, bytes, iw, ih, has_alpha) in &inputs {
+            let out = process_bytes(bytes, &preset.recipe, EncodeOptions::default())
+                .unwrap_or_else(|e| panic!("preset {} failed on {label}: {e}", preset.id));
+            let (aw, ah) = (out.report.after.width, out.report.after.height);
+            match preset.id.as_str() {
+                "social-avatar" => assert_eq!((aw, ah), (512, 512)),
+                "marketplace-square" => assert_eq!((aw, ah), (1080, 1080)),
+                "web-optimize" => assert_eq!(aw.max(ah), 1600),
+                _ => assert_eq!((aw, ah), (*iw, *ih)),
+            }
+            if *has_alpha && preset.id != "marketplace-square" {
+                assert!(out.report.after.has_alpha, "{} lost alpha", preset.id);
+                assert!(out.report.alpha_preserved, "{} alpha_preserved", preset.id);
+            }
+            if *has_alpha && preset.id == "marketplace-square" {
+                assert!(!out.report.after.has_alpha);
+                assert!(!out.report.alpha_preserved);
+            }
+        }
+    }
+
+    let templates = pixelpatch::export_pack::builtin_export_templates();
+    assert_eq!(templates.len(), 4);
+    for tpl in &templates {
+        for (label, bytes, _, _, _) in &inputs {
+            let pack = render_export_pack(bytes, label, &Recipe::default(), tpl, true)
+                .unwrap_or_else(|e| panic!("template {} failed on {label}: {e}", tpl.id));
+            assert_eq!(pack.variants.len(), tpl.variants.len());
+            assert!(pack.contact_sheet_png.is_some());
+            for (rendered, spec) in pack.variants.iter().zip(&tpl.variants) {
+                assert_eq!(rendered.summary.format, spec.format.as_str());
+                match spec.format {
+                    OutputFormat::Png => assert_eq!(&rendered.encoded[..8], b"\x89PNG\r\n\x1a\n"),
+                    OutputFormat::Jpeg => assert_eq!(&rendered.encoded[..2], b"\xff\xd8"),
+                    OutputFormat::Webp => {
+                        assert_eq!(&rendered.encoded[..4], b"RIFF");
+                        assert_eq!(&rendered.encoded[8..12], b"WEBP");
+                    }
+                }
+            }
+        }
+    }
+}

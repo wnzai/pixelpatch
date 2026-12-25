@@ -437,8 +437,11 @@ pub fn process_bytes(
     let animated = is_animated_image(input_bytes, detected_fmt);
     let before_stats = compute_image_stats(&before_img, input_bytes.len());
 
-    let (after_img, timings, (mut scale_x, mut scale_y)) =
-        apply_recipe_with_scale(&before_img, recipe)?;
+    let applied = apply_recipe_with_scale(&before_img, recipe)?;
+    let after_img = applied.image;
+    let timings = applied.timings;
+    let (mut scale_x, mut scale_y) = applied.scale;
+    let pipeline_flattened_alpha = applied.flattened_alpha;
 
     // If strip_metadata is false, no operations were applied, output matches detected format,
     // and input already fits any requested target_max_bytes, pass original bytes through unchanged.
@@ -469,7 +472,7 @@ pub fn process_bytes(
         (
             buf,
             encoded_img,
-            preserved_alpha || !before_stats.has_alpha,
+            !before_stats.has_alpha || (preserved_alpha && !pipeline_flattened_alpha),
             true,
         )
     };
@@ -593,22 +596,37 @@ pub fn process_file_with_target(
     Ok(result.report)
 }
 
-pub fn apply_recipe(source: &RgbaImage, recipe: &Recipe) -> Result<(RgbaImage, Vec<StepTiming>)> {
-    let (img, timings, _) = apply_recipe_with_scale(source, recipe)?;
-    Ok((img, timings))
+struct AppliedRecipe {
+    image: RgbaImage,
+    timings: Vec<StepTiming>,
+    scale: (f64, f64),
+    flattened_alpha: bool,
 }
 
-fn apply_recipe_with_scale(
-    source: &RgbaImage,
-    recipe: &Recipe,
-) -> Result<(RgbaImage, Vec<StepTiming>, (f64, f64))> {
+pub fn apply_recipe(source: &RgbaImage, recipe: &Recipe) -> Result<(RgbaImage, Vec<StepTiming>)> {
+    let applied = apply_recipe_with_scale(source, recipe)?;
+    Ok((applied.image, applied.timings))
+}
+
+fn apply_recipe_with_scale(source: &RgbaImage, recipe: &Recipe) -> Result<AppliedRecipe> {
     recipe.validate()?;
     let mut current = source.clone();
     let mut timings = Vec::with_capacity(recipe.operations.len());
     let mut scale_x = 1.0_f64;
     let mut scale_y = 1.0_f64;
+    let mut flattened_alpha = false;
 
     for op in &recipe.operations {
+        if matches!(
+            *op,
+            Operation::PadSquare {
+                background: [_, _, _, 255],
+                ..
+            }
+        ) && current.pixels().any(|px| px.0[3] < 255)
+        {
+            flattened_alpha = true;
+        }
         let t0 = Instant::now();
         let (next, (op_sx, op_sy)) = apply_operation_with_scale(&current, op)?;
         current = next;
@@ -620,7 +638,12 @@ fn apply_recipe_with_scale(
         });
     }
 
-    Ok((current, timings, (scale_x, scale_y)))
+    Ok(AppliedRecipe {
+        image: current,
+        timings,
+        scale: (scale_x, scale_y),
+        flattened_alpha,
+    })
 }
 
 pub fn apply_operation(img: &RgbaImage, op: &Operation) -> Result<RgbaImage> {

@@ -992,3 +992,182 @@ async fn web_rejects_cross_origin_posts_but_allows_studio_and_scripts() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 }
+
+#[tokio::test]
+async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for_byte() {
+    use base64::Engine;
+    use pixelpatch::audit::find_audit_profile;
+    use pixelpatch::batch::{BatchOptions, run_batch_with_audit};
+    use pixelpatch::export_pack::{builtin_export_templates, write_export_pack_with_audit};
+    use pixelpatch::ops::OutputFormat;
+    use pixelpatch::recipe::find_preset;
+
+    let app = build_router(AppState::default());
+    let recipe = find_preset("clean-product").unwrap().recipe;
+    let recipe_json = serde_json::to_string(&recipe).unwrap();
+
+    // 1. Batch parity: Studio /api/batch vs CLI run_batch_with_audit (images + contact sheet).
+    let imgs = [
+        ("a.png", generate_sample_png_bytes(180, 120).unwrap()),
+        ("b.png", generate_sample_png_bytes(120, 180).unwrap()),
+        ("c.png", generate_sample_png_bytes(150, 150).unwrap()),
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let in_dir = tmp.path().join("in");
+    let out_dir = tmp.path().join("out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    for (name, bytes) in &imgs {
+        std::fs::write(in_dir.join(name), bytes).unwrap();
+    }
+    let cli_sheet_path = tmp.path().join("cli-batch-sheet.png");
+    let ecom = find_audit_profile("ecommerce").unwrap();
+    run_batch_with_audit(
+        &BatchOptions {
+            input_dir: in_dir.clone(),
+            output_dir: out_dir.clone(),
+            recursive: false,
+            overwrite: true,
+            format_override: Some(OutputFormat::Png),
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: Some(cli_sheet_path.clone()),
+        },
+        &recipe,
+        &ecom.id,
+        &ecom.policy,
+    )
+    .unwrap();
+
+    let b = "----BatchParityBoundary";
+    let mut payload = Vec::new();
+    for (name, bytes) in &imgs {
+        payload.extend_from_slice(
+            format!(
+                "--{b}\r\nContent-Disposition: form-data; name=\"images\"; filename=\"{name}\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        payload.extend_from_slice(bytes);
+        payload.extend_from_slice(b"\r\n");
+    }
+    payload.extend_from_slice(
+        format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"recipe\"\r\n\r\n{recipe_json}\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"format\"\r\n\r\npng\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"audit_profile\"\r\n\r\necommerce\r\n\
+             --{b}--\r\n"
+        )
+        .as_bytes(),
+    );
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/batch")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={b}"),
+                )
+                .body(Body::from(payload))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let batch_json: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    for (idx, (name, _)) in imgs.iter().enumerate() {
+        let web_bytes = base64::engine::general_purpose::STANDARD
+            .decode(batch_json["items"][idx]["image_base64"].as_str().unwrap())
+            .unwrap();
+        let cli_bytes = std::fs::read(out_dir.join(name)).unwrap();
+        assert_eq!(web_bytes, cli_bytes, "batch output mismatch for {name}");
+    }
+    let web_sheet = base64::engine::general_purpose::STANDARD
+        .decode(batch_json["contact_sheet_base64"].as_str().unwrap())
+        .unwrap();
+    let cli_sheet = std::fs::read(&cli_sheet_path).unwrap();
+    assert_eq!(
+        web_sheet, cli_sheet,
+        "Studio /api/batch contact sheet must match CLI batch --contact-sheet byte for byte"
+    );
+
+    // 2. Export Pack parity across all 4 templates (every variant + contact sheet).
+    let src_path = tmp.path().join("product.png");
+    let src_bytes = generate_sample_png_bytes(300, 200).unwrap();
+    std::fs::write(&src_path, &src_bytes).unwrap();
+    for tpl in builtin_export_templates() {
+        let cli_pack_dir = tmp.path().join(format!("pack-{}", tpl.id));
+        let cli_pack_sheet = tmp.path().join(format!("pack-sheet-{}.png", tpl.id));
+        let cli_summary = write_export_pack_with_audit(
+            &src_path,
+            &cli_pack_dir,
+            &recipe,
+            &tpl,
+            Some(&cli_pack_sheet),
+            true,
+            &ecom.id,
+            &ecom.policy,
+        )
+        .unwrap();
+
+        let pb = "----PackParityBoundary";
+        let mut pack_payload = Vec::new();
+        pack_payload.extend_from_slice(
+            format!(
+                "--{pb}\r\nContent-Disposition: form-data; name=\"image\"; filename=\"product.png\"\r\nContent-Type: image/png\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        pack_payload.extend_from_slice(&src_bytes);
+        pack_payload.extend_from_slice(
+            format!(
+                "\r\n--{pb}\r\nContent-Disposition: form-data; name=\"recipe\"\r\n\r\n{recipe_json}\r\n\
+                 --{pb}\r\nContent-Disposition: form-data; name=\"template\"\r\n\r\n{}\r\n\
+                 --{pb}\r\nContent-Disposition: form-data; name=\"audit_profile\"\r\n\r\necommerce\r\n\
+                 --{pb}--\r\n",
+                tpl.id
+            )
+            .as_bytes(),
+        );
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/export-pack")
+                    .header(
+                        header::CONTENT_TYPE,
+                        format!("multipart/form-data; boundary={pb}"),
+                    )
+                    .body(Body::from(pack_payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let pack_json: serde_json::Value =
+            serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        for (idx, variant) in cli_summary.variants.iter().enumerate() {
+            let web_v = base64::engine::general_purpose::STANDARD
+                .decode(pack_json["variants"][idx]["image_base64"].as_str().unwrap())
+                .unwrap();
+            let cli_v = std::fs::read(cli_pack_dir.join(&variant.filename)).unwrap();
+            assert_eq!(
+                web_v, cli_v,
+                "export-pack variant mismatch for {}/{}",
+                tpl.id, variant.filename
+            );
+        }
+        let web_psheet = base64::engine::general_purpose::STANDARD
+            .decode(pack_json["contact_sheet_base64"].as_str().unwrap())
+            .unwrap();
+        let cli_psheet = std::fs::read(&cli_pack_sheet).unwrap();
+        assert_eq!(
+            web_psheet, cli_psheet,
+            "export-pack contact sheet mismatch for {}",
+            tpl.id
+        );
+    }
+}

@@ -22,6 +22,19 @@ impl Default for ContactSheetOptions {
     }
 }
 
+impl ContactSheetOptions {
+    /// Shared layout used by both CLI `batch --contact-sheet` and Studio `/api/batch`
+    /// so batch contact sheets match byte for byte across surfaces.
+    pub fn for_batch(tile_count: usize) -> Self {
+        Self {
+            columns: tile_count.clamp(1, 4) as u32,
+            tile_size: 240,
+            padding: 16,
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ContactSheetOutput {
     pub image: RgbaImage,

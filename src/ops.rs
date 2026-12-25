@@ -102,7 +102,7 @@ fn check_decode_dimensions((width, height): (u32, u32)) -> Result<()> {
             name: "input",
             reason: format!(
                 "image is {width}x{height} ({} MP); PixelPatch decodes at most {} MP. Downscale it first",
-                pixels / 1_000_000,
+                pixels.div_ceil(1_000_000),
                 MAX_DECODE_PIXELS / 1_000_000
             ),
         });
@@ -437,7 +437,8 @@ pub fn process_bytes(
     let animated = is_animated_image(input_bytes, detected_fmt);
     let before_stats = compute_image_stats(&before_img, input_bytes.len());
 
-    let (after_img, timings) = apply_recipe(&before_img, recipe)?;
+    let (after_img, timings, (mut scale_x, mut scale_y)) =
+        apply_recipe_with_scale(&before_img, recipe)?;
 
     // If strip_metadata is false, no operations were applied, output matches detected format,
     // and input already fits any requested target_max_bytes, pass original bytes through unchanged.
@@ -451,6 +452,7 @@ pub fn process_bytes(
         .target_max_bytes
         .is_none_or(|limit| input_bytes.len() <= limit);
 
+    let (after_w, after_h) = after_img.dimensions();
     let (encoded, final_img, alpha_preserved, metadata_stripped) = if !recipe.strip_metadata
         && recipe.operations.is_empty()
         && same_container
@@ -459,6 +461,11 @@ pub fn process_bytes(
         (input_bytes.to_vec(), after_img, true, false)
     } else {
         let (buf, encoded_img, preserved_alpha) = encode_image_to_budget(&after_img, options)?;
+        let (enc_w, enc_h) = encoded_img.dimensions();
+        if after_w > 0 && after_h > 0 && (enc_w != after_w || enc_h != after_h) {
+            scale_x *= enc_w as f64 / after_w as f64;
+            scale_y *= enc_h as f64 / after_h as f64;
+        }
         (
             buf,
             encoded_img,
@@ -466,6 +473,7 @@ pub fn process_bytes(
             true,
         )
     };
+    let effective_scale_ratio = Some(round2(scale_x.max(scale_y)));
 
     // Compare actual JPEG pixels, including compression artifacts and alpha flattening.
     let stats_img = if options.format == OutputFormat::Jpeg && metadata_stripped {
@@ -502,6 +510,7 @@ pub fn process_bytes(
         metadata_stripped,
         alpha_preserved,
         output_format: options.format.as_str().to_string(),
+        effective_scale_ratio,
         warnings,
     };
 
@@ -585,46 +594,72 @@ pub fn process_file_with_target(
 }
 
 pub fn apply_recipe(source: &RgbaImage, recipe: &Recipe) -> Result<(RgbaImage, Vec<StepTiming>)> {
+    let (img, timings, _) = apply_recipe_with_scale(source, recipe)?;
+    Ok((img, timings))
+}
+
+fn apply_recipe_with_scale(
+    source: &RgbaImage,
+    recipe: &Recipe,
+) -> Result<(RgbaImage, Vec<StepTiming>, (f64, f64))> {
     recipe.validate()?;
     let mut current = source.clone();
     let mut timings = Vec::with_capacity(recipe.operations.len());
+    let mut scale_x = 1.0_f64;
+    let mut scale_y = 1.0_f64;
 
     for op in &recipe.operations {
         let t0 = Instant::now();
-        current = apply_operation(&current, op)?;
+        let (next, (op_sx, op_sy)) = apply_operation_with_scale(&current, op)?;
+        current = next;
+        scale_x *= op_sx;
+        scale_y *= op_sy;
         timings.push(StepTiming {
             op: op.kind().to_string(),
             duration_ms: round2(t0.elapsed().as_secs_f64() * 1000.0),
         });
     }
 
-    Ok((current, timings))
+    Ok((current, timings, (scale_x, scale_y)))
 }
 
 pub fn apply_operation(img: &RgbaImage, op: &Operation) -> Result<RgbaImage> {
+    let (out, _) = apply_operation_with_scale(img, op)?;
+    Ok(out)
+}
+
+fn apply_operation_with_scale(img: &RgbaImage, op: &Operation) -> Result<(RgbaImage, (f64, f64))> {
     op.validate()?;
     match *op {
-        Operation::Exposure { stops } => Ok(apply_exposure(img, stops)),
-        Operation::Brightness { delta } => Ok(apply_brightness(img, delta)),
-        Operation::Contrast { amount } => Ok(apply_contrast(img, amount)),
-        Operation::Saturation { amount } => Ok(apply_saturation(img, amount)),
-        Operation::Temperature { shift } => Ok(apply_temperature(img, shift)),
-        Operation::Sharpen { amount, radius } => Ok(apply_sharpen(img, amount, radius)),
-        Operation::Grayscale {} => Ok(apply_grayscale(img)),
-        Operation::AutoLevel { clip_percent } => Ok(apply_auto_level(img, clip_percent)),
-        Operation::Resize { width, height, fit } => apply_resize(img, width, height, fit),
+        Operation::Exposure { stops } => Ok((apply_exposure(img, stops), (1.0, 1.0))),
+        Operation::Brightness { delta } => Ok((apply_brightness(img, delta), (1.0, 1.0))),
+        Operation::Contrast { amount } => Ok((apply_contrast(img, amount), (1.0, 1.0))),
+        Operation::Saturation { amount } => Ok((apply_saturation(img, amount), (1.0, 1.0))),
+        Operation::Temperature { shift } => Ok((apply_temperature(img, shift), (1.0, 1.0))),
+        Operation::Sharpen { amount, radius } => {
+            Ok((apply_sharpen(img, amount, radius), (1.0, 1.0)))
+        }
+        Operation::Grayscale {} => Ok((apply_grayscale(img), (1.0, 1.0))),
+        Operation::AutoLevel { clip_percent } => {
+            Ok((apply_auto_level(img, clip_percent), (1.0, 1.0)))
+        }
+        Operation::Resize { width, height, fit } => {
+            apply_resize_with_scale(img, width, height, fit)
+        }
         Operation::Crop {
             x,
             y,
             width,
             height,
-        } => apply_crop(img, x, y, width, height),
-        Operation::CenterCrop { aspect_w, aspect_h } => apply_center_crop(img, aspect_w, aspect_h),
+        } => Ok((apply_crop(img, x, y, width, height)?, (1.0, 1.0))),
+        Operation::CenterCrop { aspect_w, aspect_h } => {
+            Ok((apply_center_crop(img, aspect_w, aspect_h)?, (1.0, 1.0)))
+        }
         Operation::PadSquare {
             size,
             padding_percent,
             background,
-        } => apply_pad_square(img, size, padding_percent, background),
+        } => apply_pad_square_with_scale(img, size, padding_percent, background),
     }
 }
 
@@ -916,12 +951,12 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
     RgbaImage::from_raw(w, h, out_raw).unwrap_or_else(|| img.clone())
 }
 
-fn apply_resize(
+fn apply_resize_with_scale(
     img: &RgbaImage,
     width: Option<u32>,
     height: Option<u32>,
     fit: ResizeFit,
-) -> Result<RgbaImage> {
+) -> Result<(RgbaImage, (f64, f64))> {
     let (src_w, src_h) = img.dimensions();
     if src_w == 0 || src_h == 0 {
         return Err(PixelPatchError::InvalidResize(
@@ -941,7 +976,9 @@ fn apply_resize(
         } else {
             FilterType::CatmullRom
         };
-        return Ok(image::imageops::resize(&cropped, w, h, filter));
+        let sx = w as f64 / cw as f64;
+        let sy = h as f64 / ch as f64;
+        return Ok((image::imageops::resize(&cropped, w, h, filter), (sx, sy)));
     }
 
     let (target_w, target_h) = match (width, height, fit) {
@@ -990,7 +1027,12 @@ fn apply_resize(
         FilterType::CatmullRom
     };
 
-    Ok(image::imageops::resize(img, target_w, target_h, filter))
+    let sx = target_w as f64 / src_w as f64;
+    let sy = target_h as f64 / src_h as f64;
+    Ok((
+        image::imageops::resize(img, target_w, target_h, filter),
+        (sx, sy),
+    ))
 }
 
 fn apply_crop(img: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> Result<RgbaImage> {
@@ -1036,12 +1078,12 @@ fn apply_center_crop(img: &RgbaImage, aspect_w: u32, aspect_h: u32) -> Result<Rg
     apply_crop(img, x, y, crop_w, crop_h)
 }
 
-fn apply_pad_square(
+fn apply_pad_square_with_scale(
     img: &RgbaImage,
     size: u32,
     padding_percent: f32,
     background: [u8; 4],
-) -> Result<RgbaImage> {
+) -> Result<(RgbaImage, (f64, f64))> {
     let (src_w, src_h) = img.dimensions();
     if src_w == 0 || src_h == 0 {
         return Err(PixelPatchError::InvalidParameter {
@@ -1100,7 +1142,9 @@ fn apply_pad_square(
         }
     }
 
-    Ok(canvas)
+    let sx = target_w as f64 / src_w as f64;
+    let sy = target_h as f64 / src_h as f64;
+    Ok((canvas, (sx, sy)))
 }
 
 fn flatten_alpha_on_white(img: &RgbaImage) -> RgbImage {

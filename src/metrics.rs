@@ -41,6 +41,9 @@ pub struct ProcessReport {
     pub metadata_stripped: bool,
     pub alpha_preserved: bool,
     pub output_format: String,
+    /// Effective pixel upscale ratio applied to image content (accounting for crop, pad_square, and target-KB downscaling).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_scale_ratio: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
 }

@@ -8,7 +8,10 @@ use pixelpatch::audit::{
     find_audit_profile,
 };
 use pixelpatch::batch::{BatchOptions, run_batch_with_audit};
-use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use pixelpatch::contact_sheet::{
+    ContactSheetOptions, MAX_CONTACT_SHEET_TILES, build_contact_sheet_from_tiles,
+    prepare_contact_sheet_tile,
+};
 use pixelpatch::export_pack::{
     builtin_export_templates, find_export_template, write_export_pack_with_audit,
 };
@@ -824,7 +827,18 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         );
         println!("  {}", summary.bytes_line());
         if let Some(sheet) = &summary.contact_sheet {
-            println!("  Contact sheet: {sheet}");
+            if let Some(tiles) = summary.contact_sheet_tiles {
+                println!("  Contact sheet: {sheet} ({tiles} tiles)");
+            } else {
+                println!("  Contact sheet: {sheet}");
+            }
+            if let Some(omitted) = summary.contact_sheet_omitted {
+                let tiles = summary.contact_sheet_tiles.unwrap_or(0);
+                eprintln!(
+                    "note: contact sheet includes the first {tiles} of {} images ({omitted} omitted)",
+                    tiles + omitted
+                );
+            }
         }
         for item in &summary.items {
             if let Some(report) = &item.report {
@@ -1174,25 +1188,26 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
             args.input_dir.display()
         );
     }
-    if entries.len() > 32 {
+    if entries.len() > MAX_CONTACT_SHEET_TILES {
         eprintln!(
-            "note: found {} images in {}; contact sheet includes the first 32 sorted files",
+            "note: found {} images in {}; contact sheet includes the first {} sorted files",
             entries.len(),
-            args.input_dir.display()
+            args.input_dir.display(),
+            MAX_CONTACT_SHEET_TILES
         );
     }
 
-    let mut images = Vec::new();
-    for path in entries.into_iter().take(32) {
+    let mut tiles = Vec::new();
+    for path in entries.into_iter().take(MAX_CONTACT_SHEET_TILES) {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("failed to read image {}", path.display()))?;
         let (img, _) = decode_rgba(&bytes)
             .with_context(|| format!("failed to decode image {}", path.display()))?;
-        images.push(img);
+        tiles.push(prepare_contact_sheet_tile(&img, args.tile_size));
     }
 
-    let sheet = build_contact_sheet(
-        &images,
+    let sheet = build_contact_sheet_from_tiles(
+        &tiles,
         &ContactSheetOptions {
             columns: args.columns,
             tile_size: args.tile_size,

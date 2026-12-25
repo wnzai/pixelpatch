@@ -179,7 +179,7 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 - **修图参数**（`apply`、`batch`、`export-pack`）：`--exposure`（EV，-4..4）、`--brightness`（-1..1）、`--contrast`（-1..1）、`--saturation`（-1..2）、`--temperature`（-1 偏冷..1 偏暖）、`--sharpen`（0..3）及 `--sharpen-radius`（0.5..5，默认 1.1）、`--grayscale`、`--auto-level [裁剪百分比]`（默认 1.0）、`--resize WxH` 或单个最长边并配合 `--fit contain|cover|exact`、`--crop X,Y,W,H`、`--center-crop W:H`、`--pad-square 尺寸` 及 `--pad-percent`（0..35，默认 8）、`--keep-metadata`。
 - **输出**：`--format png|jpeg|webp`、`--quality`（JPEG 1..100，默认 90）、`--target-kb`（`apply`、`batch`）、`--overwrite`、`--save-recipe`（`apply`）、`--json`。
 - **审计门禁**（`batch`、`export-pack`）：`--audit-profile`、`--max-kb`、`--min-width`、`--min-height`、`--max-upscale`（如 `1.0` 表示禁止放大）、`--require-alpha`（透明原图被压成不透明时判失败）、`--audit-report`、`--fail-on warn|fail`。独立 `audit` 使用 `--profile`、`--report`、`--recursive`、`--allow-metadata`（仍含元数据的图片不判失败），以及同样的体积与尺寸参数。
-- **`contact-sheet`**：`--columns`（1..8，默认 4）、`--tile-size`（64..1024 px，默认 260）。联系表固定为 PNG，输出路径必须以 `.png` 结尾。
+- **`contact-sheet`**：`--columns`（1..8，默认 4）、`--tile-size`（64..1024 px，默认 260）。联系表固定为 PNG，输出路径必须以 `.png` 结尾。CLI `contact-sheet` 与 `batch --contact-sheet` 单张最多排版 256 张（`batch` 断点续跑时也会包含已跳过的已有输出），超出上限会打印提示。
 - **`suggest`**：`--ai-url`、`--ai-model`、`--ai-key`（或环境变量 `PIXELPATCH_AI_URL`、`PIXELPATCH_AI_MODEL`、`PIXELPATCH_AI_KEY`）用于可选的纯文本接口；`-o/--output` 保存配方。
 - **`serve`**：`--host`（默认 `127.0.0.1`）、`-p/--port`（默认 7860，`0` 自动选空闲端口）。
 

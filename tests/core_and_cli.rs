@@ -3267,3 +3267,212 @@ fn all_builtin_presets_and_templates_succeed_on_landscape_portrait_and_alpha() {
         }
     }
 }
+
+#[test]
+fn contact_sheet_tile_streaming_matches_build_contact_sheet_byte_for_byte() {
+    use pixelpatch::contact_sheet::{build_contact_sheet_from_tiles, prepare_contact_sheet_tile};
+
+    let imgs: Vec<_> = [(120, 80), (80, 120), (100, 100), (160, 90)]
+        .into_iter()
+        .map(|(w, h)| {
+            decode_rgba(&generate_sample_png_bytes(w, h).unwrap())
+                .unwrap()
+                .0
+        })
+        .collect();
+    let opts = ContactSheetOptions::for_batch(imgs.len());
+    let direct = build_contact_sheet(&imgs, &opts).unwrap();
+    let tiles: Vec<_> = imgs
+        .iter()
+        .map(|img| prepare_contact_sheet_tile(img, opts.tile_size))
+        .collect();
+    let streamed = build_contact_sheet_from_tiles(&tiles, &opts).unwrap();
+    assert_eq!(direct.encoded_png, streamed.encoded_png);
+    assert_eq!(direct.tiles, streamed.tiles);
+    assert_eq!(direct.columns, streamed.columns);
+    assert_eq!(direct.rows, streamed.rows);
+}
+
+#[test]
+fn batch_contact_sheet_includes_all_50_images_without_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+
+    let sample = generate_sample_png_bytes(120, 90).unwrap();
+    for i in 1..=50 {
+        std::fs::write(in_dir.join(format!("sku_{i:03}.png")), &sample).unwrap();
+    }
+
+    let sheet_path = dir.path().join("boss-sheet.png");
+    let summary = run_batch(
+        &BatchOptions {
+            input_dir: in_dir,
+            output_dir: out_dir,
+            recursive: false,
+            overwrite: false,
+            format_override: Some(OutputFormat::Jpeg),
+            jpeg_quality: 85,
+            target_max_bytes: None,
+            contact_sheet: Some(sheet_path.clone()),
+        },
+        &Recipe::default(),
+    )
+    .unwrap();
+
+    assert_eq!(summary.succeeded, 50);
+    assert_eq!(summary.contact_sheet_tiles, Some(50));
+    assert_eq!(summary.contact_sheet_omitted, None);
+
+    let sheet_bytes = std::fs::read(&sheet_path).unwrap();
+    let (sheet_img, _) = decode_rgba(&sheet_bytes).unwrap();
+    // 4 columns x 13 rows at tile_size=240, padding=16
+    assert_eq!(sheet_img.width(), 4 * 240 + 5 * 16);
+    assert_eq!(sheet_img.height(), 13 * 240 + 14 * 16);
+}
+
+#[test]
+fn batch_contact_sheet_includes_skipped_outputs_on_resume_and_preflights_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("in");
+    let out_dir = dir.path().join("out");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    std::fs::create_dir_all(&out_dir).unwrap();
+
+    let sample = generate_sample_png_bytes(120, 90).unwrap();
+    for i in 1..=5 {
+        std::fs::write(in_dir.join(format!("item_{i:02}.png")), &sample).unwrap();
+    }
+    // Pre-populate 3 of 5 outputs to simulate resuming an interrupted batch.
+    for i in 1..=3 {
+        std::fs::write(out_dir.join(format!("item_{i:02}.png")), &sample).unwrap();
+    }
+
+    // 1. Existing contact sheet without --overwrite must fail BEFORE writing remaining files.
+    let existing_sheet = dir.path().join("existing.png");
+    std::fs::write(&existing_sheet, b"keep-me").unwrap();
+    let conflict = run_batch(
+        &BatchOptions {
+            input_dir: in_dir.clone(),
+            output_dir: out_dir.clone(),
+            recursive: false,
+            overwrite: false,
+            format_override: None,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: Some(existing_sheet.clone()),
+        },
+        &Recipe::default(),
+    );
+    assert!(conflict.is_err());
+    assert!(!out_dir.join("item_04.png").exists());
+    assert!(!out_dir.join("item_05.png").exists());
+    assert_eq!(std::fs::read(&existing_sheet).unwrap(), b"keep-me");
+
+    // 2. Partial resume builds a full 5-tile contact sheet (3 skipped + 2 written).
+    let resume_sheet = dir.path().join("resume.png");
+    let partial = run_batch(
+        &BatchOptions {
+            input_dir: in_dir.clone(),
+            output_dir: out_dir.clone(),
+            recursive: false,
+            overwrite: false,
+            format_override: None,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: Some(resume_sheet.clone()),
+        },
+        &Recipe::default(),
+    )
+    .unwrap();
+    assert_eq!(partial.succeeded, 2);
+    assert_eq!(partial.skipped, 3);
+    assert_eq!(partial.contact_sheet_tiles, Some(5));
+    let (img, _) = decode_rgba(&std::fs::read(&resume_sheet).unwrap()).unwrap();
+    // 5 tiles -> 4 cols x 2 rows
+    assert_eq!(img.width(), 4 * 240 + 5 * 16);
+    assert_eq!(img.height(), 2 * 240 + 3 * 16);
+
+    // 3. Full rerun (0 written, 5 skipped) with a fresh contact sheet path still generates all 5 tiles.
+    let rerun_sheet = dir.path().join("rerun.png");
+    let rerun = run_batch(
+        &BatchOptions {
+            input_dir: in_dir,
+            output_dir: out_dir,
+            recursive: false,
+            overwrite: false,
+            format_override: None,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: Some(rerun_sheet.clone()),
+        },
+        &Recipe::default(),
+    )
+    .unwrap();
+    assert_eq!(rerun.succeeded, 0);
+    assert_eq!(rerun.skipped, 5);
+    assert_eq!(rerun.contact_sheet_tiles, Some(5));
+    assert!(rerun_sheet.exists());
+}
+
+#[test]
+fn cli_contact_sheet_handles_50_images_without_32_tile_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let in_dir = dir.path().join("images");
+    std::fs::create_dir_all(&in_dir).unwrap();
+    let sample = generate_sample_png_bytes(80, 80).unwrap();
+    for i in 1..=50 {
+        std::fs::write(in_dir.join(format!("img_{i:03}.png")), &sample).unwrap();
+    }
+    let sheet_path = dir.path().join("sheet50.png");
+    let output = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .args([
+            "contact-sheet",
+            "--input-dir",
+            in_dir.to_str().unwrap(),
+            "--output",
+            sheet_path.to_str().unwrap(),
+            "--columns",
+            "4",
+            "--tile-size",
+            "120",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("50 tiles, 4x13 grid"), "stdout: {stdout}");
+    let (img, _) = decode_rgba(&std::fs::read(&sheet_path).unwrap()).unwrap();
+    assert_eq!(img.width(), 4 * 120 + 5 * 16);
+    assert_eq!(img.height(), 13 * 120 + 14 * 16);
+}
+
+#[test]
+fn audit_empty_and_missing_paths_report_audit_error_not_batch_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty_dir = dir.path().join("empty");
+    std::fs::create_dir_all(&empty_dir).unwrap();
+    let missing_dir = dir.path().join("missing");
+
+    let empty_err =
+        pixelpatch::audit::audit_path(&empty_dir, false, "balanced", &AuditPolicy::default())
+            .unwrap_err()
+            .to_string();
+    assert!(empty_err.starts_with("audit error:"), "got: {empty_err}");
+    assert!(!empty_err.contains("batch configuration error"));
+
+    let missing_err =
+        pixelpatch::audit::audit_path(&missing_dir, false, "balanced", &AuditPolicy::default())
+            .unwrap_err()
+            .to_string();
+    assert!(
+        missing_err.starts_with("audit error:"),
+        "got: {missing_err}"
+    );
+    assert!(!missing_err.contains("batch configuration error"));
+}

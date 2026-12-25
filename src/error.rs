@@ -50,6 +50,9 @@ pub enum PixelPatchError {
     #[error("batch configuration error: {0}")]
     BatchConflict(String),
 
+    #[error("audit error: {0}")]
+    Audit(String),
+
     #[error("AI endpoint error: {0}")]
     AiRequest(String),
 }

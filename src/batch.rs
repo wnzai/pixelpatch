@@ -8,10 +8,13 @@ use crate::audit::{
     AuditPolicy, AuditSummary, audit_encoded_bytes, audit_failed_item,
     audit_processed_item_with_bytes, summarize_audit,
 };
-use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use crate::contact_sheet::{
+    ContactSheetOptions, MAX_CONTACT_SHEET_TILES, build_contact_sheet_from_tiles,
+    prepare_contact_sheet_tile,
+};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
-use crate::ops::{EncodeOptions, OutputFormat, process_bytes};
+use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes};
 use crate::recipe::Recipe;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
@@ -56,6 +59,13 @@ pub struct BatchSummary {
     pub total_duration_ms: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub contact_sheet: Option<String>,
+    /// Number of tiles included in `contact_sheet`, when generated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_sheet_tiles: Option<usize>,
+    /// Number of batch outputs omitted from `contact_sheet` because they exceeded
+    /// the maximum tile cap (`MAX_CONTACT_SHEET_TILES`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contact_sheet_omitted: Option<usize>,
     pub items: Vec<BatchItemResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit: Option<AuditSummary>,
@@ -90,7 +100,19 @@ pub fn run_batch_with_audit(
     audit_policy.validate()?;
 
     if let Some(sheet) = &options.contact_sheet {
+        if sheet.is_dir() {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "contact sheet path is a directory, not a file: {}",
+                sheet.display()
+            )));
+        }
         crate::contact_sheet::check_contact_sheet_path(sheet)?;
+        if sheet.exists() && !options.overwrite {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "contact sheet already exists: {} (pass --overwrite to replace)",
+                sheet.display()
+            )));
+        }
     }
 
     if !options.input_dir.exists() || !options.input_dir.is_dir() {
@@ -170,7 +192,11 @@ pub fn run_batch_with_audit(
                 output.display()
             )));
         }
-        if options.contact_sheet.as_ref() == Some(&output) {
+        if options
+            .contact_sheet
+            .as_ref()
+            .is_some_and(|sheet| collision_key(sheet) == collision_key(&output))
+        {
             return Err(PixelPatchError::BatchConflict(format!(
                 "contact sheet conflicts with output {}",
                 output.display()
@@ -185,7 +211,8 @@ pub fn run_batch_with_audit(
     let mut failed = 0usize;
     let mut total_before = 0usize;
     let mut total_after = 0usize;
-    let mut rendered_for_sheet = Vec::new();
+    let mut sheet_tiles = Vec::new();
+    let mut sheet_candidates = 0usize;
 
     for (input_path, output_path) in files.into_iter().zip(jobs) {
         let rel = input_path
@@ -210,13 +237,26 @@ pub fn run_batch_with_audit(
             // of passing on an empty run.
             skipped += 1;
             audit_items.push(match std::fs::read(&output_path) {
-                Ok(bytes) => audit_encoded_bytes(
-                    rel_display.clone(),
-                    fname.clone(),
-                    out_fname.clone(),
-                    &bytes,
-                    audit_policy,
-                ),
+                Ok(bytes) => {
+                    if options.contact_sheet.is_some()
+                        && let Ok((img, _)) = decode_rgba(&bytes)
+                    {
+                        sheet_candidates += 1;
+                        if sheet_tiles.len() < MAX_CONTACT_SHEET_TILES {
+                            sheet_tiles.push(prepare_contact_sheet_tile(
+                                &img,
+                                ContactSheetOptions::BATCH_TILE_SIZE,
+                            ));
+                        }
+                    }
+                    audit_encoded_bytes(
+                        rel_display.clone(),
+                        fname.clone(),
+                        out_fname.clone(),
+                        &bytes,
+                        audit_policy,
+                    )
+                }
                 Err(err) => audit_failed_item(
                     rel_display.clone(),
                     fname.clone(),
@@ -280,8 +320,14 @@ pub fn run_batch_with_audit(
                     &processed.report,
                     audit_policy,
                 ));
-                if options.contact_sheet.is_some() && rendered_for_sheet.len() < 24 {
-                    rendered_for_sheet.push(processed.image);
+                if options.contact_sheet.is_some() {
+                    sheet_candidates += 1;
+                    if sheet_tiles.len() < MAX_CONTACT_SHEET_TILES {
+                        sheet_tiles.push(prepare_contact_sheet_tile(
+                            &processed.image,
+                            ContactSheetOptions::BATCH_TILE_SIZE,
+                        ));
+                    }
                 }
                 items.push(BatchItemResult {
                     input: input_path.display().to_string(),
@@ -314,18 +360,14 @@ pub fn run_batch_with_audit(
     }
 
     let mut contact_sheet_written = None;
+    let mut contact_sheet_tiles = None;
+    let mut contact_sheet_omitted = None;
     if let Some(sheet_path) = &options.contact_sheet
-        && !rendered_for_sheet.is_empty()
+        && !sheet_tiles.is_empty()
     {
-        if sheet_path.exists() && !options.overwrite {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "contact sheet already exists: {} (pass --overwrite to replace)",
-                sheet_path.display()
-            )));
-        }
-        let sheet = build_contact_sheet(
-            &rendered_for_sheet,
-            &ContactSheetOptions::for_batch(rendered_for_sheet.len()),
+        let sheet = build_contact_sheet_from_tiles(
+            &sheet_tiles,
+            &ContactSheetOptions::for_batch(sheet_tiles.len()),
         )?;
         if let Some(parent) = sheet_path.parent()
             && !parent.as_os_str().is_empty()
@@ -336,6 +378,11 @@ pub fn run_batch_with_audit(
         crate::fsutil::write_atomic(sheet_path, &sheet.encoded_png)
             .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
         contact_sheet_written = Some(sheet_path.display().to_string());
+        contact_sheet_tiles = Some(sheet.tiles);
+        let omitted = sheet_candidates.saturating_sub(sheet.tiles);
+        if omitted > 0 {
+            contact_sheet_omitted = Some(omitted);
+        }
     }
 
     let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
@@ -350,6 +397,8 @@ pub fn run_batch_with_audit(
         total_bytes_after: total_after,
         total_duration_ms,
         contact_sheet: contact_sheet_written,
+        contact_sheet_tiles,
+        contact_sheet_omitted,
         items,
         audit: Some(audit),
     })

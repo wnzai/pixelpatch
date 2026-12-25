@@ -75,7 +75,18 @@ main() {
   target="$(detect_target)"
 
   tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t pixelpatch-install)"
-  trap 'rm -rf "$tmpdir"' EXIT INT TERM
+  tmp_dest=""
+  cleanup() {
+    if [ -n "${tmp_dest:-}" ]; then
+      rm -f "$tmp_dest"
+    fi
+    if [ -n "${tmpdir:-}" ]; then
+      rm -rf "$tmpdir"
+    fi
+  }
+  trap 'cleanup' EXIT
+  trap 'cleanup; exit 130' INT
+  trap 'cleanup; exit 143' TERM
 
   if [ -n "${PIXELPATCH_LOCAL_ARCHIVE:-}" ]; then
     archive_path="$PIXELPATCH_LOCAL_ARCHIVE"
@@ -110,8 +121,12 @@ main() {
 
   mkdir -p "$INSTALL_DIR"
   dest="${INSTALL_DIR}/pixelpatch"
-  cp "$extracted_bin" "$dest"
-  chmod 755 "$dest"
+  tmp_dest="$(mktemp "${INSTALL_DIR}/.pixelpatch.tmp.XXXXXX" 2>/dev/null || printf '%s/.pixelpatch.tmp.%s' "$INSTALL_DIR" "$$")"
+  cp "$extracted_bin" "$tmp_dest"
+  chmod 755 "$tmp_dest"
+  "$tmp_dest" --version >/dev/null || err "installed binary failed --version check"
+  mv -f "$tmp_dest" "$dest"
+  tmp_dest=""
 
   log "Installed to ${dest}"
   "$dest" --version || err "installed binary failed --version check"

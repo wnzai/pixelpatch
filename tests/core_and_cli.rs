@@ -3476,3 +3476,141 @@ fn audit_empty_and_missing_paths_report_audit_error_not_batch_error() {
     );
     assert!(!missing_err.contains("batch configuration error"));
 }
+
+#[cfg(unix)]
+#[test]
+fn install_sh_replaces_binary_atomically_and_cleans_up_temp_files() {
+    use std::os::unix::fs::MetadataExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    let install_dir = dir.path().join("bin");
+    std::fs::create_dir_all(&stage).unwrap();
+
+    // Package the compiled test binary into a local tar.gz + .sha256 archive.
+    let bin_src = std::path::Path::new(env!("CARGO_BIN_EXE_pixelpatch"));
+    std::fs::copy(bin_src, stage.join("pixelpatch")).unwrap();
+    let archive = dir.path().join("pixelpatch-local.tar.gz");
+    let tar_status = Command::new("tar")
+        .args([
+            "-czf",
+            archive.to_str().unwrap(),
+            "-C",
+            stage.to_str().unwrap(),
+            "pixelpatch",
+        ])
+        .status()
+        .unwrap();
+    assert!(tar_status.success());
+
+    let sha_out = Command::new("sh")
+        .args([
+            "-c",
+            "if command -v sha256sum >/dev/null 2>&1; then sha256sum \"$1\"; else shasum -a 256 \"$1\"; fi",
+            "_",
+            archive.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(sha_out.status.success());
+    let sha_file = dir.path().join("pixelpatch-local.tar.gz.sha256");
+    std::fs::write(&sha_file, &sha_out.stdout).unwrap();
+
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("install.sh");
+    let syntax = Command::new("sh")
+        .args(["-n", script.to_str().unwrap()])
+        .status()
+        .unwrap();
+    assert!(syntax.success());
+
+    // 1. Fresh install into empty INSTALL_DIR.
+    let out1 = Command::new("sh")
+        .arg(&script)
+        .env("HOME", dir.path())
+        .env("PIXELPATCH_INSTALL_DIR", &install_dir)
+        .env("PIXELPATCH_LOCAL_ARCHIVE", &archive)
+        .env("PIXELPATCH_LOCAL_SHA256", &sha_file)
+        .output()
+        .unwrap();
+    assert!(
+        out1.status.success(),
+        "fresh install failed: {}",
+        String::from_utf8_lossy(&out1.stderr)
+    );
+    let dest = install_dir.join("pixelpatch");
+    assert!(dest.exists());
+    let ino1 = std::fs::metadata(&dest).unwrap().ino();
+
+    // 2. In-place upgrade replaces via atomic mv (new inode, no leftover temp files).
+    let out2 = Command::new("sh")
+        .arg(&script)
+        .env("HOME", dir.path())
+        .env("PIXELPATCH_INSTALL_DIR", &install_dir)
+        .env("PIXELPATCH_LOCAL_ARCHIVE", &archive)
+        .env("PIXELPATCH_LOCAL_SHA256", &sha_file)
+        .output()
+        .unwrap();
+    assert!(
+        out2.status.success(),
+        "upgrade install failed: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+    let ino2 = std::fs::metadata(&dest).unwrap().ino();
+    assert_ne!(ino1, ino2, "expected atomic rename to replace inode");
+
+    // 3. A broken binary archive fails before mv, keeps existing dest intact, and removes temp file.
+    let bad_stage = dir.path().join("bad-stage");
+    std::fs::create_dir_all(&bad_stage).unwrap();
+    std::fs::write(bad_stage.join("pixelpatch"), b"#!/bin/sh\nexit 42\n").unwrap();
+    let bad_archive = dir.path().join("pixelpatch-bad.tar.gz");
+    assert!(
+        Command::new("tar")
+            .args([
+                "-czf",
+                bad_archive.to_str().unwrap(),
+                "-C",
+                bad_stage.to_str().unwrap(),
+                "pixelpatch",
+            ])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bad_sha = Command::new("sh")
+        .args([
+            "-c",
+            "if command -v sha256sum >/dev/null 2>&1; then sha256sum \"$1\"; else shasum -a 256 \"$1\"; fi",
+            "_",
+            bad_archive.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(bad_sha.status.success());
+    let bad_sha_file = dir.path().join("pixelpatch-bad.tar.gz.sha256");
+    std::fs::write(&bad_sha_file, &bad_sha.stdout).unwrap();
+
+    let out3 = Command::new("sh")
+        .arg(&script)
+        .env("HOME", dir.path())
+        .env("PIXELPATCH_INSTALL_DIR", &install_dir)
+        .env("PIXELPATCH_LOCAL_ARCHIVE", &bad_archive)
+        .env("PIXELPATCH_LOCAL_SHA256", &bad_sha_file)
+        .output()
+        .unwrap();
+    assert!(!out3.status.success(), "broken binary must fail install");
+    assert_eq!(
+        std::fs::metadata(&dest).unwrap().ino(),
+        ino2,
+        "failed upgrade must keep previous binary untouched"
+    );
+
+    let entries: Vec<String> = std::fs::read_dir(&install_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        entries,
+        vec!["pixelpatch".to_string()],
+        "no leftover temp files should remain in install_dir"
+    );
+}

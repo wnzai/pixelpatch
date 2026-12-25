@@ -4,7 +4,7 @@
  *
  * Generates:
  *  1. Framed Mac window screenshots (1440px light & dark) -> docs/mac-studio-{light,dark}.png
- *  2. Fresh raw v0.4.4 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
+ *  2. Fresh raw v0.4.5 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
  *  3. Framed iPhone screenshots (390px mobile: compare, export, Xiaohongshu 3:4 + target_kb) -> docs/iphone-{compare,export,xhs-targetkb}.png
  *  4. Honest unsupported_hints capture ("证件照换蓝底") -> docs/studio-unsupported-hint.png
  *  5. Real before/after preset comparison pairs (4 presets) -> site/assets/compare/*.png
@@ -744,7 +744,7 @@ async function renderPresetsWall(browser, items, outPath) {
 </style></head><body>
   <div class="wall-head">
     <h1>Real Deterministic Pipeline Outputs · 4 Built-In Presets</h1>
-    <p>Unmodified pixelpatch v0.4.4 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
+    <p>Unmodified pixelpatch v0.4.5 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
   </div>
   <div class="grid">
     ${cardsHtml}
@@ -938,7 +938,7 @@ async function renderOgCard(browser, macLightPath, outPath) {
         <rect x="17" y="17" width="9" height="9" rx="2" fill="#FFFFFF"/>
       </svg>
       <span>PixelPatch</span>
-      <span class="tag">v0.4.4</span>
+      <span class="tag">v0.4.5</span>
     </div>
     <h1>AI suggests.<br/>Rust applies.</h1>
     <p>Local-first deterministic image repair CLI &amp; zero-upload browser studio. Offline EN/中文 recipes, target-KB compression &amp; quality audit gates.</p>
@@ -1043,13 +1043,13 @@ async function main() {
 
     await renderMacFrame(browser, rawLight, path.join(DOCS, "mac-studio-light.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.4",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.5",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "mac-studio-light.png"));
 
     await renderMacFrame(browser, rawDark, path.join(DOCS, "mac-studio-dark.png"), {
       theme: "dark",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.4",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.5",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-dark.png"), path.join(SITE_ASSETS, "mac-studio-dark.png"));
 
@@ -1072,7 +1072,7 @@ async function main() {
     }
     await renderMacFrame(browser, rawUnsupported, path.join(DOCS, "studio-unsupported-hint.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.4.4)",
+      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.4.5)",
       innerWidth: 1120,
       innerHeight: 640,
     });
@@ -1162,19 +1162,19 @@ async function main() {
 
     await renderIphoneFrame(browser, rawMobCompare, path.join(DOCS, "iphone-compare.png"), {
       theme: "light",
-      caption: "v0.4.4 · 390px Studio · Before / After Split",
+      caption: "v0.4.5 · 390px Studio · Before / After Split",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-compare.png"), path.join(SITE_ASSETS, "iphone-compare.png"));
 
     await renderIphoneFrame(browser, rawMobExport, path.join(DOCS, "iphone-export.png"), {
       theme: "dark",
-      caption: "v0.4.4 · 390px Studio · Export Pack & Audit",
+      caption: "v0.4.5 · 390px Studio · Export Pack & Audit",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-export.png"), path.join(SITE_ASSETS, "iphone-export.png"));
 
     await renderIphoneFrame(browser, rawMobXhs, path.join(DOCS, "iphone-xhs-targetkb.png"), {
       theme: "light",
-      caption: "v0.4.4 · 390px · 3:4 Crop & Target <=500KB",
+      caption: "v0.4.5 · 390px · 3:4 Crop & Target <=500KB",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-xhs-targetkb.png"), path.join(SITE_ASSETS, "iphone-xhs-targetkb.png"));
 
@@ -1237,7 +1237,7 @@ async function main() {
     console.log(`Generated ${demoWebp} (${fmtKb(webpBytes)})`);
 
     // --- E. Refresh 1200x630 OG Preview ---
-    console.log("Rendering fresh v0.4.4 OG preview card...");
+    console.log("Rendering fresh v0.4.5 OG preview card...");
     await renderOgCard(browser, path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "og-preview.png"));
 
     console.log(

@@ -7,18 +7,21 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 from urllib.request import urlopen
 import zipfile
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 WINDOWS = sys.platform == "win32"
 TARGET = "x86_64-pc-windows-msvc.zip" if WINDOWS else "x86_64-unknown-linux-gnu.tar.gz"
 EXE = "pixelpatch.exe" if WINDOWS else "pixelpatch"
 OLD, NEW = "v0.4.8", "v0.5.0"
+RESUME_RELEASE = "v0.5.1"
 
 
 def require(condition, message):
@@ -30,7 +33,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def run(args, env, cwd, failure=None):
+def run(args, env, cwd, failure=None, *, warn_gate=False):
     # CreateProcess searches the parent's PATH, even when given a new
     # environment. Resolve against the isolated PATH before launching.
     if args[0] == "pixelpatch":
@@ -39,7 +42,11 @@ def run(args, env, cwd, failure=None):
         args = [resolved, *args[1:]]
     result = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=120)
-    if failure:
+    if warn_gate:
+        require(result.returncode == 1 and "triggered --fail-on warn" in result.stderr,
+                f"Expected the warning gate to exit 1, got {result}")
+        print(f"Batch exit {result.returncode}: {result.stderr.strip()}")
+    elif failure:
         require(result.returncode != 0 and failure in result.stderr,
                 f"Expected {failure}, got {result}")
     elif result.returncode:
@@ -94,7 +101,9 @@ function Invoke-WebRequest($Uri, $OutFile) {
 """)
             args[4:] = [str(script), str(ROOT / "install.ps1"), str(destination), tag]
     else:
-        env.update(PIXELPATCH_VERSION=tag, PIXELPATCH_INSTALL_DIR=str(destination))
+        env["PIXELPATCH_INSTALL_DIR"] = str(destination)
+        if tag:
+            env["PIXELPATCH_VERSION"] = tag
         args = ["sh", str(ROOT / "install.sh")]
         if bad_checksum:
             bad = work / "bad.sha256"
@@ -141,6 +150,77 @@ def process_images(work, env, label, originals):
     require({name: sha((work / name).read_bytes()) for name in originals} == originals,
             "An original image changed")
     return results
+
+
+def latest_tag():
+    # Resolve the public redirect independently of the installer's API lookup.
+    with urlopen("https://github.com/wnzai/pixelpatch/releases/latest", timeout=60) as response:
+        latest = response.url.rsplit("/", 1)[-1]
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", latest), f"Unexpected release tag: {latest}")
+    return latest
+
+
+def growth_inputs(work):
+    # Same unfiltered RGB pattern as tests/batch_resume.rs. The source is
+    # highly compressible, but the edited PNG grows without upscaling.
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    source = work / "src"
+    source.mkdir()
+    header = struct.pack(">IIBBBBB", 640, 480, 8, 2, 0, 0, 0)
+    for i in range(2):
+        pixels = b"".join(
+            b"\0" + bytes((x * 7 + y * 5 + i + c * 62) % 256 for x in range(640) for c in range(3))
+            for y in range(480)
+        )
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+               + chunk(b"IDAT", zlib.compress(pixels, 9)) + chunk(b"IEND", b""))
+        (source / f"00{i}.png").write_bytes(png)
+
+
+def linux_resume(work, destination, env):
+    print(f"Fixed Linux batch resume regression: {NEW} -> {RESUME_RELEASE}")
+    growth_inputs(work)
+    args = ["pixelpatch", "batch", "-i", "src", "-o", "out", "--brightness", "0.1",
+            "--json", "--fail-on", "warn"]
+
+    def batch(tag, written, skipped):
+        result = json.loads(run(args, env, work, warn_gate=True))
+        require((result["succeeded"], result["skipped"], result["failed"]) == (written, skipped, 0),
+                f"Unexpected batch counts: {result}")
+        audit = result["audit"]
+        require(audit["overall_status"] == "warn" and audit["warned"] == 2
+                and len(audit["items"]) == 2, f"Unexpected audit: {audit}")
+        for item in audit["items"]:
+            require(item["status"] == "warn" and item["upscale_ratio"] == 1.0
+                    and any(f["code"] == "size_growth" for f in item["findings"]), str(item))
+            print(f"{tag} written={written} skipped={skipped} {item['filename']} size_growth warn")
+        return audit
+
+    sources = sorted((work / "src").glob("*.png"))
+    originals = [sha(path.read_bytes()) for path in sources]
+    first = batch(NEW, 2, 0)
+    outputs = [work / "out" / path.name for path in sources]
+    hashes = [sha(path.read_bytes()) for path in outputs]
+    for source, output, digest in zip(sources, outputs, hashes):
+        require(output.stat().st_size > max(65536, 2 * source.stat().st_size), "Missing growth fixture")
+        print(f"{source.name} {source.stat().st_size} -> {output.stat().st_size} bytes, SHA-256 {digest}")
+
+    release = reference(RESUME_RELEASE, work)
+    env = install(RESUME_RELEASE, destination, work, release)
+    check_cli(RESUME_RELEASE, destination, env, work)
+    require(batch(RESUME_RELEASE, 0, 2) == first, "Skipped audit differs from the original audit")
+    require([sha(path.read_bytes()) for path in sources] == originals
+            and [sha(path.read_bytes()) for path in outputs] == hashes, "Resume changed image bytes")
+    print("Skipped audit matched the first run; original and output hashes unchanged")
+
+    latest = latest_tag()
+    print(f"Independent Linux latest install: {latest}")
+    expected = release if latest == RESUME_RELEASE else reference(latest, work)
+    latest_bin = work / "latest bin"
+    env = install(None, latest_bin, work, expected)
+    check_cli(latest, latest_bin, env, work)
 
 
 def windows_defaults(work, originals, baseline, old, new):
@@ -234,11 +314,7 @@ function Invoke-WebRequest($Uri, $OutFile) {
     require(process_images(work, terminal, "default-retry", originals) == baseline,
             "Retry changed results for the saved recipe")
 
-    # Follow the public release redirect independently of the installer's API
-    # lookup. Keep latest independent of the pinned upgrade regression.
-    with urlopen("https://github.com/wnzai/pixelpatch/releases/latest", timeout=60) as response:
-        latest = response.url.rsplit("/", 1)[-1]
-    require(re.fullmatch(r"v\d+\.\d+\.\d+", latest), f"Unexpected release tag: {latest}")
+    latest = latest_tag()
     expected = new if latest == NEW else reference(latest, work)
     print(f"Testing default latest without version or directory arguments: {latest}")
     install_default(None, expected)
@@ -285,6 +361,8 @@ def smoke(work):
     check_cli(NEW, upgrade, env, work)
     require(process_images(work, env, "after", originals) == baseline, "Upgrade changed image results")
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
+    if not WINDOWS:
+        linux_resume(work, upgrade, env)
     if WINDOWS and os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
         windows_defaults(work, originals, baseline, old, new)
         require((work / "saved.json").read_bytes() == recipe, "Default retry changed the saved recipe")

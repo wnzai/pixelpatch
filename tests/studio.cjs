@@ -296,6 +296,221 @@ async function checkDynamicLabels(browser, url) {
   await page.close();
 }
 
+// Hold a real response after the server has processed the request.
+async function holdNextProcess(page, importing = false) {
+  await page.evaluate(importing => {
+    const request = window.fetch;
+    window.fetch = async (...args) => {
+      if (args[0] !== "/api/process" || (importing && args[1].signal)) return request(...args);
+      window.fetch = request;
+      const response = await request(...args);
+      await new Promise(resolve => {
+        window.heldResponse = response.status;
+        window.releaseResponse = () => {
+          window.heldResponse = null;
+          resolve();
+        };
+      });
+      return response;
+    };
+  }, importing);
+}
+
+async function checkSourceChange(browser, url, binary, locale) {
+  const chinese = locale === "zh-CN";
+  const page = await browser.newPage({locale, viewport: {width: 1440, height: 900}});
+  const el = id => page.locator("#" + id);
+  const click = id => el(id).click();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-source-"));
+  const sample = (name, width, height) => {
+    const input = path.join(dir, name + ".png");
+    execFileSync(binary, ["sample", "--width", String(width), "--height", String(height), "-o", input]);
+    return input;
+  };
+  const crop = {op: "crop", x: 0, y: 0, width: 48, height: 32};
+  const recipe = (...operations) => JSON.stringify({version: 1, strip_metadata: true, operations});
+  const valid = recipe(crop);
+  const original = recipe();
+  const state = () => page.evaluate(() => ({
+    file: document.querySelector("#fileMeta").textContent,
+    before: document.querySelector("#beforeImg").src,
+    after: document.querySelector("#afterImg").src,
+    dims: document.querySelector("#metricDims").textContent,
+    history: document.querySelector("#historyCounter").textContent,
+    draft: document.querySelector("#recipeJsonArea").value,
+    pipeline: document.querySelector("#pipelineList").textContent,
+    steps: document.querySelector("#stepTimings").childElementCount,
+    status: document.querySelector("#applyStateBadge").textContent,
+    settings: ["ctrlTargetKb", "ctrlJpegQuality", "exportFormat"].map(id => document.getElementById(id).value),
+  }));
+  const load = async input => {
+    await el("fileInput").setInputFiles(input);
+    await page.waitForFunction(name => document.querySelector("#fileMeta").textContent.startsWith(name + " ·") &&
+      ["APPLIED", "已应用"].includes(document.querySelector("#applyStateBadge").textContent), path.basename(input));
+  };
+  const checkBytes = async (input, json, dims, history) => {
+    const current = await state();
+    const [target, quality, format] = current.settings;
+    const ext = format === "jpeg" ? "jpg" : format;
+    const output = path.join(dir, "output." + ext);
+    const file = path.join(dir, "recipe.json");
+    fs.writeFileSync(file, json);
+    const args = ["apply", "-i", input, "-o", output, "-r", file, "--overwrite", "--quality", quality];
+    if (target) args.push("--target-kb", target);
+    execFileSync(binary, args);
+    const expected = fs.readFileSync(output);
+    assert.equal(current.dims, dims);
+    assert.equal(current.history, history);
+    assert.equal(current.steps, JSON.parse(json).operations.length);
+    assert.deepEqual(Buffer.from(current.after.split(",")[1], "base64"), expected);
+    assert.deepEqual(await el("beforeImg").evaluate(async img => {
+      await img.decode();
+      return [img.naturalWidth, img.naturalHeight];
+    }), dims.split(" → ")[0].split("×").map(Number));
+    const download = page.waitForEvent("download");
+    await click("exportBtn");
+    const saved = await download;
+    assert.equal(saved.suggestedFilename(), path.parse(input).name + "-pixelpatch." + ext);
+    assert.deepEqual(fs.readFileSync(await saved.path()), expected);
+    console.log(locale, dims, history, "preview, export and CLI match", createHash("sha256").update(expected).digest("hex"));
+  };
+  const pause = async input => {
+    await holdNextProcess(page);
+    await el("fileInput").setInputFiles(input);
+    await page.waitForFunction(() => window.heldResponse);
+    return page.evaluate(() => window.heldResponse);
+  };
+  const release = () => page.evaluate(async () => {
+    window.releaseResponse();
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  try {
+    const large = sample("large", 96, 64);
+    const small = sample("small", 32, 32);
+    const compatible = sample("wide", 80, 48);
+    await page.goto(url);
+    await page.locator('[data-tab="history"]').click();
+    await load(large);
+    await el("recipeJsonArea").fill(valid);
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "96×64 → 48×32");
+    const cropped = await state();
+    assert.equal(await pause(small), 400);
+    assert.deepEqual(await state(), cropped);
+    await checkBytes(large, valid, "96×64 → 48×32", "2/2");
+    await release();
+    await el("errorBanner").waitFor();
+    assert.match(await el("errorBannerText").innerText(), chinese ? /裁剪区域.*32×32.*草稿/ : /Invalid crop rectangle.*32x32.*draft/);
+    assert.match(await el("restoreRecipeBtn").innerText(), chinese ? /恢复上一个配方/ : /Restore previous recipe/);
+    assert.ok(await el("undoBtn").isDisabled());
+    assert.ok(await el("redoBtn").isDisabled());
+    assert.deepEqual(JSON.parse((await state()).draft).operations, [crop]);
+    assert.deepEqual((await state()).settings, cropped.settings);
+    await checkBytes(small, original, "32×32", "1/1");
+    await click("studioLanguageBtn");
+    assert.match(await el("errorBannerText").innerText(), chinese ? /draft/ : /草稿/);
+    assert.match(await el("restoreRecipeBtn").innerText(), chinese ? /Restore previous recipe/ : /恢复上一个配方/);
+    await click("studioLanguageBtn");
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => /Recipe JSON error|配方 JSON 错误/.test(document.querySelector("#errorBannerText").textContent));
+    await checkBytes(small, original, "32×32", "1/1");
+    await load(large);
+    await el("recipeJsonArea").fill("new draft");
+    await click("restoreRecipeBtn");
+    assert.deepEqual(JSON.parse((await state()).draft).operations, [crop]);
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "96×64 → 48×32");
+    await load(compatible);
+    await checkBytes(compatible, valid, "80×48 → 48×32", "2/2");
+    await click("undoBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "80×48");
+    await checkBytes(compatible, original, "80×48", "1/2");
+    await click("redoBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "80×48 → 48×32");
+    for (const [stale, status] of [[small, 400], [large, 200]]) {
+      assert.equal(await pause(stale), status);
+      await load(stale === large ? compatible : large);
+      const latest = await state();
+      await release();
+      assert.deepEqual(await state(), latest);
+      assert.ok(await el("errorBanner").isHidden());
+    }
+    const stable = await state();
+    await el("fileInput").setInputFiles({name: "broken.png", mimeType: "image/png", buffer: Buffer.from("broken")});
+    await el("errorBanner").waitFor();
+    assert.deepEqual(await state(), stable);
+    await page.route("**/api/process", route => route.abort("connectionrefused"), {times: 1});
+    await el("fileInput").setInputFiles(large);
+    await page.waitForFunction(() => /PixelPatch/.test(document.querySelector("#errorBannerText").textContent));
+    assert.deepEqual(await state(), stable);
+    // A failed fallback must leave the previous source and crop exportable.
+    await click("errorDismissBtn");
+    assert.equal(await pause(small), 400);
+    await page.route("**/api/process", route => route.abort("connectionrefused"), {times: 1});
+    await release();
+    await page.waitForFunction(() => /PixelPatch/.test(document.querySelector("#errorBannerText").textContent));
+    assert.deepEqual(await state(), stable);
+    await checkBytes(compatible, valid, "80×48 → 48×32", "2/2");
+    await load(large);
+    await checkBytes(large, valid, "96×64 → 48×32", "2/2");
+    // A newer edit on the old source supersedes an in-flight crop failure.
+    assert.equal(await pause(small), 400);
+    const revised = recipe({...crop, width: 24});
+    await el("recipeJsonArea").fill(revised);
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "96×64 → 24×32");
+    await release();
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "32×32 → 24×32");
+    await checkBytes(small, revised, "32×32 → 24×32", "2/2");
+    assert.ok(await el("errorBanner").isHidden());
+    // A redo branch valid on the old source must never be offered on a new one.
+    await load(large);
+    await el("recipeJsonArea").fill(valid);
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "96×64 → 48×32");
+    await click("undoBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "96×64 → 24×32");
+    assert.ok(await el("redoBtn").isEnabled());
+    await load(small);
+    assert.ok(await el("redoBtn").isDisabled());
+    await checkBytes(small, revised, "32×32 → 24×32", "2/2");
+    await load(large);
+    await el("exportFormat").selectOption("jpeg");
+    await page.locator('[data-tab="adjust"]').click();
+    for (const [id, value] of [["ctrlTargetKb", "20"], ["ctrlJpegQuality", "82"]]) {
+      await el(id).fill(value);
+      await el(id).dispatchEvent("change");
+    }
+    await page.locator('[data-tab="history"]').click();
+    await el("recipeJsonArea").fill(valid);
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "96×64 → 48×32");
+    await el("recipeJsonArea").fill("unfinished JSON");
+    await load(small);
+    assert.equal((await state()).draft, "unfinished JSON");
+    assert.deepEqual((await state()).settings, ["20", "82", "jpeg"]);
+    await checkBytes(small, original, "32×32", "1/1");
+    // A late recipe import cannot apply a crop validated against the old image.
+    await load(large);
+    await holdNextProcess(page, true);
+    await el("recipeJsonArea").fill(valid);
+    await click("applyJsonBtn");
+    await page.waitForFunction(() => window.heldResponse === 200);
+    await load(small);
+    const latest = await state();
+    await release();
+    assert.deepEqual(await state(), latest);
+    assert.ok(await el("errorBanner").isHidden());
+    await checkBytes(small, original, "32×32", "1/1");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkCrop(browser, url, binary, locale) {
   const page = await browser.newPage({locale, viewport: {width: 1440, height: 900}});
   const errors = [];
@@ -350,25 +565,7 @@ async function checkCrop(browser, url, binary, locale) {
     await waitApplied();
     await page.locator('[data-tab="history"]').click();
 
-    // Hold the real server response so the switch and later edits can race it.
-    await page.evaluate(() => {
-      const request = window.fetch;
-      window.fetch = async (...args) => {
-        const response = await request(...args);
-        if (args[0] === "/api/process" && !args[1].signal && window.holdNext) {
-          window.holdNext = false;
-          await new Promise(resolve => {
-            window.heldResponse = true;
-            window.releaseResponse = () => {
-              window.heldResponse = false;
-              resolve();
-            };
-          });
-        }
-        return response;
-      };
-    });
-    const hold = () => page.evaluate(() => { window.holdNext = true; });
+    const hold = () => holdNextProcess(page, true);
     await hold();
     await apply(valid);
     await pending();
@@ -472,7 +669,10 @@ async function main() {
     await checkTheme(browser, url);
     await checkLanguages(browser, url);
     await checkDynamicLabels(browser, url);
-    for (const locale of ["en-US", "zh-CN"]) await checkCrop(browser, url, binary, locale);
+    for (const locale of ["en-US", "zh-CN"]) {
+      await checkSourceChange(browser, url, binary, locale);
+      await checkCrop(browser, url, binary, locale);
+    }
   } finally {
     await browser?.close();
     server.kill();

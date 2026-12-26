@@ -10,6 +10,8 @@
 
   const state = {
     sourceBlob: null,
+    sourceRequest: null,
+    recoveryRecipe: null,
     sourceName: "sample",
     sourceFilename: "sample.png",
     sourceUrl: null,
@@ -107,6 +109,7 @@
     pipelineCountMeta: document.getElementById("pipelineCountMeta"),
     resetRecipeBtn: document.getElementById("resetRecipeBtn"),
     recipeJsonArea: document.getElementById("recipeJsonArea"),
+    restoreRecipeBtn: document.getElementById("restoreRecipeBtn"),
     applyJsonBtn: document.getElementById("applyJsonBtn"),
     copyJsonBtn: document.getElementById("copyJsonBtn"),
     loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
@@ -540,8 +543,7 @@
     }
 
 
-    if (params.get("demo") === "1") {
-      await loadSampleImage();
+    if (params.get("demo") === "1" && await loadSampleImage()) {
       const prod = state.presets.find((p) => p.id === "clean-product");
       if (prod) {
         state.activePresetId = prod.id;
@@ -877,6 +879,11 @@
 
     // Recipe JSON Validate/Apply + Save/Load file
     els.recipeJsonArea.addEventListener("input", () => { state.importSeq++; });
+    els.restoreRecipeBtn.addEventListener("click", () => {
+      state.importSeq++;
+      els.recipeJsonArea.value = state.recoveryRecipe;
+      els.recipeJsonArea.focus();
+    });
     els.applyJsonBtn.addEventListener("click", () => importRecipe(els.recipeJsonArea.value));
     els.copyJsonBtn.addEventListener("click", async () => {
       try {
@@ -1310,30 +1317,33 @@
     els.suggestionFallback.classList.toggle("hidden", !suggestion.fallback_reason);
   }
 
-  async function loadSampleImage() {
-    try {
-      const res = await fetch("/api/sample");
-      if (!res.ok) throw new Error("Failed to load sample");
-      const blob = await res.blob();
-      clearError();
-      const ok = await setSourceImage(blob, "pixelpatch-studio-sample.png");
-      if (ok) {
-        logActivity(message("Loaded deterministic studio sample PNG"));
-      }
-    } catch (err) {
-      showError(err.message);
-    }
+  function loadSampleImage() {
+    return loadImageFile(null, "pixelpatch-studio-sample.png");
   }
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
-    const filename = displayName || file.name || "image.png";
-    const ok = await setSourceImage(file, filename);
-    if (ok) {
-      clearError();
-      logActivity(message("Opened local file: {0} ({1})", filename, formatBytes(file.size)));
-      if (toastMessage) {
-        showToast(toastMessage);
+    state.sourceRequest?.abort();
+    const request = new AbortController();
+    state.sourceRequest = request;
+    const filename = displayName || file?.name || "image.png";
+    try {
+      let blob = file;
+      if (!blob) {
+        const res = await fetch("/api/sample", { signal: request.signal });
+        if (!res.ok) throw new Error("Failed to load sample");
+        blob = await res.blob();
       }
+      if (request.signal.aborted) return false;
+      if (!await setSourceImage(blob, filename, request.signal)) return false;
+      logActivity(file ? message("Opened local file: {0} ({1})", filename, formatBytes(file.size))
+        : message("Loaded deterministic studio sample PNG"));
+      if (toastMessage) showToast(toastMessage);
+      return true;
+    } catch (err) {
+      if (!request.signal.aborted) showError(err.message);
+      return false;
+    } finally {
+      if (state.sourceRequest === request) state.sourceRequest = null;
     }
   }
 
@@ -1347,7 +1357,7 @@
     return null;
   }
 
-  async function setSourceImage(blob, filename) {
+  async function setSourceImage(blob, filename, signal) {
     const cameraFormat = unsupportedCameraFormat(blob, filename);
     if (cameraFormat) {
       showError(
@@ -1356,44 +1366,99 @@
       return false;
     }
     const tempUrl = URL.createObjectURL(blob);
-    let dims;
     try {
-      dims = await new Promise((resolve, reject) => {
-        const probe = new Image();
-        probe.onload = () => {
-          if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
-            resolve({ width: probe.naturalWidth, height: probe.naturalHeight });
-          } else {
-            reject(new Error(`Unsupported or corrupted image file: ${filename}`));
-          }
-        };
-        probe.onerror = () => reject(new Error(`Unsupported or corrupted image file: ${filename}`));
-        probe.src = tempUrl;
-      });
-    } catch (err) {
-      URL.revokeObjectURL(tempUrl);
-      showError(message("Unsupported or corrupted image file: {0}", filename));
-      return false;
-    }
+      const probe = new Image();
+      probe.src = tempUrl;
+      try {
+        await probe.decode();
+      } catch {
+        if (!signal.aborted) showError(message("Unsupported or corrupted image file: {0}", filename));
+        return false;
+      }
 
+      // Keep the current document exportable while the candidate is processed.
+      // An edit during the request requires a fresh preview with the latest settings.
+      const source = { sourceBlob: blob, sourceFilename: filename };
+      while (!signal.aborted) {
+        const revision = state.processSeq;
+        const recipe = state.recipe;
+        const changed = () => revision !== state.processSeq || recipe !== state.recipe;
+        let result;
+        try {
+          result = await previewSource(source, recipe, signal);
+        } catch (err) {
+          if (!changed()) throw err;
+          continue;
+        }
+        if (signal.aborted) return false;
+        if (changed()) continue;
+        commitSourceImage(blob, filename, tempUrl, result);
+        return true;
+      }
+      return false;
+    } finally {
+      if (state.sourceUrl !== tempUrl) URL.revokeObjectURL(tempUrl);
+    }
+  }
+
+  async function previewSource(source, recipe, signal) {
+    try {
+      return { preview: await processRecipe(recipe, signal, source) };
+    } catch (err) {
+      // Only image-dependent recipe errors warrant a retry with the original.
+      if (signal.aborted || !/^invalid (crop rectangle |resize target:)/.test(err.message)) throw err;
+      return {
+        preview: await processRecipe(initialRecipe(), signal, source),
+        incompatibility: err.message,
+      };
+    }
+  }
+
+  function commitSourceImage(blob, filename, tempUrl, { preview, incompatibility }) {
+    cancelProcess();
+    state.suggestionSeq++;
+    state.pendingSuggestion = null;
+    els.suggestionBox.classList.add("hidden");
+    state.lastPackData = null;
+    state.lastPackSheetB64 = null;
+    els.packSheetImg.removeAttribute("src");
+    els.packResults.classList.add("hidden");
+    els.toast.classList.add("hidden");
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceBlob = blob;
     state.sourceFilename = filename;
     state.sourceName = filename.replace(/\.[^.]+$/, "") || "image";
     state.sourceUrl = tempUrl;
-    state.sourceWidth = dims.width;
-    state.sourceHeight = dims.height;
+    state.sourceWidth = preview.report.before.width;
+    state.sourceHeight = preview.report.before.height;
 
     els.beforeImg.src = state.sourceUrl;
-    els.afterImg.src = state.sourceUrl;
     els.emptyStage.classList.add("hidden");
     els.compareViewport.classList.remove("hidden");
     els.exportBtn.disabled = !!busyButtons.get(els.exportBtn)?.running;
     els.fileMeta.textContent = `${filename} · ${state.sourceWidth}×${state.sourceHeight} · ${formatBytes(blob.size)}`;
     updateComparisonView();
-    if (state.pendingEdit) syncControlsFromRecipe();
-    scheduleProcess(true);
-    return true;
+    // Only the original and the successfully processed recipe are known to
+    // work on this image. Never carry an unchecked undo or redo branch over.
+    state.history = [];
+    state.historyIndex = -1;
+    pushHistory(message("Initial (Original)"), initialRecipe());
+    if (incompatibility) {
+      state.recoveryRecipe = JSON.stringify(state.recipe, null, 2);
+      els.restoreRecipeBtn.classList.remove("hidden");
+      state.recipe = initialRecipe();
+      state.activePresetId = null;
+    } else {
+      pushHistory(message("Reused recipe"), state.recipe, state.activePresetId);
+    }
+    renderPresets();
+    syncControlsFromRecipe();
+    renderPipeline();
+    displayPreview(preview);
+    if (incompatibility) {
+      showError(message("{0}. Using the original image. Restore the previous recipe as a draft in History.",
+        () => errorText(incompatibility)));
+    }
   }
 
   function onControlsChanged(event) {
@@ -1668,10 +1733,10 @@
     state.debounceTimer = setTimeout(runProcess, delay);
   }
 
-  async function processRecipe(recipe, signal) {
+  async function processRecipe(recipe, signal, source = state) {
     const { quality, targetKb } = getValidatedCompressionParams();
     const form = new FormData();
-    form.append("image", state.sourceBlob, state.sourceFilename);
+    form.append("image", source.sourceBlob, source.sourceFilename);
     form.append("recipe", JSON.stringify(recipe));
     form.append("format", els.exportFormat.value);
     form.append("quality", String(quality));
@@ -1805,6 +1870,7 @@
     setBusy(els.exportBtn, "Export", "Exporting...");
 
     const filename = state.sourceName;
+    const source = state.sourceUrl;
     const format = els.exportFormat.value;
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
@@ -1834,9 +1900,9 @@
       a.remove();
       URL.revokeObjectURL(url);
       logActivity(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
-      showToast(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
+      if (state.sourceUrl === source) showToast(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
     } catch (err) {
-      showError(err.message);
+      if (state.sourceUrl === source) showError(err.message);
     } finally {
       setBusy(els.exportBtn, "Export");
     }
@@ -1903,6 +1969,7 @@
     if (!state.sourceBlob) return;
 
     setBusy(els.runExportPackBtn, "Generate & Audit", "Generating...");
+    const source = state.sourceUrl;
     try {
       const form = new FormData();
       form.append("image", state.sourceBlob, `${state.sourceName}.png`);
@@ -1913,6 +1980,7 @@
 
       const res = await fetch("/api/export-pack", { method: "POST", body: form });
       const data = await res.json();
+      if (state.sourceUrl !== source) return;
       if (!res.ok) throw new Error(data.error || "Export pack failed");
       clearError();
 
@@ -1928,7 +1996,7 @@
       logActivity(message("Export pack {0}: {1} ({2})", () => t(data.summary.template_label),
         () => t(audit.overall_status.toUpperCase()), () => auditCounts(audit)));
     } catch (err) {
-      showError(err.message);
+      if (state.sourceUrl === source) showError(err.message);
     } finally {
       setBusy(els.runExportPackBtn, "Generate & Audit");
     }

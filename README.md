@@ -113,6 +113,8 @@ Use **中文** or **English** next to the Studio logo to switch languages instan
 
 Load an image before applying a pixel crop. Studio checks each crop against the dimensions produced by the preceding steps before adding the recipe to history. If a crop falls outside the image, Studio shows the rectangle and image dimensions. You can correct the JSON draft or export the last valid preview.
 
+When you open another image, Studio keeps the current preview available for export until the new image is ready. The new history starts with the original and includes the current recipe if it works on the new image. If a crop or resize fails, Studio uses the original with your export settings. In **History**, choose **Restore previous recipe** to put the saved recipe in the JSON editor. Adjust it or reopen a compatible image, then select **Validate & Apply JSON**.
+
 ---
 
 ## Before / After: Real Rust Outputs

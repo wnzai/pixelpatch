@@ -837,6 +837,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "reqwest",
+ "ring",
  "rustix",
  "same-file",
  "serde",
@@ -846,6 +847,7 @@ dependencies = [
  "tokio",
  "tower",
  "walkdir",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

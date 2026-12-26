@@ -37,12 +37,14 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 http-body-util = "0.1"
+ring = "0.17"
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]

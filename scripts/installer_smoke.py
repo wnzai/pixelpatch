@@ -1,4 +1,5 @@
 """Run on native Linux or Windows x86_64 with Python 3 and the official installers."""
+import csv
 import hashlib
 import json
 import os
@@ -138,7 +139,10 @@ def process_images(work, env, label, originals):
 def smoke(work):
     require(platform.machine().lower() in ("amd64", "x86_64"), platform.machine())
     if WINDOWS:
-        groups = subprocess.check_output(["whoami", "/groups", "/fo", "csv"]).decode(errors="replace")
+        with (work / "groups.csv").open("wb") as output:
+            subprocess.run(["whoami", "/groups", "/fo", "csv"], stdout=output, check=True)
+        groups = (work / "groups.csv").read_bytes().decode(errors="replace")
+        print("Windows integrity SID", [line.split(",")[2] for line in groups.splitlines() if "S-1-16-" in line])
         require("S-1-16-8192" in groups, "Expected medium-integrity Windows process")
         admin = subprocess.check_output(["pwsh", "-NoProfile", "-Command",
             "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"])
@@ -193,6 +197,7 @@ def restricted_windows_smoke():
     kernel = c.WinDLL("kernel32", use_last_error=True)
     security = c.WinDLL("advapi32", use_last_error=True)
     current, restricted = w.HANDLE(), w.HANDLE()
+    descriptor = w.LPVOID()
     process = ProcessInfo()
     startup = StartupInfo(cb=c.sizeof(StartupInfo))
     command = c.create_unicode_buffer(subprocess.list2cmdline(
@@ -209,12 +214,28 @@ def restricted_windows_smoke():
     startup.handles[0] = input_handle
     startup.handles[1] = startup.handles[2] = handle
     try:
-        # TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY
-        if not security.OpenProcessToken(w.HANDLE(-1), 0x000B, c.byref(current)):
+        # TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT
+        if not security.OpenProcessToken(w.HANDLE(-1), 0x008B, c.byref(current)):
             raise c.WinError(c.get_last_error())
         # LUA_TOKEN creates a limited-user token for the current account.
         if not security.CreateRestrictedToken(current, 0x4, 0, None, 0, None, 0, None,
                                               c.byref(restricted)):
+            raise c.WinError(c.get_last_error())
+        # An elevated runner can have an administrators-only default ACL.
+        # Give only the current user and SYSTEM access to new child objects
+        # (including anonymous pipes). This changes only the filtered token.
+        user = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"]).decode()
+        sid = next(csv.reader([user.strip()]))[1]
+        acl = f"D:(A;;GA;;;SY)(A;;GA;;;{sid})"
+        if not security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                acl, 1, c.byref(descriptor), None):
+            raise c.WinError(c.get_last_error())
+        dacl = w.LPVOID()
+        present, defaulted = w.BOOL(), w.BOOL()
+        if not security.GetSecurityDescriptorDacl(descriptor, c.byref(present),
+                                                  c.byref(dacl), c.byref(defaulted)):
+            raise c.WinError(c.get_last_error())
+        if not security.SetTokenInformation(restricted, 6, c.byref(dacl), c.sizeof(dacl)):
             raise c.WinError(c.get_last_error())
         if not security.CreateProcessAsUserW(restricted, None, command, None, None, True,
                                             0, None, None, c.byref(startup), c.byref(process)):
@@ -230,6 +251,8 @@ def restricted_windows_smoke():
         print(log.read().decode("utf-8", errors="replace"))
         require(code.value == 0, f"Restricted smoke test exited with {code.value}")
     finally:
+        if descriptor:
+            kernel.LocalFree(descriptor)
         stdin.close()
         log.close()
         for handle in (current, restricted, w.HANDLE(process.thread), w.HANDLE(process.process)):

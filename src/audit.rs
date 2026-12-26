@@ -1,14 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::batch::scan_images;
+use crate::outputs::OutputPlan;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
-use walkdir::WalkDir;
 
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::{ProcessReport, compute_image_stats};
 use crate::ops::decode_rgba;
-
-const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -950,6 +949,17 @@ pub fn audit_path(
     policy_id: &str,
     policy: &AuditPolicy,
 ) -> Result<AuditSummary> {
+    audit_path_with_report(input, recursive, policy_id, policy, None, false)
+}
+
+pub fn audit_path_with_report(
+    input: &Path,
+    recursive: bool,
+    policy_id: &str,
+    policy: &AuditPolicy,
+    report: Option<&Path>,
+    overwrite: bool,
+) -> Result<AuditSummary> {
     policy.validate()?;
 
     if !input.exists() {
@@ -959,23 +969,10 @@ pub fn audit_path(
         )));
     }
 
-    let files: Vec<PathBuf> = if input.is_file() {
-        vec![input.to_path_buf()]
+    let files = if input.is_file() {
+        vec![input.to_owned()]
     } else {
-        let max_depth = if recursive { usize::MAX } else { 1 };
-        let mut found: Vec<PathBuf> = WalkDir::new(input)
-            .max_depth(max_depth)
-            .into_iter()
-            .filter_map(|e| e.ok())
-            .filter(|e| {
-                e.file_type().is_file()
-                    && (is_supported_image(e.path())
-                        || crate::ops::unsupported_camera_extension(e.path()).is_some())
-            })
-            .map(|e| e.into_path())
-            .collect();
-        found.sort();
-        found
+        scan_images(input, recursive)?
     };
 
     if files.is_empty() {
@@ -983,6 +980,14 @@ pub fn audit_path(
             "no supported images found at {}",
             input.display()
         )));
+    }
+
+    if let Some(report) = report {
+        let mut plan = OutputPlan::default();
+        for file in &files {
+            plan.input(file)?;
+        }
+        plan.output(report, "--report", overwrite)?;
     }
 
     let mut items = Vec::with_capacity(files.len());
@@ -1185,13 +1190,6 @@ fn evaluate_common_rules(
             detail: Some("Large area of blown-out near-white pixels detected.".into()),
         });
     }
-}
-
-fn is_supported_image(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|ext| SUPPORTED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
-        .unwrap_or(false)
 }
 
 fn format_bytes_short(bytes: usize) -> String {

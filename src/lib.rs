@@ -8,5 +8,6 @@ pub mod fsutil;
 pub mod intent;
 pub mod metrics;
 pub mod ops;
+pub mod outputs;
 pub mod recipe;
 pub mod server;

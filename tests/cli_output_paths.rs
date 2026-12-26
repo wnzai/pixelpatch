@@ -1,0 +1,328 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pixelpatch::fixture::generate_sample_png_bytes;
+use tempfile::TempDir;
+use walkdir::WalkDir;
+
+fn fixture() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/a.png"),
+        generate_sample_png_bytes(96, 64).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/b.png"),
+        generate_sample_png_bytes(64, 96).unwrap(),
+    )
+    .unwrap();
+    tmp
+}
+
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Directory,
+    File(Vec<u8>),
+    Link(PathBuf),
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Entry> {
+    WalkDir::new(root)
+        .into_iter()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let value = if entry.file_type().is_symlink() {
+                Entry::Link(fs::read_link(path).unwrap())
+            } else if entry.file_type().is_dir() {
+                Entry::Directory
+            } else {
+                Entry::File(fs::read(path).unwrap())
+            };
+            (path.strip_prefix(root).unwrap().to_owned(), value)
+        })
+        .collect()
+}
+
+fn run(root: &Path, args: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(args.split_whitespace())
+        .output()
+        .unwrap()
+}
+
+fn reject(root: &Path, args: &str, paths: &[&str]) {
+    let before = snapshot(root);
+    let result = run(root, args);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{args:?}");
+    for path in paths {
+        assert!(error.contains(path), "{args:?} missing {path} in {error}");
+    }
+    assert_eq!(snapshot(root), before, "{args:?}");
+}
+
+fn succeed(root: &Path, args: &str) -> String {
+    let result = run(root, args);
+    assert!(
+        result.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn collisions_precede_every_write_even_on_a_failed_gate_or_decode() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::write(root.join("src/b.png"), b"corrupt").unwrap();
+    reject(
+        root,
+        "audit -i src --report src/b.png --fail-on fail",
+        &["src/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report src/a.png --min-width 500 --fail-on warn",
+        &["src/a.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/b.png",
+        &["out/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out/./a.png --overwrite",
+        &["out/a.png", "out/./a.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet sheet.png --audit-report new/../sheet.png",
+        &["sheet.png", "new/../sheet.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/a.png/report.json",
+        &["out/a.png", "out/a.png/report.json"],
+    );
+    reject(
+        root,
+        "batch -i src -o src/sub --recursive",
+        &["src", "src/sub"],
+    );
+    reject(
+        root,
+        "apply -i src/a.png -o out/a.png --save-recipe nested/../out/a.png",
+        &["out/a.png", "nested/../out/a.png"],
+    );
+    reject(
+        root,
+        "export-pack -i src/b.png -o pack --audit-report pack/b-hero-1600.jpg",
+        &["pack/b-hero-1600.jpg"],
+    );
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack --contact-sheet src/a.png --overwrite",
+        &["src/a.png"],
+    );
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack --contact-sheet sheet.png --audit-report ./sheet.png",
+        &["sheet.png", "./sheet.png"],
+    );
+    reject(
+        root,
+        "contact-sheet -i src -o src/b.png --overwrite",
+        &["src/b.png"],
+    );
+    #[cfg(target_os = "macos")]
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet café.png --audit-report café.png",
+        &["café.png", "café.png"],
+    );
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out/A.png",
+        &["out/a.png", "out/A.png"],
+    );
+}
+
+#[test]
+fn hard_links_and_skipped_outputs_are_reserved() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/b.png"), b"skipped").unwrap();
+    fs::hard_link(root.join("out/b.png"), root.join("report.json")).unwrap();
+    fs::hard_link(root.join("src/a.png"), root.join("alias.png")).unwrap();
+    reject(
+        root,
+        "audit -i src/a.png --report alias.png --overwrite",
+        &["src/a.png", "alias.png"],
+    );
+    reject(
+        root,
+        "apply -i src/a.png -o alias.png --overwrite",
+        &["src/a.png", "alias.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report report.json",
+        &["out/b.png", "report.json"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/b.png",
+        &["out/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet alias.png --overwrite",
+        &["src/a.png", "alias.png"],
+    );
+    fs::hard_link(root.join("out/b.png"), root.join("out/a.png")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --overwrite",
+        &["out/a.png", "out/b.png"],
+    );
+    fs::create_dir(root.join("pack")).unwrap();
+    fs::hard_link(root.join("src/a.png"), root.join("pack/a-hero-1600.jpg")).unwrap();
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack --overwrite",
+        &["src/a.png", "pack/a-hero-1600.jpg"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn links_inside_the_input_are_skipped_and_output_redirects_are_blocked() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("external")).unwrap();
+    fs::copy(root.join("src/a.png"), root.join("external/c.png")).unwrap();
+    symlink("../external/c.png", root.join("src/file.png")).unwrap();
+    symlink("../external", root.join("src/dir")).unwrap();
+    symlink(".", root.join("src/loop")).unwrap();
+    symlink("missing.png", root.join("src/broken.png")).unwrap();
+    symlink("src", root.join("alias")).unwrap();
+    symlink("src/a.png", root.join("alias.png")).unwrap();
+    symlink("out", root.join("out-alias")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out-alias/a.png",
+        &["out/a.png", "out-alias/a.png"],
+    );
+    reject(
+        root,
+        "audit -i alias --report alias.png --overwrite",
+        &["alias.png", "src/a.png"],
+    );
+    reject(
+        root,
+        "audit -i alias.png --report src/a.png --overwrite",
+        &["alias.png", "src/a.png"],
+    );
+    reject(
+        root,
+        "contact-sheet -i src -o alias/b.png --overwrite",
+        &["alias/b.png", "src/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report alias/a.png --overwrite",
+        &["alias/a.png", "src/a.png"],
+    );
+    fs::create_dir(root.join("out")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out-alias/a.png",
+        &["out/a.png", "out-alias/a.png"],
+    );
+    symlink("../external", root.join("out/dir")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/dir/report.json",
+        &["out/dir/report.json", "out/dir"],
+    );
+    symlink("missing", root.join("out/b.png")).unwrap();
+    reject(root, "batch -i src -o out --overwrite", &["out/b.png"]);
+    fs::remove_file(root.join("out/b.png")).unwrap();
+    assert!(succeed(root, "audit -i alias --recursive --json").contains("\"total_items\": 2"));
+    assert!(
+        succeed(root, "contact-sheet -i alias -o sheet.png --tile-size 64").contains("2 tiles")
+    );
+    assert!(
+        succeed(root, "batch -i alias -o out --recursive --json").contains("\"total_files\": 2")
+    );
+    fs::remove_file(root.join("src/dir")).unwrap();
+    fs::create_dir(root.join("src/dir")).unwrap();
+    fs::copy(root.join("src/b.png"), root.join("src/dir/c.png")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --recursive --overwrite",
+        &["out/dir/c.png", "out/dir"],
+    );
+}
+
+#[test]
+fn explicit_overwrite_and_resume_keep_their_intended_scope() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let original = fs::read(root.join("src/a.png")).unwrap();
+    reject(root, "sample -o src/a.png", &["src/a.png", "--overwrite"]);
+    reject(
+        root,
+        "suggest grayscale -o src/a.png",
+        &["src/a.png", "--overwrite"],
+    );
+    succeed(root, "sample -o sample.png --width 96 --height 64");
+    succeed(
+        root,
+        "sample -o sample.png --width 64 --height 96 --overwrite",
+    );
+    succeed(root, "suggest grayscale -o recipe.json");
+    succeed(root, "suggest grayscale -o recipe.json --overwrite");
+    reject(
+        root,
+        "apply -i src/a.png -o out.png --recipe recipe.json --save-recipe ./recipe.json --overwrite",
+        &["recipe.json", "./recipe.json"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --recipe recipe.json --audit-report recipe.json --overwrite",
+        &["recipe.json"],
+    );
+    succeed(
+        root,
+        "apply -i src/a.png -o ./src/a.png --grayscale --overwrite",
+    );
+    assert_ne!(fs::read(root.join("src/a.png")).unwrap(), original);
+    let before = fs::read(root.join("src/b.png")).unwrap();
+    succeed(root, "batch -i src -o src --grayscale --overwrite");
+    assert_ne!(fs::read(root.join("src/b.png")).unwrap(), before);
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/a.png"), &original).unwrap();
+    let text = succeed(root, "batch -i src -o out --audit-report audit.json");
+    assert!(text.contains("1 written · 1 skipped"));
+    assert_eq!(fs::read(root.join("out/a.png")).unwrap(), original);
+    reject(
+        root,
+        "audit -i src --report audit.json",
+        &["audit.json", "--overwrite"],
+    );
+    succeed(root, "audit -i src --report audit.json --overwrite");
+}

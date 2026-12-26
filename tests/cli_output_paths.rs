@@ -61,6 +61,8 @@ fn reject(root: &Path, args: &str, paths: &[&str]) {
     let before = snapshot(root);
     let result = run(root, args);
     let error = String::from_utf8_lossy(&result.stderr);
+    #[cfg(windows)]
+    let error = error.replace('\\', "/");
     assert!(!result.status.success(), "{args:?}");
     for path in paths {
         assert!(error.contains(path), "{args:?} missing {path} in {error}");
@@ -309,25 +311,117 @@ fn a_valid_marker_cannot_hide_an_unrelated_photo_collection() {
     reject(root, "batch -i src -o out --recursive", &["ambiguous"]);
 }
 
-#[cfg(unix)]
+#[test]
+#[ignore = "subprocess for competing_edits_fail_before_preflight_without_waiting"]
+fn hold_source_lock() {
+    use std::io::{Read, Write};
+
+    let mut guard = pixelpatch::outputs::SourceGuard::default();
+    guard.lock_directory(Path::new("src"), true).unwrap();
+    println!("source locked");
+    std::io::stdout().flush().unwrap();
+    let mut release = [0];
+    std::io::stdin().read_exact(&mut release).unwrap();
+}
+
+fn hashes(root: &Path) -> [[u8; 32]; 2] {
+    ["a.png", "b.png"].map(|name| {
+        let bytes = fs::read(root.join(name)).unwrap();
+        ring::digest::digest(&ring::digest::SHA256, &bytes)
+            .as_ref()
+            .try_into()
+            .unwrap()
+    })
+}
+
 #[test]
 fn competing_edits_fail_before_preflight_without_waiting() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
     let tmp = fixture();
     let root = tmp.path();
-    let mut guard = pixelpatch::outputs::SourceGuard::default();
-    guard.lock_directory(&root.join("src"), true).unwrap();
+    let original = hashes(&root.join("src"));
+    succeed(root, "batch -i src -o once --brightness 0.1");
+    succeed(root, "batch -i once -o twice --brightness 0.1");
+    let once = hashes(&root.join("once"));
+    assert_ne!(original, once);
+    assert_ne!(once, hashes(&root.join("twice")));
+
+    let mut holder = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "hold_source_lock", "--nocapture"])
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(holder.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.contains("source locked") {
+        line.clear();
+        assert_ne!(output.read_line(&mut line).unwrap(), 0);
+    }
     for cmd in [
         "batch -i src -o src --recursive --overwrite --brightness 0.1",
-        "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
+        "apply -i ./src/a.png -o src/a.png --overwrite --brightness 0.1",
         "batch -i src -o out --recursive --brightness 0.1",
     ] {
         reject(root, cmd, &["cannot lock image directory"]);
     }
-    drop(guard);
+    assert_eq!(hashes(&root.join("src")), original);
+    holder.kill().unwrap();
+    assert!(!holder.wait().unwrap().success());
     succeed(
         root,
         "batch -i src -o src --recursive --overwrite --brightness 0.1",
     );
+    assert_eq!(hashes(&root.join("src")), once);
+}
+
+#[test]
+fn failed_in_place_batch_discards_staged_images_before_retry() {
+    let tmp = fixture();
+    let root = tmp.path();
+    succeed(root, "batch -i src -o once --brightness 0.1");
+    let last = root.join("src/b.png");
+    let bytes = fs::read(&last).unwrap();
+    fs::write(&last, b"broken").unwrap();
+    let command = "batch -i src -o src --overwrite --brightness 0.1 --audit-report audit.json";
+    reject(root, command, &["in-place batch aborted", "b.png"]);
+    fs::write(last, bytes).unwrap();
+    succeed(root, command);
+    assert_eq!(hashes(&root.join("src")), hashes(&root.join("once")));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_write_failure_preserves_originals_and_allows_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+
+    let tmp = fixture();
+    let root = tmp.path();
+    succeed(root, "batch -i src -o once --brightness 0.1");
+    let command = "batch -i src -o src --overwrite --brightness 0.1";
+    let last = root.join("src/b.png");
+    let mut permissions = fs::metadata(&last).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&last, permissions).unwrap();
+    reject(root, command, &["read-only destination", "b.png"]);
+    let mut permissions = fs::metadata(&last).unwrap().permissions();
+    permissions.set_readonly(false);
+    fs::set_permissions(&last, permissions).unwrap();
+
+    // Permit reading and staging but deny replacement of the second image.
+    let blocker = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(&last)
+        .unwrap();
+    reject(root, command, &["publish", "b.png"]);
+    drop(blocker);
+    succeed(root, command);
+    assert_eq!(hashes(&root.join("src")), hashes(&root.join("once")));
 }
 
 #[test]

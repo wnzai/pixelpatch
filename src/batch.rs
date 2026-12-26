@@ -293,6 +293,14 @@ pub fn run_batch_with_outputs(
                     error: None,
                 });
             }
+            // A retry of an in-place batch must start from the original set.
+            // Dropping the transaction discards any images staged so far.
+            Err(err) if in_place => {
+                return Err(PixelPatchError::BatchConflict(format!(
+                    "in-place batch aborted at `{}`: {err}",
+                    input_path.display()
+                )));
+            }
             Err(err) => {
                 failed += 1;
                 let msg = err.to_string();

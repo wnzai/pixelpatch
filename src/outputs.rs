@@ -311,7 +311,8 @@ fn create_marker(dir: &Path) -> Result<fs::File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.share_mode(0);
+        // Scans must be able to read the marker while its writer is alive.
+        options.share_mode(windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ);
     }
     let mut marker = options.open(dir.join(MARKER))?;
     #[cfg(unix)]
@@ -439,6 +440,20 @@ fn may_have_published(dir: &Path) -> Result<bool> {
             return Ok(true);
         }
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        // Denying write sharing conflicts with an active marker writer.
+        if fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join(MARKER))
+            .is_err()
+        {
+            return Ok(true);
+        }
+    }
     Ok(false)
 }
 
@@ -469,9 +484,11 @@ fn check_staging_children(parent: &Path, processing: bool) -> Result<()> {
 /// The directory inode survives replacement of individual image files.
 #[derive(Default)]
 pub struct SourceGuard {
-    parents: HashSet<PathBuf>,
+    parents: HashMap<PathBuf, bool>,
     #[cfg(unix)]
     locks: Vec<fs::File>,
+    #[cfg(windows)]
+    locks: Vec<std::os::windows::io::OwnedHandle>,
 }
 
 impl SourceGuard {
@@ -483,30 +500,114 @@ impl SourceGuard {
 
     pub fn lock_directory(&mut self, path: &Path, exclusive: bool) -> Result<()> {
         let parent = fs::canonicalize(path)?;
-        if !self.parents.insert(parent.clone()) {
+        if let Some(&held_exclusive) = self.parents.get(&parent) {
+            if exclusive && !held_exclusive {
+                return Err(PixelPatchError::BatchConflict(format!(
+                    "cannot upgrade shared lock on image directory `{}`",
+                    parent.display()
+                )));
+            }
             return Ok(());
         }
-        #[cfg(unix)]
-        {
-            use rustix::fs::FlockOperation;
-            let dir = fs::File::open(&parent)?;
-            let operation = if exclusive {
-                FlockOperation::NonBlockingLockExclusive
-            } else {
-                FlockOperation::NonBlockingLockShared
-            };
-            rustix::fs::flock(&dir, operation).map_err(|e| {
-                PixelPatchError::BatchConflict(format!(
-                    "cannot lock image directory `{}` ({e}); wait for active writers before retrying",
-                    parent.display()
-                ))
-            })?;
-            self.locks.push(dir);
-        }
-        #[cfg(not(unix))]
-        let _ = exclusive;
-        check_source(&parent)
+        let lock = lock_directory(&parent, exclusive).map_err(|e| {
+            PixelPatchError::BatchConflict(format!(
+                "cannot lock image directory `{}` ({e}); wait for active writers before retrying",
+                parent.display()
+            ))
+        })?;
+        check_source(&parent)?;
+        self.parents.insert(parent, exclusive);
+        self.locks.push(lock);
+        Ok(())
     }
+}
+
+#[cfg(unix)]
+fn lock_directory(parent: &Path, exclusive: bool) -> std::io::Result<fs::File> {
+    use rustix::fs::FlockOperation;
+    let dir = fs::File::open(parent)?;
+    let operation = if exclusive {
+        FlockOperation::NonBlockingLockExclusive
+    } else {
+        FlockOperation::NonBlockingLockShared
+    };
+    rustix::fs::flock(&dir, operation).map_err(std::io::Error::from)?;
+    Ok(dir)
+}
+
+#[cfg(windows)]
+fn lock_directory(
+    parent: &Path,
+    exclusive: bool,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{
+        ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, GetLastError,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx, SYNCHRONIZE,
+    };
+    use windows_sys::Win32::System::Threading::{CreateMutexW, OpenMutexW};
+
+    // Directory identity survives image replacement and unifies drive aliases,
+    // junctions and alternate spellings without creating files in the input.
+    let directory = same_file::Handle::from_path(parent)?;
+    let mut id = FILE_ID_INFO::default();
+    // SAFETY: directory owns a live handle and id is a writable FILE_ID_INFO.
+    if unsafe {
+        GetFileInformationByHandleEx(
+            directory.as_raw_handle(),
+            FileIdInfo,
+            (&mut id as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let name = |writer: bool| {
+        format!(
+            "Global\\PixelPatch-source-{:016x}-{:032x}-{}",
+            id.VolumeSerialNumber,
+            u128::from_le_bytes(id.FileId.Identifier),
+            if writer { "writer" } else { "readers" }
+        )
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<_>>()
+    };
+
+    // Use object lifetime, not thread ownership. Publish our presence before
+    // checking the opposite mode, so a racing reader and writer cannot both
+    // pass. Only one writer may create its object. The kernel releases handles
+    // on process exit, including termination during an edit.
+    let own = name(exclusive);
+    // SAFETY: names are NUL-terminated and handles are non-inheritable.
+    let raw = unsafe { CreateMutexW(std::ptr::null(), 0, own.as_ptr()) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: read the creation status immediately, before any other Win32 call.
+    let existed = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    // SAFETY: CreateMutexW returned a new owned handle, even for an existing object.
+    let guard = unsafe { OwnedHandle::from_raw_handle(raw) };
+    if exclusive && existed {
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    let opposite = name(!exclusive);
+    // SAFETY: opposite remains valid throughout the call.
+    let raw = unsafe { OpenMutexW(SYNCHRONIZE, 0, opposite.as_ptr()) };
+    if !raw.is_null() {
+        // SAFETY: OpenMutexW returned an owned handle.
+        drop(unsafe { OwnedHandle::from_raw_handle(raw) });
+        return Err(ErrorKind::WouldBlock.into());
+    }
+    let error = io::Error::last_os_error();
+    if error.raw_os_error() != Some(ERROR_FILE_NOT_FOUND as i32) {
+        return Err(error);
+    }
+    Ok(guard)
 }
 
 /// A private staging directory per destination parent keeps all renames on
@@ -614,6 +715,16 @@ impl Transaction {
         file.write_all(bytes.as_ref())
             .map_err(|e| PixelPatchError::path_io("write", path, e))?;
         let backup = if let Some(meta) = metadata(path)? {
+            // Windows refuses to remove read-only files, including staged
+            // copies and backup links. Fail before creating either.
+            #[cfg(windows)]
+            if meta.permissions().readonly() {
+                return Err(PixelPatchError::path_io(
+                    "overwrite",
+                    path,
+                    std::io::Error::new(ErrorKind::PermissionDenied, "read-only destination"),
+                ));
+            }
             file.set_permissions(meta.permissions())
                 .map_err(|e| PixelPatchError::path_io("set permissions for", path, e))?;
             let backup = source
@@ -709,6 +820,27 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_readers_exclude_writers_and_a_failed_guard_can_retry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut first = SourceGuard::default();
+        let mut second = SourceGuard::default();
+        let mut writer = SourceGuard::default();
+        first.lock_directory(tmp.path(), false).unwrap();
+        second.lock_directory(tmp.path(), false).unwrap();
+        assert!(first.lock_directory(tmp.path(), true).is_err());
+        assert!(writer.lock_directory(tmp.path(), true).is_err());
+        drop(first);
+        assert!(writer.lock_directory(tmp.path(), true).is_err());
+        drop(second);
+        writer.lock_directory(tmp.path(), true).unwrap();
+        assert!(
+            SourceGuard::default()
+                .lock_directory(tmp.path(), false)
+                .is_err()
+        );
+    }
 
     #[test]
     fn active_staging_is_private_and_blocks_in_place_edits() {

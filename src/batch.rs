@@ -391,13 +391,19 @@ pub fn is_supported_image(path: &Path) -> bool {
 /// Explicit input roots may be links. Never follow links encountered inside
 /// the tree, and fail on traversal errors rather than preflighting a subset.
 pub fn scan_images(root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
+    crate::outputs::ensure_user_path(&std::fs::canonicalize(root)?)?;
     let max_depth = if recursive { usize::MAX } else { 1 };
     let mut files = Vec::new();
-    for entry in WalkDir::new(root).max_depth(max_depth) {
+    let mut entries = WalkDir::new(root).max_depth(max_depth).into_iter();
+    while let Some(entry) = entries.next() {
         let entry = entry.map_err(|err| {
             let path = err.path().unwrap_or(root).to_owned();
             PixelPatchError::path_io("scan", &path, err.into())
         })?;
+        if entry.file_type().is_dir() && crate::outputs::is_staging(entry.path())? {
+            entries.skip_current_dir();
+            continue;
+        }
         if entry.file_type().is_file()
             && (is_supported_image(entry.path())
                 || crate::ops::unsupported_camera_extension(entry.path()).is_some())

@@ -38,6 +38,9 @@ icu_normalizer = { version = "2", default-features = false, features = ["compile
 [target.'cfg(windows)'.dependencies]
 same-file = "1"
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
 [dev-dependencies]
 http-body-util = "0.1"
 tower = { version = "0.5", features = ["util"] }

@@ -837,6 +837,7 @@ dependencies = [
  "icu_normalizer",
  "image",
  "reqwest",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",

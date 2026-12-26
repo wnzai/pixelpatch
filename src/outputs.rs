@@ -1,5 +1,5 @@
 //! Read-only preflight for all files a command may write or keep on resume.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
@@ -118,6 +118,7 @@ fn resolve_parent(
 
 #[derive(Default)]
 pub struct OutputPlan {
+    checked_in_place: HashSet<PathBuf>,
     root: Option<PathBuf>,
     inputs: HashMap<PathBuf, PathBuf>,
     outputs: HashMap<PathBuf, PathBuf>,
@@ -139,6 +140,7 @@ impl OutputPlan {
     pub fn input(&mut self, path: &Path) -> Result<()> {
         let resolved = fs::canonicalize(path)
             .map_err(|e| PixelPatchError::path_io("resolve input", path, e))?;
+        ensure_user_path(&resolved)?;
         self.inputs
             .entry(key(&resolved))
             .or_insert_with(|| path.to_owned());
@@ -206,6 +208,7 @@ impl OutputPlan {
                 .or_insert_with(|| path.to_owned());
             Ok(())
         })?;
+        ensure_user_path(&dir)?;
         let destination = dir.join(name);
         let meta = metadata(&destination)?;
         if let Some(meta) = &meta
@@ -253,6 +256,9 @@ impl OutputPlan {
                 .and_then(|id| self.existing.get(id))
                 .map(PathBuf::as_path)
                 == input;
+        if in_place && self.checked_in_place.insert(dir) {
+            check_in_place(resolved.parent().unwrap())?;
+        }
         if let Some(other) = self.inputs.get(&key)
             && !in_place
         {
@@ -295,13 +301,135 @@ fn invalid_name(path: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!("expected a file name at `{}`", path.display()))
 }
 
+const PREFIX: &str = ".pixelpatch-";
+const MARKER: &str = "pixelpatch-transaction-v1";
+const PREPARING: &[u8] = b"preparing";
+
+fn create_marker(dir: &Path) -> Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
+    let mut marker = options.open(dir.join(MARKER))?;
+    #[cfg(unix)]
+    rustix::fs::flock(&marker, rustix::fs::FlockOperation::LockExclusive)
+        .map_err(std::io::Error::from)?;
+    marker.write_all(PREPARING)?;
+    Ok(marker)
+}
+
+fn staging_name(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(PREFIX))
+        .is_some_and(|suffix| {
+            suffix.len() == 6 && suffix.bytes().all(|c| c.is_ascii_alphanumeric())
+        })
+}
+
+pub(crate) fn is_staging(dir: &Path) -> Result<bool> {
+    if !staging_name(dir) {
+        return Ok(false);
+    }
+    if metadata(&dir.join(MARKER))?.is_some_and(|m| m.is_file()) {
+        return Ok(true);
+    }
+    // Older transactions have no marker. Require their exact two-directory
+    // layout and at least one flat reservation or backup, never just a prefix.
+    for part in ["new", "old"] {
+        if !metadata(&dir.join(part))?.is_some_and(|m| m.is_dir()) {
+            return Ok(false);
+        }
+    }
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if name != "new" && name != "old" {
+            return Ok(false);
+        }
+    }
+    let mut found = false;
+    for part in ["new", "old"] {
+        for entry in fs::read_dir(dir.join(part))? {
+            if !entry?.file_type()?.is_file() {
+                return Ok(false);
+            }
+            found = true;
+        }
+    }
+    Ok(found)
+}
+
+pub(crate) fn ensure_user_path(path: &Path) -> Result<()> {
+    for dir in path.ancestors() {
+        if is_staging(dir)? {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "path `{}` is inside a PixelPatch transaction; preserve recovery files in `{}`",
+                path.display(),
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn may_have_published(dir: &Path) -> Result<bool> {
+    let marker = dir.join(MARKER);
+    if metadata(&marker)?.is_some() {
+        let file = match fs::File::open(&marker) {
+            Ok(file) => file,
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(true),
+            Err(e) => return Err(PixelPatchError::path_io("inspect transaction", &marker, e)),
+        };
+        #[cfg(unix)]
+        if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).is_err() {
+            return Ok(true);
+        }
+        // Any change, even a short write of the publication flag, is unsafe.
+        return Ok(file.metadata()?.len() != PREPARING.len() as u64);
+    }
+    // Legacy overwrites back up the original before renaming the staged
+    // file. A missing reservation or changed inode means a retry is unsafe.
+    for entry in fs::read_dir(dir.join("old"))? {
+        let backup = entry?;
+        let destination = dir.parent().unwrap().join(backup.file_name());
+        if metadata(&dir.join("new").join(backup.file_name()))?.is_none()
+            || metadata(&destination)?.is_none()
+            || file_id(&backup.path())? != file_id(&destination)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn check_in_place(parent: &Path) -> Result<()> {
+    for entry in fs::read_dir(parent)? {
+        let entry = entry?;
+        let dir = entry.path();
+        if staging_name(&dir)
+            && entry.file_type()?.is_dir()
+            && is_staging(&dir)?
+            && may_have_published(&dir)?
+        {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "unsafe in-place retry: active or partially published transaction in `{}`; wait for active writers, preserve the recovery directory, restore original images from old/ or a known backup, then move the recovery directory outside the input tree before retrying",
+                dir.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// A private staging directory per destination parent keeps all renames on
 /// the same filesystem. Reserve the actual basenames exclusively, so the
 /// filesystem decides which spellings collide, even for brand-new outputs.
 #[derive(Default)]
 pub struct Transaction {
     directories: Vec<PathBuf>,
-    staging: HashMap<PathBuf, tempfile::TempDir>,
+    staging: HashMap<PathBuf, Staging>,
     reserved: HashMap<PathBuf, PathBuf>,
     ready: Vec<Staged>,
     committed: bool,
@@ -311,6 +439,26 @@ struct Staged {
     destination: PathBuf,
     source: PathBuf,
     backup: Option<PathBuf>,
+}
+
+struct Staging {
+    marker: fs::File,
+    dir: PathBuf,
+}
+
+impl Staging {
+    fn cleanup(self) {
+        // Only remove empty directories. Keep the marker visible until the
+        // image data is gone, and leave unfamiliar files for inspection.
+        for part in ["new", "old"] {
+            if fs::remove_dir(self.dir.join(part)).is_err() {
+                return;
+            }
+        }
+        drop(self.marker);
+        let _ = fs::remove_file(self.dir.join(MARKER));
+        let _ = fs::remove_dir(self.dir);
+    }
 }
 
 impl OutputPlan {
@@ -336,15 +484,23 @@ impl OutputPlan {
                 .map_err(|e| PixelPatchError::path_io("resolve directory for", &path, e))?;
             if !tx.staging.contains_key(&dir) {
                 let temp = tempfile::Builder::new()
-                    .prefix(".pixelpatch-")
+                    .prefix(PREFIX)
+                    .rand_bytes(6)
                     .tempdir_in(&dir)
                     .map_err(|e| PixelPatchError::path_io("stage", &path, e))?;
+                let marker = create_marker(temp.path())?;
                 fs::create_dir(temp.path().join("new"))?;
                 fs::create_dir(temp.path().join("old"))?;
-                tx.staging.insert(dir.clone(), temp);
+                tx.staging.insert(
+                    dir.clone(),
+                    Staging {
+                        marker,
+                        dir: temp.keep(),
+                    },
+                );
             }
             let staged = tx.staging[&dir]
-                .path()
+                .dir
                 .join("new")
                 .join(path.file_name().unwrap());
             if let Err(e) = fs::File::create_new(&staged) {
@@ -355,8 +511,8 @@ impl OutputPlan {
                 }
                 return Err(PixelPatchError::path_io("reserve", &path, e));
             }
-            names.insert(file_id(&staged)?, path.clone());
-            tx.reserved.insert(path, staged);
+            tx.reserved.insert(path.clone(), staged);
+            names.insert(file_id(&tx.reserved[&path])?, path);
         }
         Ok(tx)
     }
@@ -364,13 +520,10 @@ impl OutputPlan {
 
 impl Transaction {
     pub fn stage(&mut self, path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
-        let source = self
-            .reserved
-            .remove(path)
-            .ok_or_else(|| invalid_name(path))?;
+        let source = self.reserved.get(path).ok_or_else(|| invalid_name(path))?;
         let mut file = fs::OpenOptions::new()
             .write(true)
-            .open(&source)
+            .open(source)
             .map_err(|e| PixelPatchError::path_io("stage", path, e))?;
         file.write_all(bytes.as_ref())
             .map_err(|e| PixelPatchError::path_io("write", path, e))?;
@@ -390,17 +543,23 @@ impl Transaction {
         } else {
             None
         };
-        file.sync_all()
-            .map_err(|e| PixelPatchError::path_io("flush", path, e))?;
         self.ready.push(Staged {
             destination: path.to_owned(),
-            source,
+            source: self.reserved.remove(path).unwrap(),
             backup,
         });
+        file.sync_all()
+            .map_err(|e| PixelPatchError::path_io("flush", path, e))?;
         Ok(())
     }
 
     pub fn commit(mut self) -> Result<()> {
+        // Mark every parent before the first rename. After a crash, a retry
+        // cannot assume a non-idempotent edit is safe in any of these folders.
+        for staging in self.staging.values_mut() {
+            staging.marker.write_all(b"publishing")?;
+            staging.marker.sync_all()?;
+        }
         for (index, item) in self.ready.iter().enumerate() {
             if let Err(e) = fs::rename(&item.source, &item.destination) {
                 let error = PixelPatchError::path_io("publish", &item.destination, e);
@@ -415,8 +574,14 @@ impl Transaction {
                     }
                 }
                 if !failures.is_empty() {
-                    let recovery: Vec<_> =
-                        self.staging.drain().map(|(_, dir)| dir.keep()).collect();
+                    let recovery: Vec<_> = self
+                        .staging
+                        .drain()
+                        .map(|(_, staging)| staging.dir)
+                        .collect();
+                    // Leave the entire transaction intact for manual recovery.
+                    self.reserved.clear();
+                    self.ready.clear();
                     return Err(PixelPatchError::BatchConflict(format!(
                         "{error}; rollback failed for {}; recovery directories: {recovery:?}",
                         failures.join(", ")
@@ -435,7 +600,18 @@ impl Transaction {
 
 impl Drop for Transaction {
     fn drop(&mut self) {
-        self.staging.clear();
+        for source in self.reserved.values() {
+            let _ = fs::remove_file(source);
+        }
+        for item in &self.ready {
+            let _ = fs::remove_file(&item.source);
+            if let Some(backup) = &item.backup {
+                let _ = fs::remove_file(backup);
+            }
+        }
+        for (_, staging) in self.staging.drain() {
+            staging.cleanup();
+        }
         if !self.committed {
             for directory in self.directories.iter().rev() {
                 let _ = fs::remove_dir(directory);
@@ -447,6 +623,50 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_staging_is_private_and_blocks_in_place_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = tmp.path().join("photo.png");
+        fs::write(&image, b"original").unwrap();
+        let mut plan = OutputPlan::default();
+        plan.input(&image).unwrap();
+        plan.image(&image, &image, true, false).unwrap();
+        let mut tx = plan.prepare().unwrap();
+        assert_eq!(
+            crate::batch::scan_images(tmp.path(), true).unwrap(),
+            std::slice::from_ref(&image)
+        );
+        assert!(check_in_place(tmp.path()).is_err());
+        tx.stage(&image, b"replacement").unwrap();
+        assert_eq!(
+            crate::batch::scan_images(tmp.path(), true).unwrap(),
+            [image]
+        );
+        assert!(check_in_place(tmp.path()).is_err());
+        drop(tx);
+        check_in_place(tmp.path()).unwrap();
+    }
+
+    #[test]
+    fn cleanup_keeps_unowned_files_and_the_marker() {
+        let tmp = tempfile::tempdir().unwrap();
+        let image = tmp.path().join("photo.png");
+        let mut plan = OutputPlan::default();
+        plan.output(&image, "image", false).unwrap();
+        let tx = plan.prepare().unwrap();
+        let dir = tx.staging.values().next().unwrap().dir.clone();
+        let unknown = dir.join("new/unknown.png");
+        fs::write(&unknown, b"unowned").unwrap();
+        drop(tx);
+        assert_eq!(fs::read(unknown).unwrap(), b"unowned");
+        assert!(is_staging(&dir).unwrap());
+        assert!(
+            crate::batch::scan_images(tmp.path(), true)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn publish_failure_restores_old_files_and_removes_new_outputs() {

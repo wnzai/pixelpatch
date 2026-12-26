@@ -1,5 +1,5 @@
 //! Read-only preflight for all files a command may write or keep on resume.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -122,6 +122,7 @@ pub struct OutputPlan {
     inputs: HashMap<PathBuf, PathBuf>,
     outputs: HashMap<PathBuf, PathBuf>,
     directories: HashMap<PathBuf, PathBuf>,
+    checked_overwrites: HashSet<PathBuf>,
     existing: HashMap<FileId, PathBuf>,
     writes: Vec<PathBuf>,
 }
@@ -240,6 +241,9 @@ impl OutputPlan {
         } else {
             destination
         };
+        if overwrite && meta.is_some() && self.checked_overwrites.insert(dir.clone()) {
+            check_staging_children(&dir, false)?;
+        }
         let key = key(&resolved);
         if let Some(other) = self.outputs.get(&key) {
             return Err(duplicate(path, other, label));
@@ -329,7 +333,7 @@ fn staging_name(dir: &Path) -> bool {
 
 fn ambiguous(dir: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!(
-        "ambiguous PixelPatch transaction at `{}`; preserve the directory and inspect its contents. If it contains user images, rename it to a normal folder. For recovery, restore original images from old/ or a known backup and move the entire directory outside the input tree before retrying",
+        "ambiguous PixelPatch transaction at `{}`; wait for writers, preserve the directory and inspect its contents. A matching name or hard link cannot identify a backup. If confirmed as a user folder, rename it to a normal folder. For a confirmed interrupted transaction, verify original images against old/ or a known backup, restore as needed and move the entire directory outside the input tree before retrying",
         dir.display()
     ))
 }
@@ -390,50 +394,19 @@ pub(crate) fn is_staging(dir: &Path) -> Result<bool> {
         }
         return Ok(true);
     }
-    // Legacy directories lack a marker. A matching folder shape alone does
-    // not distinguish a photo collection from an interrupted transaction.
+    // A legacy reservation and a user's version folder can have identical
+    // names, contents and hard links. Only a validated marker permits skipping.
     for part in ["new", "old"] {
         if !metadata(&dir.join(part))?.is_some_and(|m| m.is_dir()) {
             return Ok(false);
         }
     }
-    let mut evidence = false;
-    let mut found = false;
     for part in ["new", "old"] {
-        for entry in fs::read_dir(dir.join(part))? {
-            let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                return Err(ambiguous(dir));
-            }
-            found = true;
-            let target = dir.parent().unwrap().join(entry.file_name());
-            if !metadata(&target)?.is_some_and(|m| m.is_file()) {
-                return Err(ambiguous(dir));
-            }
-            if part == "old" {
-                evidence |= file_id(&target)? == file_id(&entry.path())?;
-            } else {
-                let empty = entry.metadata()?.len() == 0;
-                if !empty && metadata(&dir.join("old").join(entry.file_name()))?.is_none() {
-                    return Err(ambiguous(dir));
-                }
-                evidence |= empty;
-            }
-        }
-    }
-    if !found {
-        return Ok(false);
-    }
-    for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        if name != "new" && name != "old" {
+        if fs::read_dir(dir.join(part))?.next().transpose()?.is_some() {
             return Err(ambiguous(dir));
         }
     }
-    if !evidence {
-        return Err(ambiguous(dir));
-    }
-    Ok(true)
+    Ok(false)
 }
 
 pub(crate) fn ensure_user_path(path: &Path) -> Result<()> {
@@ -449,43 +422,34 @@ pub(crate) fn ensure_user_path(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Single-file reads bypass directory traversal, so also inspect siblings.
+pub fn check_image_path(path: &Path) -> Result<()> {
+    let resolved = fs::canonicalize(path)?;
+    ensure_user_path(&resolved)?;
+    check_staging_children(resolved.parent().unwrap(), false)
+}
+
 fn may_have_published(dir: &Path) -> Result<bool> {
-    if let Some(publishing) = publishing_marker(dir)? {
-        if publishing {
+    if publishing_marker(dir)? != Some(false) {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        let file = fs::File::open(dir.join(MARKER))?;
+        if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).is_err() {
             return Ok(true);
         }
-        #[cfg(unix)]
-        {
-            let file = fs::File::open(dir.join(MARKER))?;
-            if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).is_err()
-            {
-                return Ok(true);
-            }
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
-            // Denying write sharing conflicts with an active marker writer.
-            if fs::OpenOptions::new()
-                .read(true)
-                .share_mode(FILE_SHARE_READ)
-                .open(dir.join(MARKER))
-                .is_err()
-            {
-                return Ok(true);
-            }
-        }
-        return Ok(false);
     }
-    // Legacy overwrites back up the original before renaming the staged
-    // file. A missing reservation or changed inode means a retry is unsafe.
-    for entry in fs::read_dir(dir.join("old"))? {
-        let backup = entry?;
-        let destination = dir.parent().unwrap().join(backup.file_name());
-        if metadata(&dir.join("new").join(backup.file_name()))?.is_none()
-            || metadata(&destination)?.is_none()
-            || file_id(&backup.path())? != file_id(&destination)?
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        // Denying write sharing conflicts with an active marker writer.
+        if fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(dir.join(MARKER))
+            .is_err()
         {
             return Ok(true);
         }
@@ -494,12 +458,17 @@ fn may_have_published(dir: &Path) -> Result<bool> {
 }
 
 fn check_source(parent: &Path) -> Result<()> {
+    check_staging_children(parent, true)
+}
+
+fn check_staging_children(parent: &Path, processing: bool) -> Result<()> {
     for entry in fs::read_dir(parent)? {
         let entry = entry?;
         let dir = entry.path();
         if staging_name(&dir)
             && entry.file_type()?.is_dir()
             && is_staging(&dir)?
+            && processing
             && may_have_published(&dir)?
         {
             return Err(PixelPatchError::BatchConflict(format!(

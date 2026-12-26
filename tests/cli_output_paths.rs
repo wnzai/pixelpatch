@@ -87,14 +87,12 @@ fn interrupted_reservations_are_private_but_user_hidden_directories_are_scanned(
     let user = root.join("src/.pixelpatch-ABC123");
     fs::create_dir_all(user.join("new")).unwrap();
     fs::copy(root.join("src/a.png"), user.join("new/user.png")).unwrap();
-    for (name, marked) in [("ABC124", true), ("ABC125", false)] {
-        let dir = root.join("src").join(format!(".pixelpatch-{name}"));
+    {
+        let dir = root.join("src/.pixelpatch-ABC124");
         fs::create_dir_all(dir.join("new")).unwrap();
         fs::create_dir(dir.join("old")).unwrap();
-        if marked {
-            fs::write(dir.join("pixelpatch-transaction-v1"), b"preparing").unwrap();
-            fs::write(dir.join("unknown.txt"), b"keep").unwrap();
-        }
+        fs::write(dir.join("pixelpatch-transaction-v1"), b"preparing").unwrap();
+        fs::write(dir.join("unknown.txt"), b"keep").unwrap();
         fs::write(dir.join("new/a.png"), b"").unwrap();
         fs::hard_link(root.join("src/b.png"), dir.join("old/b.png")).unwrap();
         fs::copy(root.join("src/b.png"), dir.join("new/b.png")).unwrap();
@@ -111,7 +109,6 @@ fn interrupted_reservations_are_private_but_user_hidden_directories_are_scanned(
     assert!(batch.contains("\"succeeded\": 3"));
     assert!(root.join("out/.pixelpatch-ABC123/new/user.png").is_file());
     assert!(!root.join("out/.pixelpatch-ABC124").exists());
-    assert!(!root.join("out/.pixelpatch-ABC125").exists());
     reject(
         root,
         "contact-sheet -i src/.pixelpatch-ABC124/new -o sheet.png",
@@ -119,7 +116,7 @@ fn interrupted_reservations_are_private_but_user_hidden_directories_are_scanned(
     );
     reject(
         root,
-        "audit -i src/.pixelpatch-ABC125/old/b.png",
+        "audit -i src/.pixelpatch-ABC124/old/b.png",
         &["transaction"],
     );
     reject(
@@ -140,8 +137,7 @@ fn interrupted_reservations_are_private_but_user_hidden_directories_are_scanned(
     }
     let after = snapshot(root);
     for (path, entry) in before {
-        if path.starts_with("src/.pixelpatch-ABC124") || path.starts_with("src/.pixelpatch-ABC125")
-        {
+        if path.starts_with("src/.pixelpatch-ABC124") {
             assert_eq!(after[&path], entry);
         }
     }
@@ -168,26 +164,15 @@ fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
         fs::copy(root.join("src/b.png"), dir.join("new/b.png")).unwrap();
         fs::copy(root.join("src/a.png"), dir.join("new/a.png")).unwrap();
         fs::rename(dir.join("new/a.png"), root.join("src/a.png")).unwrap();
-        reject(
-            root,
-            "batch -i src -o src --recursive --overwrite --brightness 0.1",
-            &["unsafe source", "old/", ".pixelpatch-ABC123"],
-        );
-        reject(
-            root,
-            "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
-            &["unsafe source"],
-        );
+        let reason = if marked { "unsafe source" } else { "ambiguous" };
         for command in [
+            "batch -i src -o src --recursive --overwrite --brightness 0.1",
+            "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
             "batch -i src -o out --recursive --brightness 0.1 --json",
             "apply -i src/a.png -o out/a.png --brightness 0.1",
             "export-pack -i src/a.png -o out",
         ] {
-            reject(
-                root,
-                command,
-                &["unsafe source", "old/", ".pixelpatch-ABC123"],
-            );
+            reject(root, command, &[reason, "old/", ".pixelpatch-ABC123"]);
         }
         assert!(dir.join("old/a.png").exists());
         assert!(dir.join("new/b.png").exists());
@@ -217,6 +202,78 @@ fn ambiguous_directories_require_an_explicit_decision() {
         fs::rename(&dir, root.join("src/.photos")).unwrap();
         assert!(succeed(root, "audit -i src --recursive --json").contains("\"total_items\": 3"));
     }
+}
+
+#[test]
+fn unmarked_hard_links_are_ambiguous_before_any_write() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    let top = root.join("src/a.png");
+    let old = dir.join("old/a.png");
+    fs::hard_link(&top, &old).unwrap();
+    fs::copy(root.join("src/b.png"), dir.join("new/a.png")).unwrap();
+    for command in [
+        "audit -i src --recursive --report report.json",
+        "audit -i src/a.png --report report.json",
+        "inspect -i src/a.png",
+        "contact-sheet -i src -o sheet.png",
+        "batch -i src -o out --recursive --brightness 0.1 --contact-sheet sheet.png",
+        "batch -i src -o src --recursive --brightness 0.1 --overwrite",
+        "apply -i src/a.png -o src/a.png --brightness 0.1 --overwrite",
+        "export-pack -i src/a.png -o out",
+        "sample -o src/a.png --overwrite",
+        "audit -i src/.pixelpatch-ABC123/old/a.png",
+    ] {
+        reject(
+            root,
+            command,
+            &["ambiguous", ".pixelpatch-ABC123", "hard link", "old/"],
+        );
+        #[cfg(windows)]
+        assert!(same_file::is_same_file(&top, &old).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(top.metadata().unwrap().nlink(), 2);
+            assert_eq!(top.metadata().unwrap().ino(), old.metadata().unwrap().ino());
+        }
+    }
+    fs::rename(dir, root.join("src/versions")).unwrap();
+    let audit = succeed(root, "audit -i src --recursive --json");
+    assert!(audit.contains("\"total_items\": 4"));
+    let batch = succeed(
+        root,
+        "batch -i src -o out --recursive --brightness 0.1 --json",
+    );
+    assert!(batch.contains("\"succeeded\": 4"));
+    for path in ["a.png", "b.png", "versions/old/a.png", "versions/new/a.png"] {
+        assert!(root.join("out").join(path).is_file());
+    }
+    assert_eq!(
+        fs::read(top).unwrap(),
+        fs::read(root.join("src/versions/old/a.png")).unwrap()
+    );
+}
+
+#[test]
+fn unmarked_reservations_need_manual_recovery_even_when_empty_files_match() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::write(dir.join("new/a.png"), b"").unwrap();
+    reject(
+        root,
+        "batch -i src -o src --recursive --overwrite",
+        &["ambiguous"],
+    );
+    reject(root, "audit -i src --recursive", &["ambiguous"]);
+    fs::rename(dir, root.join("recovery")).unwrap();
+    assert!(succeed(root, "audit -i src --recursive --json").contains("\"total_items\": 2"));
 }
 
 #[test]

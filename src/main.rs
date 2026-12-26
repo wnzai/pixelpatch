@@ -1307,6 +1307,7 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
             input.display()
         );
     }
+    pixelpatch::outputs::check_image_path(&input)?;
     let bytes =
         std::fs::read(&input).with_context(|| format!("failed to read {}", input.display()))?;
     check_input_extension(&input)?;

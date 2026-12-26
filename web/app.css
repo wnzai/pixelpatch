@@ -1598,6 +1598,37 @@ kbd {
   color: var(--ink);
 }
 
+.tab-draft {
+  margin-bottom: 10px;
+  padding: 10px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--ink-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.tab-draft p {
+  margin: 0;
+}
+
+#tabDraftStatus {
+  margin-top: 6px;
+  font-weight: 550;
+  color: var(--ink);
+}
+
+#tabDraftStatus.warning {
+  color: var(--warn-ink);
+}
+
+.tab-draft button {
+  min-height: 34px;
+  height: auto;
+  padding-block: 5px;
+}
+
 .json-drawer textarea {
   width: 100%;
   height: 176px;

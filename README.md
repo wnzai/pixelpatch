@@ -121,7 +121,11 @@ Load an image before applying a pixel crop. Studio checks each crop against the 
 
 When you open another image, Studio keeps the current preview available for export until the new image is ready. The new history starts with the original and includes the current recipe if it works on the new image. If a crop or resize fails, Studio uses the original with your export settings. In **History**, choose **Restore previous recipe** to put the saved recipe in the JSON editor. Adjust it or reopen a compatible image, then select **Validate & Apply JSON**.
 
-During recipe recovery, Studio saves edited JSON as numbered drafts for the current page, including unfinished text and whitespace. Save recipes to disk before reloading or closing the page. Use **Restore draft 1** or another numbered draft to return to that text. Restoring a recipe or draft only changes the editor. Apply valid JSON to update the preview and history.
+During recipe recovery, Studio keeps numbered drafts in memory until you leave the page. Use **Restore draft 1** or another numbered draft to return to that text. Restoring a recipe or draft only changes the editor. Apply valid JSON to update the preview and history.
+
+**Optional tab drafts** are off by default. In **History → Recipe JSON**, choose **Enable tab drafts** to save the current editor text and subsequent changes in this tab's `sessionStorage`. This includes invalid JSON, whitespace and empty text. Draft saving makes no network requests and stores no image data, AI credentials, file paths or history from elsewhere in Studio. Anything you type into the editor is included, so keep secrets out of it.
+
+After a reload at the same Studio address, saving pauses. Choose **Restore & resume saving** to load the text into the editor and resume saving. Studio keeps displaced edits as numbered drafts on the current page. **Clear draft** discards the stored copy and leaves the editor intact. **Turn off & clear** stops saving and removes the copy. If storage is blocked, full or damaged, Studio shows a warning and you can keep editing. Copy your text before reloading if saving has stopped. Save recipes to disk for long-term use. Browsers normally clear tab storage on close but may restore it with a browser session.
 
 ---
 

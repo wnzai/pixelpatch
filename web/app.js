@@ -1,5 +1,7 @@
 (() => {
   const MAX_HISTORY = 40;
+  const TAB_DRAFT_KEY = "pixelpatch_studio_tab_draft";
+  const tabDraft = { enabled: false, pending: null, error: null };
 
   const initialRecipe = () => ({
     version: 1,
@@ -111,6 +113,10 @@
     pipelineCountMeta: document.getElementById("pipelineCountMeta"),
     resetRecipeBtn: document.getElementById("resetRecipeBtn"),
     recipeJsonArea: document.getElementById("recipeJsonArea"),
+    tabDraftStatus: document.getElementById("tabDraftStatus"),
+    enableTabDraft: document.getElementById("enableTabDraft"),
+    restoreTabDraft: document.getElementById("restoreTabDraft"),
+    clearTabDraft: document.getElementById("clearTabDraft"),
     restoreRecipeBtn: document.getElementById("restoreRecipeBtn"),
     savedDrafts: document.getElementById("savedDrafts"),
     applyJsonBtn: document.getElementById("applyJsonBtn"),
@@ -260,6 +266,7 @@
     renderProcessStatus();
     renderHistory();
     renderDrafts();
+    renderTabDraft();
     renderPresets();
     renderPipeline();
     renderExportTemplates();
@@ -506,10 +513,13 @@
   async function init() {
     const params = new URLSearchParams(window.location.search);
     applyTheme(resolveTheme(params.get("theme")));
+    readTabDraft();
+    if (tabDraft.pending !== null) setInspectorTab("history");
     renderLanguage();
     bindEvents();
     syncControlsFromRecipe();
     syncJson();
+    if (tabDraft.pending !== null) els.tabDraftStatus.scrollIntoView({ block: "nearest" });
     // Without a saved choice, keep following the system setting live.
     if (systemDark.addEventListener) {
       systemDark.addEventListener("change", () => {
@@ -882,7 +892,23 @@
     });
 
     // Recipe JSON Validate/Apply + Save/Load file
-    els.recipeJsonArea.addEventListener("input", () => { state.importSeq++; });
+    els.recipeJsonArea.addEventListener("input", () => {
+      state.importSeq++;
+      saveTabDraft();
+    });
+    els.enableTabDraft.addEventListener("click", () => {
+      tabDraft.enabled = true;
+      saveTabDraft();
+      renderTabDraft();
+    });
+    els.restoreTabDraft.addEventListener("click", () => {
+      if (tabDraft.pending === null) return;
+      restoreText(tabDraft.pending);
+      tabDraft.pending = null;
+      tabDraft.enabled = true;
+      renderTabDraft();
+    });
+    els.clearTabDraft.addEventListener("click", clearTabDraft);
     els.restoreRecipeBtn.addEventListener("click", () => restoreText(state.recoveryRecipe));
     els.applyJsonBtn.addEventListener("click", () => importRecipe(els.recipeJsonArea.value));
     els.copyJsonBtn.addEventListener("click", async () => {
@@ -1686,6 +1712,67 @@
     }
   }
 
+  function readTabDraft() {
+    let stored;
+    try {
+      stored = sessionStorage.getItem(TAB_DRAFT_KEY);
+    } catch {
+      tabDraft.error = "Tab storage is unavailable. Draft saving is off.";
+      return;
+    }
+    if (stored === null) return;
+    // The envelope is a single JSON string. The editor text itself can be
+    // empty, unfinished or invalid and must never be parsed as a recipe here.
+    try {
+      const text = JSON.parse(stored);
+      if (typeof text === "string") {
+        tabDraft.pending = text;
+        return;
+      }
+    } catch {
+      // Leave the damaged entry in place until the user chooses to clear it.
+    }
+    tabDraft.error = "The stored draft is damaged. Clear it to enable saving again.";
+  }
+
+  function saveTabDraft() {
+    if (!tabDraft.enabled) return;
+    try {
+      sessionStorage.setItem(TAB_DRAFT_KEY, JSON.stringify(els.recipeJsonArea.value));
+    } catch (err) {
+      tabDraft.enabled = false;
+      tabDraft.error = err.name === "QuotaExceededError"
+        ? "Draft storage is full. Saving stopped. An older copy may remain."
+        : "Draft could not be saved. Saving stopped. An older copy may remain.";
+      renderTabDraft();
+    }
+  }
+
+  function clearTabDraft() {
+    tabDraft.enabled = false;
+    try {
+      sessionStorage.removeItem(TAB_DRAFT_KEY);
+      tabDraft.pending = null;
+      tabDraft.error = null;
+    } catch {
+      tabDraft.error = "Could not clear the draft. Saving is off. Try clearing it again.";
+    }
+    renderTabDraft();
+  }
+
+  function renderTabDraft() {
+    const pending = tabDraft.pending !== null;
+    const off = !tabDraft.enabled && !pending && !tabDraft.error;
+    els.enableTabDraft.classList.toggle("hidden", !off);
+    els.restoreTabDraft.classList.toggle("hidden", !pending);
+    els.clearTabDraft.classList.toggle("hidden", off);
+    els.clearTabDraft.textContent = t(tabDraft.enabled ? "Turn off & clear" : "Clear draft");
+    els.tabDraftStatus.classList.toggle("warning", !!tabDraft.error);
+    els.tabDraftStatus.textContent = t(tabDraft.error || (pending
+      ? "Draft found. Restore it into the editor or clear it. Saving is paused."
+      : tabDraft.enabled ? "Saving the current text for reloads in this tab." : "Tab drafts are off."));
+  }
+
   function saveDraft() {
     const text = els.recipeJsonArea.value;
     if (text === state.editorText || state.savedDrafts.includes(text)) return;
@@ -1710,7 +1797,11 @@
   function restoreText(text) {
     saveDraft();
     state.importSeq++;
-    state.editorText = els.recipeJsonArea.value = text;
+    // While tracking a tab draft, keep the synced recipe as the baseline so
+    // a later recipe change also preserves restored text in numbered drafts.
+    if (!tabDraft.enabled && tabDraft.pending === null) state.editorText = text;
+    els.recipeJsonArea.value = text;
+    saveTabDraft();
     els.recipeJsonArea.focus();
     showToast(state.savedDrafts.length
       ? message("Loaded into the editor. Your edits are saved under Restore draft.")
@@ -1718,8 +1809,9 @@
   }
 
   function syncJson() {
-    if (state.recoveryRecipe) saveDraft();
+    if (state.recoveryRecipe || tabDraft.enabled) saveDraft();
     state.editorText = els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
+    saveTabDraft();
   }
 
   function formatOpLabel(op) {

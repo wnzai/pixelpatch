@@ -140,7 +140,7 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
     if orientation != Orientation::NoTransforms {
         dyn_img.apply_orientation(orientation);
     }
-    Ok((dyn_img.to_rgba8(), guessed))
+    Ok((dyn_img.into_rgba8(), guessed))
 }
 
 /// Human-readable reason for a known-but-unsupported container, shared by the
@@ -991,13 +991,91 @@ fn gaussian_blur_rgb(img: &RgbaImage, sigma: f32) -> RgbaImage {
     RgbaImage::from_raw(w, h, out_raw).unwrap_or_else(|| img.clone())
 }
 
+/// Recover the scale of the content from geometry alone. Cropping changes
+/// the frame without scaling pixels. Padding scales only the inner image.
+pub(crate) fn scale_for_existing_output(
+    source: (u32, u32),
+    output: (u32, u32),
+    recipe: &Recipe,
+) -> Result<f64> {
+    let mut dimensions = source;
+    let (mut sx, mut sy) = (1.0, 1.0);
+    for op in &recipe.operations {
+        match *op {
+            Operation::Crop {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                check_crop(dimensions, x, y, width, height)?;
+                dimensions = (width, height);
+            }
+            Operation::CenterCrop { aspect_w, aspect_h } => {
+                dimensions = center_crop_dimensions(dimensions, aspect_w, aspect_h)?;
+            }
+            Operation::Resize { width, height, fit } => {
+                if let (Some(w), Some(h), ResizeFit::Cover) = (width, height, fit) {
+                    dimensions = center_crop_dimensions(dimensions, w, h)?;
+                }
+                let target = resize_dimensions(dimensions, width, height, fit)?;
+                sx *= target.0 as f64 / dimensions.0 as f64;
+                sy *= target.1 as f64 / dimensions.1 as f64;
+                dimensions = target;
+            }
+            Operation::PadSquare {
+                size,
+                padding_percent,
+                ..
+            } => {
+                let target = padded_content_dimensions(dimensions, size, padding_percent)?;
+                sx *= target.0 as f64 / dimensions.0 as f64;
+                sy *= target.1 as f64 / dimensions.1 as f64;
+                dimensions = (size, size);
+            }
+            _ => {}
+        }
+    }
+    // The final encoder can shrink the frame to meet a byte budget.
+    sx *= output.0 as f64 / dimensions.0 as f64;
+    sy *= output.1 as f64 / dimensions.1 as f64;
+    Ok(round2(sx.max(sy)))
+}
+
 fn apply_resize_with_scale(
     img: &RgbaImage,
     width: Option<u32>,
     height: Option<u32>,
     fit: ResizeFit,
 ) -> Result<(RgbaImage, (f64, f64))> {
-    let (src_w, src_h) = img.dimensions();
+    // Crop before resizing to avoid large intermediate buffers for extreme aspect ratios.
+    let cropped = match (width, height, fit) {
+        (Some(w), Some(h), ResizeFit::Cover) => Some(apply_center_crop(img, w, h)?),
+        _ => None,
+    };
+    let source = cropped.as_ref().unwrap_or(img);
+    let (src_w, src_h) = source.dimensions();
+    let (target_w, target_h) = resize_dimensions(source.dimensions(), width, height, fit)?;
+    let filter = if target_w < src_w || target_h < src_h {
+        FilterType::Lanczos3
+    } else {
+        FilterType::CatmullRom
+    };
+
+    let sx = target_w as f64 / src_w as f64;
+    let sy = target_h as f64 / src_h as f64;
+    Ok((
+        image::imageops::resize(source, target_w, target_h, filter),
+        (sx, sy),
+    ))
+}
+
+fn resize_dimensions(
+    (src_w, src_h): (u32, u32),
+    width: Option<u32>,
+    height: Option<u32>,
+    fit: ResizeFit,
+) -> Result<(u32, u32)> {
     if src_w == 0 || src_h == 0 {
         return Err(PixelPatchError::InvalidResize(
             "cannot resize empty image".into(),
@@ -1005,21 +1083,6 @@ fn apply_resize_with_scale(
     }
 
     const MAX_RESIZE_DIM: u32 = 16_384;
-
-    if let (Some(w), Some(h), ResizeFit::Cover) = (width, height, fit) {
-        // Center-crop to the target aspect ratio before resizing so extreme aspect ratios
-        // (e.g. 16384x16 -> 512x512 cover) never allocate giant intermediate buffers.
-        let cropped = apply_center_crop(img, w, h)?;
-        let (cw, ch) = cropped.dimensions();
-        let filter = if w < cw || h < ch {
-            FilterType::Lanczos3
-        } else {
-            FilterType::CatmullRom
-        };
-        let sx = w as f64 / cw as f64;
-        let sy = h as f64 / ch as f64;
-        return Ok((image::imageops::resize(&cropped, w, h, filter), (sx, sy)));
-    }
 
     let (target_w, target_h) = match (width, height, fit) {
         (Some(w), None, _) => {
@@ -1061,22 +1124,15 @@ fn apply_resize_with_scale(
         }
     };
 
-    let filter = if target_w < src_w || target_h < src_h {
-        FilterType::Lanczos3
-    } else {
-        FilterType::CatmullRom
-    };
-
-    let sx = target_w as f64 / src_w as f64;
-    let sy = target_h as f64 / src_h as f64;
-    Ok((
-        image::imageops::resize(img, target_w, target_h, filter),
-        (sx, sy),
-    ))
+    Ok((target_w, target_h))
 }
 
 fn apply_crop(img: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> Result<RgbaImage> {
-    let (img_w, img_h) = img.dimensions();
+    check_crop(img.dimensions(), x, y, width, height)?;
+    Ok(image::imageops::crop_imm(img, x, y, width, height).to_image())
+}
+
+fn check_crop((img_w, img_h): (u32, u32), x: u32, y: u32, width: u32, height: u32) -> Result<()> {
     if width == 0
         || height == 0
         || x.saturating_add(width) > img_w
@@ -1091,11 +1147,16 @@ fn apply_crop(img: &RgbaImage, x: u32, y: u32, width: u32, height: u32) -> Resul
             img_height: img_h,
         });
     }
-    Ok(image::imageops::crop_imm(img, x, y, width, height).to_image())
+    Ok(())
 }
 
 fn apply_center_crop(img: &RgbaImage, aspect_w: u32, aspect_h: u32) -> Result<RgbaImage> {
     let (w, h) = img.dimensions();
+    let (crop_w, crop_h) = center_crop_dimensions((w, h), aspect_w, aspect_h)?;
+    apply_crop(img, (w - crop_w) / 2, (h - crop_h) / 2, crop_w, crop_h)
+}
+
+fn center_crop_dimensions((w, h): (u32, u32), aspect_w: u32, aspect_h: u32) -> Result<(u32, u32)> {
     if w == 0 || h == 0 {
         return Err(PixelPatchError::InvalidParameter {
             name: "center_crop",
@@ -1113,18 +1174,14 @@ fn apply_center_crop(img: &RgbaImage, aspect_w: u32, aspect_h: u32) -> Result<Rg
         (w, ch)
     };
 
-    let x = (w - crop_w) / 2;
-    let y = (h - crop_h) / 2;
-    apply_crop(img, x, y, crop_w, crop_h)
+    Ok((crop_w, crop_h))
 }
 
-fn apply_pad_square_with_scale(
-    img: &RgbaImage,
+fn padded_content_dimensions(
+    (src_w, src_h): (u32, u32),
     size: u32,
     padding_percent: f32,
-    background: [u8; 4],
-) -> Result<(RgbaImage, (f64, f64))> {
-    let (src_w, src_h) = img.dimensions();
+) -> Result<(u32, u32)> {
     if src_w == 0 || src_h == 0 {
         return Err(PixelPatchError::InvalidParameter {
             name: "pad_square",
@@ -1139,6 +1196,17 @@ fn apply_pad_square_with_scale(
     let target_w = ((src_w as f64 * scale).round() as u32).clamp(1, inner);
     let target_h = ((src_h as f64 * scale).round() as u32).clamp(1, inner);
 
+    Ok((target_w, target_h))
+}
+
+fn apply_pad_square_with_scale(
+    img: &RgbaImage,
+    size: u32,
+    padding_percent: f32,
+    background: [u8; 4],
+) -> Result<(RgbaImage, (f64, f64))> {
+    let (src_w, src_h) = img.dimensions();
+    let (target_w, target_h) = padded_content_dimensions(img.dimensions(), size, padding_percent)?;
     let filter = if target_w < src_w || target_h < src_h {
         FilterType::Lanczos3
     } else {

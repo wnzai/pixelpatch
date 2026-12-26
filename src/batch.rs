@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::audit::{
-    AuditPolicy, AuditSummary, audit_encoded_bytes, audit_failed_item,
+    AuditPolicy, AuditSummary, audit_decoded_bytes, audit_existing_source, audit_failed_item,
     audit_processed_item_with_bytes, summarize_audit,
 };
 use crate::contact_sheet::{
@@ -201,34 +201,6 @@ pub fn run_batch_with_outputs(
             // read-only so a `--fail-on` gate judges what is on disk instead
             // of passing on an empty run.
             skipped += 1;
-            audit_items.push(match std::fs::read(&output_path) {
-                Ok(bytes) => {
-                    if options.contact_sheet.is_some()
-                        && let Ok((img, _)) = decode_rgba(&bytes)
-                    {
-                        sheet_candidates += 1;
-                        if sheet_tiles.len() < MAX_CONTACT_SHEET_TILES {
-                            sheet_tiles.push(prepare_contact_sheet_tile(
-                                &img,
-                                ContactSheetOptions::BATCH_TILE_SIZE,
-                            ));
-                        }
-                    }
-                    audit_encoded_bytes(
-                        rel_display.clone(),
-                        fname.clone(),
-                        out_fname.clone(),
-                        &bytes,
-                        audit_policy,
-                    )
-                }
-                Err(err) => audit_failed_item(
-                    rel_display.clone(),
-                    fname.clone(),
-                    out_fname.clone(),
-                    PixelPatchError::path_io("read existing output", &output_path, err).to_string(),
-                ),
-            });
             items.push(BatchItemResult {
                 input: input_path.display().to_string(),
                 output: output_path.display().to_string(),
@@ -237,6 +209,50 @@ pub fn run_batch_with_outputs(
                 report: None,
                 error: None,
             });
+
+            let output = std::fs::read(&output_path)
+                .map_err(|err| PixelPatchError::path_io("read existing output", &output_path, err))
+                .and_then(|bytes| {
+                    let (img, fmt) = decode_rgba(&bytes).map_err(|err| {
+                        PixelPatchError::Audit(format!(
+                            "cannot decode existing output `{}`: {err}",
+                            output_path.display()
+                        ))
+                    })?;
+                    Ok((bytes, img, fmt))
+                });
+            let (bytes, img, fmt) = match output {
+                Ok(decoded) => decoded,
+                Err(err) => {
+                    audit_items.push(audit_failed_item(
+                        rel_display,
+                        fname,
+                        out_fname,
+                        err.to_string(),
+                    ));
+                    continue;
+                }
+            };
+            if options.contact_sheet.is_some() {
+                sheet_candidates += 1;
+                if sheet_tiles.len() < MAX_CONTACT_SHEET_TILES {
+                    sheet_tiles.push(prepare_contact_sheet_tile(
+                        &img,
+                        ContactSheetOptions::BATCH_TILE_SIZE,
+                    ));
+                }
+            }
+            let mut audit = audit_decoded_bytes(
+                rel_display,
+                fname,
+                out_fname,
+                &bytes,
+                &img,
+                fmt,
+                audit_policy,
+            );
+            audit_existing_source(&mut audit, &img, &input_path, recipe, audit_policy);
+            audit_items.push(audit);
             continue;
         }
 

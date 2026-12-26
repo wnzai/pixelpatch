@@ -263,6 +263,18 @@ impl OutputPlan {
             && !in_place
         {
             if input.is_some() && resume {
+                if input == Some(other.as_path())
+                    && let Some(first) = id.as_ref().and_then(|id| self.existing.get(id))
+                    && first != other
+                {
+                    return Err(PixelPatchError::BatchConflict(format!(
+                        "cannot edit `{}` and `{}` in place because they share the same file. \
+                         Use a separate output directory, or back up both paths and verify \
+                         independent copies before retrying in place",
+                        first.display(),
+                        other.display()
+                    )));
+                }
                 return Err(duplicate(path, other, label));
             }
             return Err(conflict(path, other));

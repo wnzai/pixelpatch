@@ -447,7 +447,7 @@ fn collisions_precede_every_write_even_on_a_failed_gate_or_decode() {
     reject(
         root,
         "batch -i src -o out --contact-sheet out/./a.png --overwrite",
-        &["out/a.png", "out/./a.png"],
+        &["multiple files would overwrite `out/a.png` and `out/./a.png`"],
     );
     reject(
         root,
@@ -501,6 +501,47 @@ fn collisions_precede_every_write_even_on_a_failed_gate_or_decode() {
         "batch -i src -o out --contact-sheet out/A.png",
         &["out/a.png", "out/A.png"],
     );
+}
+
+#[test]
+fn in_place_hard_link_conflict_names_both_inputs_in_scan_order() {
+    for (nested, first, second) in [
+        (
+            "src/versions/old/a.png",
+            "src/a.png",
+            "src/versions/old/a.png",
+        ),
+        ("src/0/old/a.png", "src/0/old/a.png", "src/a.png"),
+    ] {
+        let tmp = fixture();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(nested).parent().unwrap()).unwrap();
+        fs::hard_link(root.join("src/a.png"), root.join(nested)).unwrap();
+        #[cfg(unix)]
+        let before = fs::metadata(root.join(first)).unwrap();
+
+        reject(
+            root,
+            "batch -i src -o src --recursive --overwrite --brightness 0.1 --json",
+            &[
+                &format!("`{first}` and `{second}`"),
+                "share the same file",
+                "separate output directory",
+                "back up both paths",
+                "verify independent copies",
+            ],
+        );
+        #[cfg(windows)]
+        assert!(same_file::is_same_file(root.join(first), root.join(second)).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let after = fs::metadata(root.join(first)).unwrap();
+            assert_eq!(after.ino(), before.ino());
+            assert_eq!(after.ino(), fs::metadata(root.join(second)).unwrap().ino());
+            assert_eq!(after.nlink(), before.nlink());
+        }
+    }
 }
 
 #[test]

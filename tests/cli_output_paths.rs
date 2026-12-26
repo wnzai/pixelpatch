@@ -326,3 +326,90 @@ fn explicit_overwrite_and_resume_keep_their_intended_scope() {
     );
     succeed(root, "audit -i src --report audit.json --overwrite");
 }
+
+#[test]
+fn new_names_use_the_destination_filesystems_equivalence() {
+    let tmp = fixture();
+    let root = tmp.path();
+    for (first, second) in [("ς.png", "σ.png"), ("ſ.png", "s.png")] {
+        let probe = root.join(first);
+        fs::write(&probe, b"probe").unwrap();
+        let aliases = root.join(second).exists();
+        fs::remove_file(probe).unwrap();
+        if !aliases {
+            continue;
+        }
+        fs::copy(root.join("src/a.png"), root.join("src").join(first)).unwrap();
+        for flag in ["--audit-report", "--contact-sheet"] {
+            for overwrite in ["", "--overwrite"] {
+                reject(
+                    root,
+                    &format!("batch -i src -o out {flag} out/{second} {overwrite}"),
+                    &[first, second],
+                );
+            }
+        }
+        fs::remove_file(root.join("src").join(first)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_parents_are_checked_through_every_alias() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::create_dir(root.join("external")).unwrap();
+    fs::write(root.join("external/x.png"), b"external").unwrap();
+    symlink("../external", root.join("out/l")).unwrap();
+    symlink("out/l", root.join("via")).unwrap();
+    symlink("via", root.join("outer")).unwrap();
+    for cmd in ["batch -i src", "export-pack -i src/a.png"] {
+        for flag in ["--audit-report", "--contact-sheet"] {
+            reject(
+                root,
+                &format!("{cmd} -o out --overwrite {flag} outer/x.png"),
+                &["outer/x.png", "out/l"],
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_sidecars_preserve_existing_outputs_and_leave_no_directories() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = fixture();
+    let root = tmp.path();
+    let deny = root.join("deny");
+    fs::create_dir(&deny).unwrap();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/a.png"), b"existing").unwrap();
+    fs::write(root.join("out/a-hero-1600.jpg"), b"existing").unwrap();
+    fs::set_permissions(&deny, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(deny.join("probe"), b"x").is_err() {
+        for cmd in ["batch -i src", "export-pack -i src/a.png"] {
+            for flag in ["--audit-report", "--contact-sheet"] {
+                reject(
+                    root,
+                    &format!("{cmd} -o out --overwrite {flag} deny/x.png"),
+                    &["deny/x.png", "Permission denied"],
+                );
+            }
+        }
+        reject(
+            root,
+            "apply -i src/a.png -o src/a.png --overwrite --grayscale --save-recipe deny/recipe.json",
+            &["deny/recipe.json", "Permission denied"],
+        );
+        reject(
+            root,
+            "batch -i src -o new/nested --audit-report deny/report.json",
+            &["deny/report.json", "Permission denied"],
+        );
+    }
+    fs::set_permissions(&deny, fs::Permissions::from_mode(0o755)).unwrap();
+}

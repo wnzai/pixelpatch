@@ -468,7 +468,7 @@ pub fn write_export_pack_with_outputs(
     if let Some(report) = report_path {
         plan.output(report, "--audit-report", overwrite)?;
     }
-    drop(plan);
+    let mut tx = plan.prepare()?;
     let mut rendered = render_export_pack_with_audit(
         &bytes,
         stem,
@@ -479,28 +479,21 @@ pub fn write_export_pack_with_outputs(
         audit_policy,
     )?;
 
-    std::fs::create_dir_all(output_dir)
-        .map_err(|e| PixelPatchError::path_io("create output directory", output_dir, e))?;
-
     for item in &rendered.variants {
         let dest = output_dir.join(&item.summary.filename);
-        crate::fsutil::write_atomic(&dest, &item.encoded)
-            .map_err(|e| PixelPatchError::path_io("write", &dest, e))?;
+        tx.stage(&dest, &item.encoded)?;
     }
 
     if let (Some(sheet_path), Some(sheet_bytes)) = (contact_sheet_path, &rendered.contact_sheet_png)
     {
-        if let Some(parent) = sheet_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-        }
-        crate::fsutil::write_atomic(sheet_path, sheet_bytes)
-            .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
+        tx.stage(sheet_path, sheet_bytes)?;
         rendered.summary.contact_sheet_path = Some(sheet_path.display().to_string());
     }
 
+    if let (Some(path), Some(audit)) = (report_path, &rendered.summary.audit) {
+        tx.stage(path, serde_json::to_vec_pretty(audit)?)?;
+    }
+    tx.commit()?;
     Ok(rendered.summary)
 }
 

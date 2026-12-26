@@ -163,9 +163,7 @@ pub fn run_batch_with_outputs(
     if let Some(report) = report_path {
         plan.output(report, "--audit-report", options.overwrite)?;
     }
-    drop(plan);
-    std::fs::create_dir_all(&options.output_dir)
-        .map_err(|e| PixelPatchError::path_io("create output directory", &options.output_dir, e))?;
+    let mut tx = plan.prepare()?;
 
     let mut items = Vec::with_capacity(files.len());
     let mut audit_items = Vec::with_capacity(files.len());
@@ -256,21 +254,11 @@ pub fn run_batch_with_outputs(
                         target_max_bytes: options.target_max_bytes,
                     },
                 )
-            })
-            .and_then(|processed| {
-                if let Some(parent) = output_path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-                }
-                crate::fsutil::write_atomic(&output_path, &processed.encoded)
-                    .map_err(|e| PixelPatchError::path_io("write", &output_path, e))?;
-                Ok(processed)
             });
 
         match process_outcome {
             Ok(processed) => {
+                tx.stage(&output_path, &processed.encoded)?;
                 succeeded += 1;
                 total_before += processed.report.before.bytes;
                 total_after += processed.report.after.bytes;
@@ -332,14 +320,7 @@ pub fn run_batch_with_outputs(
             &sheet_tiles,
             &ContactSheetOptions::for_batch(sheet_tiles.len()),
         )?;
-        if let Some(parent) = sheet_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-        }
-        crate::fsutil::write_atomic(sheet_path, &sheet.encoded_png)
-            .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
+        tx.stage(sheet_path, &sheet.encoded_png)?;
         contact_sheet_written = Some(sheet_path.display().to_string());
         contact_sheet_tiles = Some(sheet.tiles);
         let omitted = sheet_candidates.saturating_sub(sheet.tiles);
@@ -349,6 +330,10 @@ pub fn run_batch_with_outputs(
     }
 
     let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
+    if let Some(path) = report_path {
+        tx.stage(path, serde_json::to_vec_pretty(&audit)?)?;
+    }
+    tx.commit()?;
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Ok(BatchSummary {

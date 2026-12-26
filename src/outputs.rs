@@ -1,7 +1,7 @@
 //! Read-only preflight for all files a command may write or keep on resume.
 use std::collections::HashMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{PixelPatchError, Result};
@@ -55,13 +55,13 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
 /// Resolve symlinks before applying '..'. Keep track of every directory
 /// creation a spelling such as 'new/../out' would require.
 pub(crate) fn resolve_dir(path: &Path) -> Result<PathBuf> {
-    resolve_parent(path, None, |_, _| Ok(()))
+    resolve_parent(path, None, &mut |_, _| Ok(()))
 }
 
 fn resolve_parent(
     path: &Path,
     output: Option<&Path>,
-    mut visit: impl FnMut(&Path, bool) -> Result<()>,
+    visit: &mut dyn FnMut(&Path, bool) -> Result<()>,
 ) -> Result<PathBuf> {
     let absolute = std::path::absolute(path)?;
     let mut resolved = PathBuf::new();
@@ -79,7 +79,7 @@ fn resolve_parent(
                     if meta.is_symlink() {
                         visit(&resolved, true)?;
                     }
-                    resolved = fs::canonicalize(&resolved).map_err(|e| {
+                    let canonical = fs::canonicalize(&resolved).map_err(|e| {
                         if meta.is_symlink()
                             && let Ok(target) = fs::read_link(&resolved)
                         {
@@ -96,6 +96,15 @@ fn resolve_parent(
                         }
                         PixelPatchError::path_io("resolve directory", &resolved, e)
                     })?;
+                    // canonicalize follows the entire chain. Inspect each target
+                    // component as well, including links reached via an alias.
+                    if meta.is_symlink() {
+                        let target = fs::read_link(&resolved)
+                            .map_err(|e| PixelPatchError::path_io("read link", &resolved, e))?;
+                        resolved.pop();
+                        resolve_parent(&resolved.join(target), output, visit)?;
+                    }
+                    resolved = canonical;
                     if !resolved.is_dir() {
                         return Err(conflict(output.unwrap_or(path), &resolved));
                     }
@@ -114,6 +123,7 @@ pub struct OutputPlan {
     outputs: HashMap<PathBuf, PathBuf>,
     directories: HashMap<PathBuf, PathBuf>,
     existing: HashMap<FileId, PathBuf>,
+    writes: Vec<PathBuf>,
 }
 
 impl OutputPlan {
@@ -174,7 +184,7 @@ impl OutputPlan {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        let dir = resolve_parent(parent, Some(path), |directory, is_link| {
+        let dir = resolve_parent(parent, Some(path), &mut |directory, is_link| {
             let key = key(directory);
             if is_link
                 && let Some(root) = &self.root
@@ -265,6 +275,9 @@ impl OutputPlan {
             }
             self.existing.insert(id, path.to_owned());
         }
+        if overwrite || !resume || meta.is_none() {
+            self.writes.push(path.to_owned());
+        }
         self.outputs.insert(key, path.to_owned());
         Ok(())
     }
@@ -280,4 +293,182 @@ fn duplicate(path: &Path, other: &Path, label: &str) -> PixelPatchError {
 
 fn invalid_name(path: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!("expected a file name at `{}`", path.display()))
+}
+
+/// A private staging directory per destination parent keeps all renames on
+/// the same filesystem. Reserve the actual basenames exclusively, so the
+/// filesystem decides which spellings collide, even for brand-new outputs.
+#[derive(Default)]
+pub struct Transaction {
+    directories: Vec<PathBuf>,
+    staging: HashMap<PathBuf, tempfile::TempDir>,
+    reserved: HashMap<PathBuf, PathBuf>,
+    ready: Vec<Staged>,
+    committed: bool,
+}
+
+struct Staged {
+    destination: PathBuf,
+    source: PathBuf,
+    backup: Option<PathBuf>,
+}
+
+impl OutputPlan {
+    pub fn prepare(self) -> Result<Transaction> {
+        let mut tx = Transaction::default();
+        let mut names: HashMap<FileId, PathBuf> = HashMap::new();
+        for path in self.writes {
+            let parent = path.parent().unwrap_or(Path::new("."));
+            let parent = if parent.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                parent
+            };
+            let dir = resolve_parent(parent, Some(&path), &mut |directory, is_link| {
+                if !is_link && metadata(directory)?.is_none() {
+                    fs::create_dir(directory)
+                        .map_err(|e| PixelPatchError::path_io("create directory for", &path, e))?;
+                    tx.directories.push(directory.to_owned());
+                }
+                Ok(())
+            })?;
+            let dir = fs::canonicalize(&dir)
+                .map_err(|e| PixelPatchError::path_io("resolve directory for", &path, e))?;
+            if !tx.staging.contains_key(&dir) {
+                let temp = tempfile::Builder::new()
+                    .prefix(".pixelpatch-")
+                    .tempdir_in(&dir)
+                    .map_err(|e| PixelPatchError::path_io("stage", &path, e))?;
+                fs::create_dir(temp.path().join("new"))?;
+                fs::create_dir(temp.path().join("old"))?;
+                tx.staging.insert(dir.clone(), temp);
+            }
+            let staged = tx.staging[&dir]
+                .path()
+                .join("new")
+                .join(path.file_name().unwrap());
+            if let Err(e) = fs::File::create_new(&staged) {
+                if e.kind() == ErrorKind::AlreadyExists
+                    && let Some(other) = names.get(&file_id(&staged)?)
+                {
+                    return Err(duplicate(&path, other, "output"));
+                }
+                return Err(PixelPatchError::path_io("reserve", &path, e));
+            }
+            names.insert(file_id(&staged)?, path.clone());
+            tx.reserved.insert(path, staged);
+        }
+        Ok(tx)
+    }
+}
+
+impl Transaction {
+    pub fn stage(&mut self, path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
+        let source = self
+            .reserved
+            .remove(path)
+            .ok_or_else(|| invalid_name(path))?;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .map_err(|e| PixelPatchError::path_io("stage", path, e))?;
+        file.write_all(bytes.as_ref())
+            .map_err(|e| PixelPatchError::path_io("write", path, e))?;
+        let backup = if let Some(meta) = metadata(path)? {
+            file.set_permissions(meta.permissions())
+                .map_err(|e| PixelPatchError::path_io("set permissions for", path, e))?;
+            let backup = source
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("old")
+                .join(path.file_name().unwrap());
+            fs::hard_link(path, &backup)
+                .map_err(|e| PixelPatchError::path_io("back up", path, e))?;
+            Some(backup)
+        } else {
+            None
+        };
+        file.sync_all()
+            .map_err(|e| PixelPatchError::path_io("flush", path, e))?;
+        self.ready.push(Staged {
+            destination: path.to_owned(),
+            source,
+            backup,
+        });
+        Ok(())
+    }
+
+    pub fn commit(mut self) -> Result<()> {
+        for (index, item) in self.ready.iter().enumerate() {
+            if let Err(e) = fs::rename(&item.source, &item.destination) {
+                let error = PixelPatchError::path_io("publish", &item.destination, e);
+                let mut failures = Vec::new();
+                for previous in self.ready[..index].iter().rev() {
+                    let result = match &previous.backup {
+                        Some(backup) => fs::rename(backup, &previous.destination),
+                        None => fs::remove_file(&previous.destination),
+                    };
+                    if let Err(err) = result {
+                        failures.push(format!("{}: {err}", previous.destination.display()));
+                    }
+                }
+                if !failures.is_empty() {
+                    let recovery: Vec<_> =
+                        self.staging.drain().map(|(_, dir)| dir.keep()).collect();
+                    return Err(PixelPatchError::BatchConflict(format!(
+                        "{error}; rollback failed for {}; recovery directories: {recovery:?}",
+                        failures.join(", ")
+                    )));
+                }
+                return Err(error);
+            }
+        }
+        self.committed = true;
+        for item in &self.ready {
+            crate::fsutil::sync_parent_dir(&item.destination);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Transaction {
+    fn drop(&mut self) {
+        self.staging.clear();
+        if !self.committed {
+            for directory in self.directories.iter().rev() {
+                let _ = fs::remove_dir(directory);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_failure_restores_old_files_and_removes_new_outputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old.png");
+        let new = tmp.path().join("sub/new.png");
+        let last = tmp.path().join("report.json");
+        fs::write(&old, b"original").unwrap();
+        let original_id = file_id(&old).unwrap();
+        let mut plan = OutputPlan::default();
+        for path in [&old, &new, &last] {
+            plan.output(path, "test", true).unwrap();
+        }
+        let mut tx = plan.prepare().unwrap();
+        for path in [&old, &new, &last] {
+            tx.stage(path, b"replacement").unwrap();
+        }
+        // Force the third rename to fail after two successful publications.
+        fs::remove_file(&tx.ready[2].source).unwrap();
+        assert!(tx.commit().is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"original");
+        assert_eq!(file_id(&old).unwrap(), original_id);
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
 }

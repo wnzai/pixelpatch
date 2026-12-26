@@ -19,8 +19,7 @@ use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
-    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes,
-    process_file_with_target,
+    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes, render_file,
 };
 use pixelpatch::outputs::OutputPlan;
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
@@ -640,7 +639,6 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     if let Some(path) = &args.save_recipe {
         plan.output(path, "--save-recipe", args.overwrite)?;
     }
-    drop(plan);
     validate_quality(args.quality)?;
 
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
@@ -661,7 +659,7 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let report = process_file_with_target(
+    let processed = render_file(
         &args.input,
         &args.output,
         &recipe,
@@ -679,16 +677,10 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         }
     })?;
 
+    let mut tx = plan.prepare()?;
+    tx.stage(&args.output, &processed.encoded)?;
     if let Some(save_path) = &args.save_recipe {
-        if let Some(parent) = save_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create recipe directory {}", parent.display())
-            })?;
-        }
-        pixelpatch::fsutil::write_atomic(save_path, recipe.to_json_pretty()?)
-            .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
+        tx.stage(save_path, recipe.to_json_pretty()?)?;
         if let Some(kb) = args.target_kb.or(resolved.suggested_target_kb) {
             // Recipes describe pixel operations only; the byte budget is an encode option.
             eprintln!(
@@ -697,6 +689,8 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
             );
         }
     }
+    tx.commit()?;
+    let report = processed.report;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -783,10 +777,6 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         args.flags.recipe.as_deref(),
         args.audit.audit_report.as_deref(),
     )?;
-
-    if let (Some(report_path), Some(audit)) = (&args.audit.audit_report, &summary.audit) {
-        write_json_file(report_path, audit)?;
-    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -912,10 +902,6 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
         args.flags.recipe.as_deref(),
         args.audit.audit_report.as_deref(),
     )?;
-
-    if let (Some(report_path), Some(audit)) = (&args.audit.audit_report, &summary.audit) {
-        write_json_file(report_path, audit)?;
-    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);

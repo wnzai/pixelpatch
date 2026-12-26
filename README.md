@@ -109,6 +109,10 @@ pixelpatch serve --port 0
 
 With `--port 0`, Studio prints the assigned port. On `pixelpatch sample` (`1200×800`), the Xiaohongshu command outputs a `1080×1440` JPEG at `76,711` bytes (`74.9 KB`); Studio and CLI outputs match byte for byte.
 
+Use **中文** or **English** next to the Studio logo to switch languages instantly. Studio starts in Chinese for a Chinese browser language and in English otherwise. It remembers your choice in local browser storage. If storage is blocked, the switch still works for the current page. Switching preserves the original image, recipe, drafts, undo and redo history, preview, and export settings. Recipe JSON uses the same schema in both languages.
+
+Load an image before applying a pixel crop. Studio checks each crop against the dimensions produced by the preceding steps before adding the recipe to history. If a crop falls outside the image, Studio shows the rectangle and image dimensions. You can correct the JSON draft or export the last valid preview.
+
 ---
 
 ## Before / After: Real Rust Outputs

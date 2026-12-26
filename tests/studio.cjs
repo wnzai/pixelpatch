@@ -1,6 +1,10 @@
 // Run with Node and Playwright Chromium against a release build.
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
-const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { createHash } = require("node:crypto");
+const { execFileSync, spawn } = require("node:child_process");
 const { once } = require("node:events");
 const assert = require("node:assert/strict");
 
@@ -138,6 +142,7 @@ async function check(page, url) {
   await tab("history").click();
   await el("recipeJsonArea").fill(JSON.stringify({version: 1, name: "High EV", strip_metadata: true, operations: [{op: "exposure", stops: 3.0}]}));
   await el("applyJsonBtn").click();
+  await page.waitForFunction(() => document.querySelector("#valExposure").textContent === "+3.00 EV");
   await tab("adjust").click();
   assert.equal(await el("valExposure").innerText(), "+3.00 EV");
   await el("undoBtn").click();
@@ -161,7 +166,7 @@ async function check(page, url) {
   const file = await download;
   console.log("download", file.suggestedFilename(), errors);
   assert.match(file.suggestedFilename(), /\.jpg$/);
-  const data = require("node:fs").readFileSync(await file.path());
+  const data = fs.readFileSync(await file.path());
   assert.equal(data.subarray(0, 2).toString("hex"), "ffd8");
   await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "APPLIED");
   assert.deepEqual(errors, []);
@@ -222,8 +227,242 @@ async function checkTheme(browser, url) {
   console.log("theme follows system and remembers manual choice");
 }
 
+async function checkLanguages(browser, url) {
+  for (const [locale, expected, blocked] of [
+    ["zh-TW", "zh-CN", false], ["fr-FR", "en", false], ["zh-CN", "zh-CN", true],
+  ]) {
+    const page = await browser.newPage({locale});
+    if (blocked) {
+      await page.addInitScript(() => {
+        Object.defineProperty(window, "localStorage", {get() { throw new Error("blocked"); }});
+      });
+    }
+    await page.goto(url);
+    const language = () => page.locator("html").getAttribute("lang");
+    const toggle = page.locator("#studioLanguageBtn");
+    assert.equal(await language(), expected);
+    await toggle.click();
+    const chosen = expected === "en" ? "zh-CN" : "en";
+    assert.equal(await language(), chosen);
+    await page.reload();
+    assert.equal(await language(), blocked ? expected : chosen);
+    if (!blocked) {
+      await page.evaluate(() => localStorage.setItem("pixelpatch_studio_language", "invalid"));
+      await page.reload();
+      assert.equal(await language(), expected);
+    }
+    await page.close();
+  }
+}
+
+async function checkDynamicLabels(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
+  const el = id => page.locator("#" + id);
+  const toggle = () => el("studioLanguageBtn").click();
+  await page.goto(url);
+  await el("intentInput").fill("证件照换蓝底");
+  await el("suggestBtn").click();
+  await el("suggestionBox").waitFor();
+  assert.match(await el("suggestionHints").innerText(), /background replacement/);
+  await toggle();
+  assert.match(await el("suggestionHints").innerText(), /换底色|更换证件照底色/);
+  assert.equal(await el("applySuggestionBtn").innerText(), "暂不支持");
+  assert.ok(await el("applySuggestionBtn").isDisabled());
+  await el("dismissSuggestionBtn").click();
+  await page.locator('[data-surface="batch"]').click();
+  await el("auditProfileSelect").selectOption("strict");
+  await el("auditMaxKbInput").fill("1");
+  const sample = await (await page.request.get(url + "/api/sample")).body();
+  const files = [{name: "sample.png", mimeType: "image/png", buffer: sample}];
+  await el("batchFilesInput").setInputFiles(files);
+  await el("auditFilesInput").setInputFiles(files);
+  await el("runWebBatchBtn").click();
+  await el("batchResults").waitFor();
+  await el("runStandaloneAuditBtn").click();
+  await el("standaloneAuditResults").waitFor();
+  await page.locator('[data-batch-filter="pass"]').click();
+  assert.match(await el("batchItemList").innerText(), /没有|无匹配|暂无/);
+  assert.match(await el("standaloneAuditList").innerText(), /体积超限/);
+  assert.match(await el("standaloneAuditMeta").innerText(), /严格禁止放大/);
+  await toggle();
+  assert.equal(await el("auditProfileSelect").inputValue(), "strict");
+  assert.equal(await el("auditMaxKbInput").inputValue(), "1");
+  assert.match(await el("batchQueueInfo").innerText(), /Queued 1.*sample.png/);
+  assert.match(await el("batchItemList").innerText(), /No batch items match/);
+  assert.match(await el("standaloneAuditList").innerText(), /File size .* exceeds/);
+  assert.match(await el("standaloneAuditMeta").innerText(), /Strict Zero-Upscale/);
+  await page.locator('[data-batch-filter="attention"]').click();
+  assert.match(await el("batchItemList").innerText(), /sample.png/);
+  await page.close();
+}
+
+async function checkCrop(browser, url, binary, locale) {
+  const page = await browser.newPage({locale, viewport: {width: 1440, height: 900}});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  page.setDefaultTimeout(10000);
+  const el = id => page.locator("#" + id);
+  const click = id => el(id).click();
+  const toggle = () => click("studioLanguageBtn");
+  const pending = () => page.waitForFunction(() => window.heldResponse);
+  const release = () => page.evaluate(() => window.releaseResponse());
+  const waitApplied = () => page.waitForFunction(() =>
+    ["APPLIED", "已应用"].includes(document.querySelector("#applyStateBadge").textContent));
+  const snapshot = () => page.evaluate(() => ({
+    before: document.querySelector("#beforeImg").src,
+    after: document.querySelector("#afterImg").src,
+    history: document.querySelector("#historyCounter").textContent,
+    dims: document.querySelector("#metricDims").textContent,
+    mode: document.querySelector("[data-mode].active").dataset.mode,
+    fields: ["splitSlider", "intentInput", "aiUrlInput", "aiModelInput", "recipeJsonArea",
+      "ctrlTargetKb", "ctrlJpegQuality", "exportFormat"].map(id => document.getElementById(id).value),
+  }));
+  const crop = {op: "crop", x: 0, y: 0, width: 48, height: 32};
+  const recipe = (...operations) => JSON.stringify({version: 1, strip_metadata: true, operations});
+  const valid = recipe(crop);
+  const invalid = recipe(crop, {...crop, x: 80, width: 32});
+  const apply = async text => {
+    await el("recipeJsonArea").fill(text);
+    await click("applyJsonBtn");
+  };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-studio-"));
+  const input = path.join(dir, "input.png");
+  const output = path.join(dir, "output.jpg");
+  const file = path.join(dir, "recipe.json");
+  try {
+    execFileSync(binary, ["sample", "--width", "96", "--height", "64", "-o", input]);
+    fs.writeFileSync(file, valid);
+    execFileSync(binary, ["apply", "-i", input, "-o", output, "-r", file, "--quality", "82", "--target-kb", "20"]);
+    const expected = fs.readFileSync(output);
+    await page.goto(url);
+    await page.locator('[data-tab="history"]').click();
+    await apply(valid);
+    await el("errorBanner").waitFor();
+    assert.equal(await el("historyCounter").innerText(), "1/1");
+    await el("fileInput").setInputFiles(input);
+    await waitApplied();
+    await el("exportFormat").selectOption("jpeg");
+    await page.locator('[data-tab="adjust"]').click();
+    for (const [id, value] of [["ctrlTargetKb", "20"], ["ctrlJpegQuality", "82"]]) {
+      await el(id).fill(value);
+      await el(id).dispatchEvent("change");
+    }
+    await waitApplied();
+    await page.locator('[data-tab="history"]').click();
+
+    // Hold the real server response so the switch and later edits can race it.
+    await page.evaluate(() => {
+      const request = window.fetch;
+      window.fetch = async (...args) => {
+        const response = await request(...args);
+        if (args[0] === "/api/process" && !args[1].signal && window.holdNext) {
+          window.holdNext = false;
+          await new Promise(resolve => {
+            window.heldResponse = true;
+            window.releaseResponse = () => {
+              window.heldResponse = false;
+              resolve();
+            };
+          });
+        }
+        return response;
+      };
+    });
+    const hold = () => page.evaluate(() => { window.holdNext = true; });
+    await hold();
+    await apply(valid);
+    await pending();
+    const beforeCommit = await snapshot();
+    assert.ok(await el("toast").isHidden());
+    await toggle();
+    assert.deepEqual(await snapshot(), beforeCommit);
+    await release();
+    await el("toast").waitFor();
+    assert.match(await el("toast").innerText(), /已校验并应用|Validated & applied/);
+    assert.equal(await el("metricDims").innerText(), "96×64 → 48×32");
+    assert.equal(await el("afterImg").evaluate(async img => {
+      await img.decode();
+      return img.naturalWidth;
+    }), 48);
+    const committed = await snapshot();
+    assert.deepEqual(Buffer.from(committed.after.split(",")[1], "base64"), expected);
+    await click("aiSettingsBtn");
+    await el("aiUrlInput").fill("http://127.0.0.1:11434/v1");
+    await el("aiModelInput").fill("draft model");
+    await el("intentInput").fill("未提交的 prompt");
+    await el("splitSlider").fill("27");
+    await page.locator('[data-mode="after"]').click();
+    await apply(invalid);
+    await el("errorBanner").waitFor();
+    assert.ok(await el("toast").isHidden());
+    const failed = await snapshot();
+    assert.equal(failed.history, committed.history);
+    assert.equal(failed.before, committed.before);
+    assert.equal(failed.after, committed.after);
+    assert.equal(failed.fields[4], invalid);
+    assert.ok(await el("redoBtn").isDisabled());
+    for (const lang of ["zh-CN", "en"]) {
+      if (await page.locator("html").getAttribute("lang") !== lang) await toggle();
+      assert.deepEqual(await snapshot(), failed);
+      assert.match(await el("errorBannerText").innerText(), lang === "zh-CN"
+        ? /裁剪区域.*80, 0, 32×32.*48×32/ : /Invalid crop rectangle.*80, 0, 32x32.*48x32/);
+      assert.equal(await el("undoBtn").getAttribute("aria-label"), lang === "zh-CN" ? "撤销配方步骤" : "Undo recipe step");
+      assert.match(await page.locator(".history-entry.current").innerText(), lang === "zh-CN" ? /应用自定义/ : /Applied Custom/);
+      assert.match(await page.locator(".step-remove").getAttribute("aria-label"), lang === "zh-CN" ? /移除.*裁剪/ : /Remove.*crop/);
+      const download = page.waitForEvent("download");
+      await click("exportBtn");
+      const bytes = fs.readFileSync(await (await download).path());
+      assert.deepEqual(bytes, expected);
+      console.log(locale, lang, "preview, export and CLI match", bytes.length, createHash("sha256").update(bytes).digest("hex"));
+    }
+    await el("recipeFileInput").setInputFiles({name: "bad.json", mimeType: "application/json", buffer: Buffer.from(invalid)});
+    await page.waitForFunction(() => document.querySelector("#errorBannerText").textContent.includes("bad.json"));
+    assert.ok(await el("toast").isHidden());
+    assert.deepEqual(await snapshot(), failed);
+    await click("undoBtn");
+    await waitApplied();
+    assert.ok(await el("redoBtn").isEnabled());
+    await toggle();
+    assert.ok(await el("redoBtn").isEnabled());
+    await click("redoBtn");
+    await waitApplied();
+    assert.equal((await snapshot()).after, committed.after);
+    assert.deepEqual(JSON.parse(await el("recipeJsonArea").inputValue()), JSON.parse(valid));
+    for (const stale of [invalid, recipe({...crop, width: 24})]) {
+      await hold();
+      await apply(stale);
+      await pending();
+      await apply(valid);
+      await el("toast").waitFor();
+      const current = await snapshot();
+      await release();
+      // Yield one browser task after releasing the fetch continuation.
+      await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+      assert.deepEqual(await snapshot(), current);
+      assert.ok(await el("errorBanner").isHidden());
+    }
+    const resize = {op: "resize", width: 192, height: 128, fit: "exact"};
+    await apply(recipe(resize, {...crop, x: 110}));
+    await el("toast").waitFor();
+    const resized = await snapshot();
+    await page.locator(".step-remove").first().click();
+    await el("errorBanner").waitFor();
+    assert.deepEqual(await snapshot(), resized);
+    await page.locator('[data-tab="adjust"]').click();
+    await el("ctrlResizeW").fill("96");
+    await page.waitForFunction(() => document.querySelector("#ctrlResizeW").value === "192");
+    assert.deepEqual(await snapshot(), resized);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+
 async function main() {
-  const server = spawn(process.argv[2] || "target/release/pixelpatch", ["serve", "--port", "0"]);
+  const binary = process.argv[2] || "target/release/pixelpatch";
+  const server = spawn(binary, ["serve", "--port", "0"]);
   let browser;
   try {
     const [data] = await once(server.stdout, "data");
@@ -231,6 +470,9 @@ async function main() {
     browser = await chromium.launch({headless: true});
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);
+    await checkLanguages(browser, url);
+    await checkDynamicLabels(browser, url);
+    for (const locale of ["en-US", "zh-CN"]) await checkCrop(browser, url, binary, locale);
   } finally {
     await browser?.close();
     server.kill();

@@ -30,7 +30,11 @@ use crate::recipe::{Preset, Recipe, builtin_presets};
 
 const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_CSS: &str = include_str!("../web/app.css");
-const APP_JS: &str = include_str!("../web/app.js");
+const APP_JS: &str = concat!(
+    include_str!("../web/zh.js"),
+    "\n",
+    include_str!("../web/app.js")
+);
 const FAVICON_SVG: &str = include_str!("../site/assets/favicon.svg");
 const APPLE_TOUCH_ICON: &[u8] = include_bytes!("../site/assets/apple-touch-icon.png");
 

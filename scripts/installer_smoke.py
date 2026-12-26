@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import traceback
 from urllib.request import urlopen
 import zipfile
 
@@ -175,11 +174,12 @@ def smoke(work):
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
 
 
-def restricted_windows_smoke(work):
+def restricted_windows_smoke():
     # Hosted runners can start elevated. Run the entire test with a filtered
     # token derived from the current user, without passwords or account changes.
     import ctypes as c
     from ctypes import wintypes as w
+    import msvcrt
 
     class StartupInfo(c.Structure):
         _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR),
@@ -196,7 +196,14 @@ def restricted_windows_smoke(work):
     process = ProcessInfo()
     startup = StartupInfo(cb=c.sizeof(StartupInfo))
     command = c.create_unicode_buffer(subprocess.list2cmdline(
-        [sys.executable, "-u", str(Path(__file__).resolve()), str(work)]))
+        [sys.executable, "-u", str(Path(__file__).resolve()), "--restricted"]))
+    # A directory created by the elevated parent can be unwritable to the
+    # child. Pass only the log handle and let the child create its own paths.
+    log = tempfile.TemporaryFile(mode="w+b")
+    handle = msvcrt.get_osfhandle(log.fileno())
+    os.set_handle_inheritable(handle, True)
+    startup.position[7] = 0x100  # STARTF_USESTDHANDLES
+    startup.handles[1] = startup.handles[2] = handle
     try:
         # TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY
         if not security.OpenProcessToken(w.HANDLE(-1), 0x000B, c.byref(current)):
@@ -205,7 +212,7 @@ def restricted_windows_smoke(work):
         if not security.CreateRestrictedToken(current, 0x4, 0, None, 0, None, 0, None,
                                               c.byref(restricted)):
             raise c.WinError(c.get_last_error())
-        if not security.CreateProcessAsUserW(restricted, None, command, None, None, False,
+        if not security.CreateProcessAsUserW(restricted, None, command, None, None, True,
                                             0, None, None, c.byref(startup), c.byref(process)):
             raise c.WinError(c.get_last_error())
         handle = w.HANDLE(process.process)
@@ -215,31 +222,22 @@ def restricted_windows_smoke(work):
         code = w.DWORD()
         if not kernel.GetExitCodeProcess(handle, c.byref(code)):
             raise c.WinError(c.get_last_error())
-        if (work / "log").exists():
-            print((work / "log").read_text(encoding="utf-8"))
+        log.seek(0)
+        print(log.read().decode("utf-8", errors="replace"))
         require(code.value == 0, f"Restricted smoke test exited with {code.value}")
     finally:
+        log.close()
         for handle in (current, restricted, w.HANDLE(process.thread), w.HANDLE(process.process)):
             if handle:
                 kernel.CloseHandle(handle)
 
 
 def main():
-    if len(sys.argv) == 2 and WINDOWS:
-        work = Path(sys.argv[1])
-        with (work / "log").open("w", encoding="utf-8") as sys.stdout:
-            try:
-                smoke(work)
-            except Exception:
-                traceback.print_exc(file=sys.stdout)
-                sys.exit(1)
+    if WINDOWS and sys.argv[1:] != ["--restricted"]:
+        restricted_windows_smoke()
         return
     with tempfile.TemporaryDirectory(prefix="pixelpatch-smoke-") as tmp:
-        work = Path(tmp)
-        if WINDOWS:
-            restricted_windows_smoke(work)
-        else:
-            smoke(work)
+        smoke(Path(tmp))
 
 
 if __name__ == "__main__":

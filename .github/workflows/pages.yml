@@ -26,6 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       sha: ${{ steps.gate.outputs.sha }}
+      snapshot: ${{ steps.gate.outputs.snapshot }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,9 +62,10 @@ jobs:
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Recheck main and latest before deployment
+      - name: Recheck the public release and compare the prepared snapshot
         env:
           EXPECTED_TAG: ${{ inputs.release_tag }}
+          EXPECTED_SNAPSHOT: ${{ needs.prepare.outputs.snapshot }}
         run: python3 scripts/check_pages.py --recheck
 
       - name: Deploy to GitHub Pages

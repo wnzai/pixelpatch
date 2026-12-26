@@ -54,7 +54,14 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected vMAJOR.MINOR.PATCH" >&2; exit 1; }
+          version=
+          while read -r key equals value; do
+            [[ "$key" == version && "$equals" == "=" ]] || continue
+            version="${value%$'\r'}"
+            break
+          done < Cargo.toml
+          [[ "$version" == "\"${TAG#v}\"" ]] || { echo "Tag disagrees with Cargo.toml" >&2; exit 1; }
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain

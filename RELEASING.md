@@ -45,7 +45,7 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 1. Bump `version` in `Cargo.toml` and refresh `Cargo.lock` (`cargo check`).
 2. Update both READMEs, `site/`, `web/index.html`, `scripts/capture_showcase.mjs`, this guide and the example tag in the release workflow. Run `node scripts/capture_showcase.mjs` with Playwright and `img2webp` against the locked release build. Use its output and `python3 scripts/benchmark.py` to refresh the published measurements.
 3. Open a release PR against `main`. After review and merge, confirm Linux and Windows CI passed on the merged commit. The Pages workflow checks the version on current `main` on site changes. A missing tag leaves the existing site live.
-4. Check out the verified release commit and push its annotated tag.
+4. Check out the verified release commit and push its annotated tag. Release requires a stable `vMAJOR.MINOR.PATCH` tag matching the package version in `Cargo.toml`.
 
 ```sh
 git tag -a v0.5.0 -m "PixelPatch v0.5.0"
@@ -57,7 +57,9 @@ git push origin v0.5.0
 
 ### Pages deployment and retry
 
-Pages checks the tag on main's history, the public stable release and latest, and downloads all four archives to compare their SHA-256 hashes with both sets of checksums. It rechecks main and release metadata before deploying. Missing or inconsistent assets block deployment. Ordinary site changes use the same checks. A dispatch retries public release checks up to five times to allow for publication delays.
+Pages checks the tag on main's history, the public stable release and latest, and downloads all four archives to compare their SHA-256 hashes with both sets of checksums. Preparation records a digest of the resolved tag commit, release ID and all nine files. Before deployment, Pages repeats the public page and download checks, compares the digest and checks main and the tag again. A failure or change keeps the old site live. Ordinary site changes use the same checks. A dispatch retries preparation up to five times to allow for publication delays.
+
+The last check and the Pages switch are separate operations. Keep the tag, release and assets unchanged through deployment and confirm the public links afterward. A change after the final check can still affect the live site.
 
 If publication succeeded but Pages failed, check the release and retry just Pages on main. A mismatched tag or stale checkout blocks deployment.
 

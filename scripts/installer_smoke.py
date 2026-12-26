@@ -1,0 +1,398 @@
+"""Run on native Linux or Windows x86_64 with Python 3 and the official installers."""
+import csv
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from urllib.request import urlopen
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+WINDOWS = sys.platform == "win32"
+TARGET = "x86_64-pc-windows-msvc.zip" if WINDOWS else "x86_64-unknown-linux-gnu.tar.gz"
+EXE = "pixelpatch.exe" if WINDOWS else "pixelpatch"
+OLD, NEW = "v0.4.8", "v0.5.0"
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(args, env, cwd, failure=None):
+    # CreateProcess searches the parent's PATH, even when given a new
+    # environment. Resolve against the isolated PATH before launching.
+    if args[0] == "pixelpatch":
+        resolved = shutil.which(args[0], path=env["PATH"])
+        require(resolved, "Missing PixelPatch on the test PATH")
+        args = [resolved, *args[1:]]
+    result = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=120)
+    if failure:
+        require(result.returncode != 0 and failure in result.stderr,
+                f"Expected {failure}, got {result}")
+    elif result.returncode:
+        raise RuntimeError(f"{args} failed: {result.stdout}\n{result.stderr}")
+    return result.stdout
+
+
+def reference(tag, work):
+    asset = f"pixelpatch-{tag}-{TARGET}"
+    base = f"https://github.com/wnzai/pixelpatch/releases/download/{tag}/"
+    archive = work / asset
+    for name in ("checksums.txt", asset, asset + ".sha256"):
+        with urlopen(base + name, timeout=60) as response:
+            (work / name).write_bytes(response.read())
+    digest = sha(archive.read_bytes())
+    manifest = (work / "checksums.txt").read_text().splitlines()
+    require([line.split() for line in manifest if line.split()[-1] == asset] == [[digest, asset]],
+            f"Manifest mismatch for {asset}")
+    require((work / (asset + ".sha256")).read_text().split() == [digest, asset],
+            f"Sidecar mismatch for {asset}")
+    member = f"{asset.rsplit('.zip' if WINDOWS else '.tar.gz', 1)[0]}/{EXE}"
+    if WINDOWS:
+        with zipfile.ZipFile(archive) as package:
+            binary = package.read(member)
+    else:
+        with tarfile.open(archive) as package:
+            binary = package.extractfile(member).read()
+    print(f"{asset} archive SHA-256 {digest}, executable SHA-256 {sha(binary)}")
+    return archive, digest, sha(binary)
+
+
+def install(tag, destination, work, expected, bad_checksum=False):
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PIXELPATCH_")}
+    env["PATH"] = str(destination) + os.pathsep + env["PATH"]
+    archive, digest, binary_hash = expected
+    failure = "SHA-256 verification failed" if bad_checksum else None
+    if WINDOWS:
+        args = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(ROOT / "install.ps1"),
+                "-Version", tag, "-InstallDir", str(destination), "-NoModifyPath"]
+        if bad_checksum:
+            # Replace only the checksum response in this negative test.
+            script = work / "bad-checksum.ps1"
+            script.write_text("""param($Installer, $Destination, $Tag)
+function Invoke-WebRequest($Uri, $OutFile) {
+    if ($Uri.EndsWith('.sha256')) {
+        Set-Content -Path $OutFile -Value ('0' * 64) -Encoding ascii
+    } else {
+        Microsoft.PowerShell.Utility\\Invoke-WebRequest -Uri $Uri -OutFile $OutFile
+    }
+}
+& $Installer -Version $Tag -InstallDir $Destination -NoModifyPath
+""")
+            args[4:] = [str(script), str(ROOT / "install.ps1"), str(destination), tag]
+    else:
+        env.update(PIXELPATCH_VERSION=tag, PIXELPATCH_INSTALL_DIR=str(destination))
+        args = ["sh", str(ROOT / "install.sh")]
+        if bad_checksum:
+            bad = work / "bad.sha256"
+            bad.write_text("0" * 64)
+            env.update(PIXELPATCH_LOCAL_ARCHIVE=str(archive), PIXELPATCH_LOCAL_SHA256=str(bad))
+    log = run(args, env, work, failure)
+    if not bad_checksum:
+        require(f"SHA-256 verified: {digest}" in log, f"Missing verification: {log}")
+        require(sha((destination / EXE).read_bytes()) == binary_hash, "Installed binary mismatch")
+        print(log.strip())
+    return env
+
+
+def check_cli(tag, destination, env, work):
+    path = destination / EXE
+    resolved = shutil.which("pixelpatch", path=env["PATH"])
+    require(resolved and path.samefile(resolved), f"Unexpected command path: {resolved}")
+    version = run(["pixelpatch", "--version"], env, work).strip()
+    require(version == f"pixelpatch {tag[1:]}", version)
+    doctor = json.loads(run(["pixelpatch", "doctor", "--json"], env, work))
+    require(doctor["version"] == tag[1:] and doctor["arch"] == "x86_64"
+            and doctor["os"] == ("windows" if WINDOWS else "linux")
+            and path.samefile(doctor["executable"]) and doctor["executable_in_path"]
+            and doctor["engine_self_test_ok"] and doctor["localhost_bind_ok"],
+            f"Unexpected doctor result: {doctor}")
+    print(f"{version} {doctor['executable']} doctor engine, PATH and loopback OK")
+
+
+def process_images(work, env, label, originals):
+    output = work / label
+    output.mkdir()
+    results = {}
+    for name, original in originals.items():
+        source = work / name
+        dest = output / name
+        report = json.loads(run(["pixelpatch", "apply", "-i", source, "-o", dest,
+                                 "--recipe", "saved.json", "--json"], env, work))
+        digest = sha(dest.read_bytes())
+        require(report["applied_operations"] and not report["comparison"]["identical_pixels"]
+                and report["after"]["bytes"] == dest.stat().st_size and digest != original,
+                f"Unexpected output for {name}: {report}")
+        results[name] = digest
+        print(f"{label} {name} original {original} output {digest}")
+    require({name: sha((work / name).read_bytes()) for name in originals} == originals,
+            "An original image changed")
+    return results
+
+
+def windows_defaults(work, originals, baseline, old, new):
+    """Exercise persistent user PATH only on a disposable hosted runner."""
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "Windows"
+            and os.environ.get("RUNNER_ARCH") == "X64", "Requires a hosted Windows x64 runner")
+    destination = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PixelPatch" / "bin"
+    binary = destination / EXE
+    installer = str(ROOT / "install.ps1")
+    powershell = ["pwsh", "-NoProfile", "-NonInteractive"]
+    env = os.environ.copy()
+
+    def paths():
+        # Read persisted values in a separate process, excluding the runner's
+        # process-only PATH entries and the fixed-version test directories.
+        return json.loads(run(powershell + ["-Command", """
+            @{ machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+               user = [Environment]::GetEnvironmentVariable('Path', 'User') } | ConvertTo-Json
+        """], env, work))
+
+    before = paths()
+    entries = [entry for entry in (before["user"] or "").split(";") if entry]
+    require(not binary.exists() and str(destination).lower() not in [e.lower() for e in entries],
+            "Default installation already present")
+
+    def verify(tag, expected):
+        current = paths()
+        require(current["machine"] == before["machine"], "Machine PATH changed")
+        require(current["user"].split(";") == entries + [str(destination)],
+                "User PATH did not preserve its entries and append the default directory once")
+        terminal = env.copy()
+        terminal["PATH"] = os.pathsep.join([current["machine"], current["user"]])
+        for directory in ("fresh bin", "upgrade bin"):
+            require(str(work / directory).lower() not in terminal["PATH"].lower(),
+                    "Test PATH leaked into the new terminal")
+        # Invoke by name in PowerShell itself. A direct executable launch would
+        # bypass the command lookup that the installer promises to users.
+        resolved = json.loads(run(powershell + ["-Command", """
+            $ErrorActionPreference = 'Stop'
+            $command = Get-Command pixelpatch
+            if ($command.CommandType -ne 'Application') { throw 'Unexpected command type' }
+            $version = pixelpatch --version
+            if ($LASTEXITCODE -ne 0) { throw 'Version failed' }
+            @{ path = $command.Source; version = $version
+               hash = (Get-FileHash $command.Source -Algorithm SHA256).Hash } | ConvertTo-Json
+        """], terminal, work))
+        require(binary.samefile(resolved["path"]) and resolved["version"] == f"pixelpatch {tag[1:]}"
+                and resolved["hash"].lower() == expected[2], f"Wrong terminal binary: {resolved}")
+        print(f"Rebuilt machine + user PATH: {resolved['path']} {resolved['version']} SHA-256 {expected[2]}")
+        check_cli(tag, destination, terminal, work)
+        return terminal
+
+    def install_default(tag, expected):
+        args = powershell + ["-File", installer]
+        if tag:
+            args += ["-Version", tag]
+        output = run(args, env, work)
+        print(output.strip())
+        require(f"Installed to {binary}" in output and f"SHA-256 verified: {expected[1]}" in output,
+                "Unexpected default installation or checksum")
+        return output
+
+    first = install_default(OLD, old)
+    require(f"Added {destination} to your User PATH" in first and "open a new terminal" in first,
+            "Missing new-terminal guidance")
+    verify(OLD, old)
+    # Simulate a truncated archive download, then throw before the installer
+    # can fetch the sidecar. The successful installs use the real network.
+    interrupt = work / "interrupt.ps1"
+    interrupt.write_text("""param($Installer, $Tag, $Archive)
+function Invoke-WebRequest($Uri, $OutFile) {
+    if (!$Uri.EndsWith("/pixelpatch-$Tag-x86_64-pc-windows-msvc.zip")) {
+        throw "Unexpected request: $Uri"
+    }
+    $bytes = [IO.File]::ReadAllBytes($Archive)
+    [IO.File]::WriteAllBytes($OutFile, $bytes[0..1023])
+    throw 'Simulated download interruption after 1024 bytes'
+}
+& $Installer -Version $Tag
+""")
+    staging = set(work.parent.glob("pixelpatch-install-*"))
+    run(powershell + ["-File", str(interrupt), installer, NEW, str(new[0])], env, work,
+        "Simulated download interruption after 1024 bytes")
+    require(set(work.parent.glob("pixelpatch-install-*")) == staging, "Installer left partial downloads")
+    verify(OLD, old)
+    print("Interrupted download preserved the old executable, PATH and doctor; staging cleaned")
+    install_default(NEW, new)
+    terminal = verify(NEW, new)
+    require(process_images(work, terminal, "default-retry", originals) == baseline,
+            "Retry changed results for the saved recipe")
+
+    # Follow the public release redirect independently of the installer's API
+    # lookup. Keep latest independent of the pinned upgrade regression.
+    with urlopen("https://github.com/wnzai/pixelpatch/releases/latest", timeout=60) as response:
+        latest = response.url.rsplit("/", 1)[-1]
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", latest), f"Unexpected release tag: {latest}")
+    expected = new if latest == NEW else reference(latest, work)
+    print(f"Testing default latest without version or directory arguments: {latest}")
+    install_default(None, expected)
+    verify(latest, expected)
+
+
+def smoke(work):
+    require(platform.machine().lower() in ("amd64", "x86_64"), platform.machine())
+    if WINDOWS:
+        with (work / "groups.csv").open("wb") as output:
+            subprocess.run(["whoami", "/groups", "/fo", "csv"], stdout=output, check=True)
+        groups = (work / "groups.csv").read_bytes().decode(errors="replace")
+        print("Windows integrity SID", [line.split(",")[2] for line in groups.splitlines() if "S-1-16-" in line])
+        require("S-1-16-8192" in groups, "Expected medium-integrity Windows process")
+        admin = subprocess.check_output(["pwsh", "-NoProfile", "-Command",
+            "([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"])
+        require(admin.strip() == b"False", "Administrator token active")
+        print("Windows medium integrity, administrator role disabled")
+    else:
+        require(sys.platform == "linux" and os.geteuid() != 0, "Requires a non-root Linux user")
+        print(f"Linux uid {os.geteuid()}")
+    fresh, upgrade = work / "fresh bin", work / "upgrade bin"
+    new, old = reference(NEW, work), reference(OLD, work)
+    env = install(NEW, fresh, work, new)
+    check_cli(NEW, fresh, env, work)
+    env = install(OLD, upgrade, work, old)
+    check_cli(OLD, upgrade, env, work)
+    originals = {}
+    for name, width, height in [("landscape.png", 160, 96), ("portrait.png", 96, 160)]:
+        run(["pixelpatch", "sample", "-o", name, "--width", str(width), "--height", str(height)], env, work)
+        originals[name] = sha((work / name).read_bytes())
+    run(["pixelpatch", "apply", "-i", "landscape.png", "-o", "initial.png",
+         "--brightness", "0.1", "--save-recipe", "saved.json"], env, work)
+    recipe = (work / "saved.json").read_bytes()
+    require(json.loads(recipe)["version"] == 1, "Expected a version 1 recipe")
+    print(f"Saved v0.4.8 recipe SHA-256 {sha(recipe)}")
+    baseline = process_images(work, env, "before", originals)
+    require(sha((work / "initial.png").read_bytes()) == baseline["landscape.png"], "Recipe replay mismatch")
+    install(NEW, upgrade, work, new, bad_checksum=True)
+    require(sha((upgrade / EXE).read_bytes()) == old[2], "Failed verification changed old binary")
+    check_cli(OLD, upgrade, env, work)
+    print("Bad checksum rejected, original binary still runnable")
+    env = install(NEW, upgrade, work, new)
+    check_cli(NEW, upgrade, env, work)
+    require(process_images(work, env, "after", originals) == baseline, "Upgrade changed image results")
+    require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
+    if WINDOWS and os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+        windows_defaults(work, originals, baseline, old, new)
+        require((work / "saved.json").read_bytes() == recipe, "Default retry changed the saved recipe")
+
+
+def restricted_windows_smoke():
+    # Hosted runners can start elevated. Run the entire test with a filtered
+    # token derived from the current user, without passwords or account changes.
+    import ctypes as c
+    from ctypes import wintypes as w
+    import msvcrt
+
+    class StartupInfo(c.Structure):
+        _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR),
+                    ("title", w.LPWSTR), ("position", w.DWORD * 8), ("show", w.WORD),
+                    ("reserved_size", w.WORD), ("buffer", w.LPVOID), ("handles", w.HANDLE * 3)]
+
+    class ProcessInfo(c.Structure):
+        _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE),
+                    ("pid", w.DWORD), ("tid", w.DWORD)]
+
+    class MandatoryLabel(c.Structure):
+        _fields_ = [("sid", w.LPVOID), ("attributes", w.DWORD)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    security = c.WinDLL("advapi32", use_last_error=True)
+    current, restricted = w.HANDLE(), w.HANDLE()
+    descriptor = w.LPVOID()
+    medium = w.LPVOID()
+    process = ProcessInfo()
+    startup = StartupInfo(cb=c.sizeof(StartupInfo))
+    command = c.create_unicode_buffer(subprocess.list2cmdline(
+        [sys.executable, "-u", str(Path(__file__).resolve()), "--restricted"]))
+    # A directory created by the elevated parent can be unwritable to the
+    # child. Pass only the log handle and let the child create its own paths.
+    log = tempfile.TemporaryFile(mode="w+b")
+    stdin = open(os.devnull, "rb")
+    input_handle = msvcrt.get_osfhandle(stdin.fileno())
+    os.set_handle_inheritable(input_handle, True)
+    handle = msvcrt.get_osfhandle(log.fileno())
+    os.set_handle_inheritable(handle, True)
+    startup.position[7] = 0x100  # STARTF_USESTDHANDLES
+    startup.handles[0] = input_handle
+    startup.handles[1] = startup.handles[2] = handle
+    try:
+        # TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT
+        if not security.OpenProcessToken(w.HANDLE(-1), 0x008B, c.byref(current)):
+            raise c.WinError(c.get_last_error())
+        # LUA_TOKEN creates a limited-user token for the current account.
+        if not security.CreateRestrictedToken(current, 0x4, 0, None, 0, None, 0, None,
+                                              c.byref(restricted)):
+            raise c.WinError(c.get_last_error())
+        # An elevated runner can have an administrators-only default ACL.
+        # Give only the current user and SYSTEM access to new child objects
+        # (including anonymous pipes). This changes only the filtered token.
+        user = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"]).decode()
+        sid = next(csv.reader([user.strip()]))[1]
+        acl = f"D:(A;;GA;;;SY)(A;;GA;;;{sid})"
+        if not security.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                acl, 1, c.byref(descriptor), None):
+            raise c.WinError(c.get_last_error())
+        dacl = w.LPVOID()
+        present, defaulted = w.BOOL(), w.BOOL()
+        if not security.GetSecurityDescriptorDacl(descriptor, c.byref(present),
+                                                  c.byref(dacl), c.byref(defaulted)):
+            raise c.WinError(c.get_last_error())
+        if not security.SetTokenInformation(restricted, 6, c.byref(dacl), c.sizeof(dacl)):
+            raise c.WinError(c.get_last_error())
+        # The runner retains high integrity after filtering. Lower only the
+        # child token to medium and verify its actual SID in smoke().
+        if not security.ConvertStringSidToSidW("S-1-16-8192", c.byref(medium)):
+            raise c.WinError(c.get_last_error())
+        label = MandatoryLabel(medium, 0x20)  # SE_GROUP_INTEGRITY
+        size = c.sizeof(label) + security.GetLengthSid(medium)
+        if not security.SetTokenInformation(restricted, 25, c.byref(label), size):
+            raise c.WinError(c.get_last_error())
+        if not security.CreateProcessAsUserW(restricted, None, command, None, None, True,
+                                            0, None, None, c.byref(startup), c.byref(process)):
+            raise c.WinError(c.get_last_error())
+        handle = w.HANDLE(process.process)
+        if kernel.WaitForSingleObject(handle, 480000) != 0:
+            kernel.TerminateProcess(handle, 1)
+            raise RuntimeError("Restricted smoke test timed out")
+        code = w.DWORD()
+        if not kernel.GetExitCodeProcess(handle, c.byref(code)):
+            raise c.WinError(c.get_last_error())
+        log.seek(0)
+        print(log.read().decode("utf-8", errors="replace"))
+        require(code.value == 0, f"Restricted smoke test exited with {code.value}")
+    finally:
+        if medium:
+            kernel.LocalFree(medium)
+        if descriptor:
+            kernel.LocalFree(descriptor)
+        stdin.close()
+        log.close()
+        for handle in (current, restricted, w.HANDLE(process.thread), w.HANDLE(process.process)):
+            if handle:
+                kernel.CloseHandle(handle)
+
+
+def main():
+    if WINDOWS and sys.argv[1:] != ["--restricted"]:
+        restricted_windows_smoke()
+        return
+    with tempfile.TemporaryDirectory(prefix="pixelpatch-smoke-") as tmp:
+        smoke(Path(tmp))
+
+
+if __name__ == "__main__":
+    main()

@@ -10,6 +10,10 @@
 
   const state = {
     sourceBlob: null,
+    sourceRequest: null,
+    recoveryRecipe: null,
+    editorText: "",
+    savedDrafts: [],
     sourceName: "sample",
     sourceFilename: "sample.png",
     sourceUrl: null,
@@ -24,7 +28,7 @@
     recipe: initialRecipe(),
     history: [
       {
-        label: "Initial (Original)",
+        label: message("Initial (Original)"),
         timestamp: new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" }),
         recipe: initialRecipe(),
         presetId: null,
@@ -41,6 +45,9 @@
     historyCommitTimer: null,
     processAbortController: null,
     processSeq: 0,
+    importSeq: 0,
+    pendingEdit: null,
+    processStatus: "READY",
     lastReport: null,
     lastPackData: null,
     lastPackFilter: "all",
@@ -81,6 +88,7 @@
     emptyBatchBtn: document.getElementById("emptyBatchBtn"),
     exportFormat: document.getElementById("exportFormat"),
     exportBtn: document.getElementById("exportBtn"),
+    studioLanguageBtn: document.getElementById("studioLanguageBtn"),
     studioThemeBtn: document.getElementById("studioThemeBtn"),
     studioThemeLabel: document.getElementById("studioThemeLabel"),
     studioThemeIcon: document.getElementById("studioThemeIcon"),
@@ -103,6 +111,8 @@
     pipelineCountMeta: document.getElementById("pipelineCountMeta"),
     resetRecipeBtn: document.getElementById("resetRecipeBtn"),
     recipeJsonArea: document.getElementById("recipeJsonArea"),
+    restoreRecipeBtn: document.getElementById("restoreRecipeBtn"),
+    savedDrafts: document.getElementById("savedDrafts"),
     applyJsonBtn: document.getElementById("applyJsonBtn"),
     copyJsonBtn: document.getElementById("copyJsonBtn"),
     loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
@@ -194,12 +204,101 @@
     valSharpen: document.getElementById("valSharpen"),
   };
 
+  const LANGUAGE_KEY = "pixelpatch_studio_language";
+  let language = initialLanguage();
+
+  function initialLanguage() {
+    try {
+      const saved = localStorage.getItem(LANGUAGE_KEY);
+      if (saved === "zh-CN" || saved === "en") return saved;
+    } catch {
+      // The browser may block storage in a private session.
+    }
+    return /^zh(?:-|$)/i.test(navigator.languages?.[0] || navigator.language) ? "zh-CN" : "en";
+  }
+
+  function t(key, ...args) {
+    const template = language === "zh-CN" && Object.hasOwn(zh, key) ? zh[key] : key;
+    if (!args.length) return template;
+    return template.replace(/\{(\d+)\}/g, (_, index) => args[index]);
+  }
+
+  // Keep parameters with the message so the same event can be displayed again
+  // in another language without parsing filenames, prompts or recipe JSON.
+  function message(key, ...args) {
+    return () => t(key, ...args.map(arg => typeof arg === "function" ? arg() : arg));
+  }
+
+  // Capture only the original UI labels. Text nodes keep their surrounding
+  // controls, icons, keyboard shortcuts and nested counters intact.
+  const staticLabels = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    const key = node.data.trim();
+    if (Object.hasOwn(zh, key) && !node.parentElement.closest("code, kbd, output, script, svg")) {
+      staticLabels.push(() => { node.data = node.data.replace(node.data.trim(), () => t(key)); });
+    }
+  }
+  for (const el of document.querySelectorAll("[aria-label], [title], [alt], [placeholder]")) {
+    for (const attr of ["aria-label", "title", "alt", "placeholder"]) {
+      const key = el.getAttribute(attr);
+      if (Object.hasOwn(zh, key)) staticLabels.push(() => el.setAttribute(attr, t(key)));
+    }
+  }
+
+  function renderLanguage() {
+    const chinese = language === "zh-CN";
+    document.documentElement.lang = language;
+    document.title = t("PixelPatch — Local Deterministic Image Studio");
+    els.studioLanguageBtn.lang = chinese ? "en" : "zh-CN";
+    els.studioLanguageBtn.textContent = chinese ? "English" : "中文";
+    els.studioLanguageBtn.setAttribute("aria-label", chinese ? "切换到英文" : "Switch to Chinese");
+    els.dropStage.dataset.dropLabel = t("Drop image to open locally (zero upload)");
+    staticLabels.forEach(update => update());
+    renderThemeLabels();
+    renderProcessStatus();
+    renderHistory();
+    renderDrafts();
+    renderPresets();
+    renderPipeline();
+    renderExportTemplates();
+    renderAuditProfiles();
+    renderQueues();
+    renderPackVariants();
+    renderBatchItems();
+    renderStandaloneAudit();
+    if (state.lastReport) renderReport(state.lastReport);
+    if (state.pendingSuggestion) renderSuggestion();
+    if (state.error) els.errorBannerText.textContent = state.error();
+    if (state.toast) els.toast.textContent = state.toast();
+    for (const entry of els.activityLog.children) entry.textContent = entry.renderMessage();
+    for (const button of busyButtons.keys()) renderBusyButton(button);
+    for (const option of els.ctrlAspect.querySelectorAll("[data-custom]")) {
+      option.textContent = t("{0} Custom", option.value);
+    }
+  }
+
+  const busyButtons = new Map();
+
+  function renderBusyButton(button) {
+    const labels = busyButtons.get(button);
+    button.textContent = t(labels.running || labels.ready);
+  }
+
+  function setBusy(button, ready, running) {
+    button.disabled = !!running;
+    busyButtons.set(button, { ready, running });
+    renderBusyButton(button);
+  }
+
   function nowTs() {
     return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
   function showToast(msg) {
-    els.toast.textContent = msg;
+    state.toast = msg;
+    els.toast.textContent = msg();
     els.toast.classList.remove("hidden");
     clearTimeout(showToast._t);
     showToast._t = setTimeout(() => els.toast.classList.add("hidden"), 2400);
@@ -214,19 +313,58 @@
     return /(^|: )(Failed to fetch|Load failed|NetworkError when attempting to fetch)/i.test(String(msg || ""));
   }
 
+  function errorText(raw) {
+    if (isNetworkFailure(raw)) return t(SERVER_GONE_MESSAGE);
+    const crop = raw.match(/^invalid crop rectangle \((\d+), (\d+), (\d+)x(\d+)\) for (\d+)x(\d+) image$/);
+    if (crop) {
+      return t("Invalid crop rectangle ({0}, {1}, {2}x{3}) for {4}x{5} image", ...crop.slice(1));
+    }
+    if (language === "en") return raw;
+    if (raw.startsWith("invalid parameter `crop`")) return t("Crop width and height must be positive.");
+    if (raw.startsWith("invalid parameter `center_crop`")) return t("Crop aspect ratio must be positive.");
+    const budget = raw.match(/cannot encode even a 1x1 image within (\d+) bytes/);
+    if (budget) return t("Even a 1×1 image exceeds the {0} byte limit.", budget[1]);
+    const upload = raw.match(/upload exceeds maximum allowed size \((\d+) MiB\)/);
+    if (upload) return t("Upload exceeds the {0} MiB limit.", upload[1]);
+    if (raw.startsWith("invalid recipe: recipe must be")) return t("Invalid recipe: expected a JSON object.");
+    if (raw.startsWith("invalid recipe: recipe cannot")) return t("A recipe can contain at most 64 operations.");
+    const version = raw.match(/unsupported recipe version (\d+)/);
+    if (version) return t("Unsupported recipe version {0}; expected 1.", version[1]);
+    const location = raw.match(/at line (\d+) column (\d+)/);
+    if (location) return t("Invalid JSON at line {0}, column {1}.", location[1], location[2]);
+    const range = raw.match(/invalid parameter `(.+?)`: expected .* in \[(.*), (.*)\], got (.*)/);
+    if (range) return t("Invalid parameter {0}: expected {1}–{2}, got {3}.", ...range.slice(1));
+    if (raw.startsWith("invalid resize target")) return t("Invalid resize target");
+    if (raw.startsWith("image decode/encode error")) return t("Image decode/encode error");
+    if (raw.startsWith("invalid parameter `input`")) return t("Invalid input image");
+    if (raw.startsWith("JSON error:")) return t("Invalid recipe JSON");
+    return t(raw);
+  }
+
+  function warningText(raw) {
+    const animated = raw.match(/^Animated (\w+) input detected/);
+    return animated
+      ? t("Animated {0} input detected; only the first frame was processed as a static image.", animated[1])
+      : t(raw);
+  }
+
   function showError(msg) {
-    els.errorBannerText.textContent = isNetworkFailure(msg) ? SERVER_GONE_MESSAGE : msg;
+    state.error = typeof msg === "function" ? msg : () => errorText(msg);
+    els.errorBannerText.textContent = state.error();
     els.errorBanner.classList.remove("hidden");
   }
 
   function clearError() {
     els.errorBanner.classList.add("hidden");
+    state.error = null;
     els.errorBannerText.textContent = "";
   }
 
   function logActivity(text) {
     const li = document.createElement("li");
-    li.textContent = `[${nowTs()}] ${text}`;
+    const time = nowTs();
+    li.renderMessage = () => `[${time}] ${text()}`;
+    li.textContent = li.renderMessage();
     els.activityLog.prepend(li);
     while (els.activityLog.children.length > 25) {
       els.activityLog.removeChild(els.activityLog.lastChild);
@@ -274,8 +412,14 @@
   }
 
   function jumpHistory(index) {
+    if (state.pendingEdit && index === state.historyIndex - 1) {
+      cancelProcess();
+      syncControlsFromRecipe();
+      renderHistory();
+      return;
+    }
     if (state.historyCommitTimer !== null && index === state.historyIndex - 1) {
-      commitControlHistory("Adjust parameters");
+      commitControlHistory(message("Adjust parameters"));
       index = state.historyIndex - 1;
     }
     if (index < 0 || index >= state.history.length) return;
@@ -293,7 +437,8 @@
     renderPresets();
     syncControlsFromRecipe();
     renderPipeline();
-    logActivity(`History -> Step ${index + 1}/${state.history.length}: ${entry.label}`);
+    syncJson();
+    logActivity(message("History → Step {0}/{1}: {2}", index + 1, state.history.length, entry.label));
     scheduleProcess(true);
   }
 
@@ -301,16 +446,18 @@
     const total = state.history.length;
     const step = state.historyIndex + 1;
     const canUndo = state.historyIndex > 0;
-    const canRedo = state.historyIndex < total - 1;
+    const pending = state.historyCommitTimer !== null || state.pendingEdit;
+    const canRedo = state.historyIndex < total - 1 && !pending;
 
-    els.undoBtn.disabled = !canUndo;
+    els.undoBtn.disabled = !canUndo && !pending;
     els.redoBtn.disabled = !canRedo;
-    els.panelUndoBtn.disabled = !canUndo;
+    els.panelUndoBtn.disabled = !canUndo && !pending;
     els.panelRedoBtn.disabled = !canRedo;
     els.historyCounter.textContent = `${step}/${total}`;
     els.historyTabCount.textContent = `${step}/${total}`;
-    els.historyTabCount.title = `Step ${step} of ${total}`;
-    els.historyStatusMeta.textContent = `Step ${step}/${total}${canUndo ? ` · ${state.historyIndex} undoable` : ""}`;
+    els.historyTabCount.title = t("Step {0} of {1}", step, total);
+    els.historyStatusMeta.textContent = t("Step {0}/{1}", step, total) +
+      (canUndo ? " · " + t("{0} undoable", state.historyIndex) : "");
 
     els.historyList.innerHTML = "";
     state.history.forEach((entry, idx) => {
@@ -323,8 +470,8 @@
       }
       const opCount = (entry.recipe.operations || []).length;
       btn.innerHTML = `
-        <span>${idx + 1}. ${escapeHtml(entry.label)}</span>
-        <span class="history-entry-meta">${opCount} ops · ${entry.timestamp}</span>
+        <span>${idx + 1}. ${escapeHtml(entry.label())}</span>
+        <span class="history-entry-meta">${t("{0} ops", opCount)} · ${entry.timestamp}</span>
       `;
       btn.addEventListener("click", () => jumpHistory(idx));
       li.appendChild(btn);
@@ -359,6 +506,10 @@
   async function init() {
     const params = new URLSearchParams(window.location.search);
     applyTheme(resolveTheme(params.get("theme")));
+    renderLanguage();
+    bindEvents();
+    syncControlsFromRecipe();
+    syncJson();
     // Without a saved choice, keep following the system setting live.
     if (systemDark.addEventListener) {
       systemDark.addEventListener("change", () => {
@@ -395,21 +546,17 @@
       showError("Failed to connect to local PixelPatch server.");
     }
 
-    bindEvents();
-    syncControlsFromRecipe();
-    renderPipeline();
-    renderHistory();
 
-    if (params.get("demo") === "1") {
-      await loadSampleImage();
+    if (params.get("demo") === "1" && await loadSampleImage()) {
       const prod = state.presets.find((p) => p.id === "clean-product");
       if (prod) {
         state.activePresetId = prod.id;
         state.recipe = structuredClone(prod.recipe);
-        pushHistory(`Preset: ${prod.label}`, state.recipe, prod.id);
+        pushHistory(message("Preset: {0}", () => t(prod.label)), state.recipe, prod.id);
         renderPresets();
         syncControlsFromRecipe();
         renderPipeline();
+        syncJson();
         await runProcess();
       }
       if (params.get("suggest") === "1") {
@@ -458,15 +605,32 @@
   function applyTheme(theme) {
     const isDark = theme === "dark";
     document.documentElement.setAttribute("data-theme", theme);
-    els.studioThemeLabel.textContent = isDark ? "Light" : "Dark";
+    renderThemeLabels();
     els.studioThemeBtn.setAttribute("aria-pressed", isDark ? "true" : "false");
-    els.studioThemeBtn.setAttribute("aria-label", isDark ? "Switch to light mode" : "Switch to dark mode");
     els.studioThemeIcon.innerHTML = isDark
       ? '<circle cx="8" cy="8" r="3" stroke="currentColor" stroke-width="1.4" /><path d="M8 1.75V3.1M8 12.9V14.25M1.75 8H3.1M12.9 8H14.25M3.6 3.6L4.55 4.55M11.45 11.45L12.4 12.4M12.4 3.6L11.45 4.55M4.55 11.45L3.6 12.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />'
       : '<path d="M13.3 9.7A5.6 5.6 0 0 1 6.3 2.7a5.7 5.7 0 1 0 7 7Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />';
   }
 
+  function renderThemeLabels() {
+    const isDark = document.documentElement.dataset.theme === "dark";
+    const label = t(isDark ? "Switch to light mode" : "Switch to dark mode");
+    els.studioThemeLabel.textContent = t(isDark ? "Light" : "Dark");
+    els.studioThemeBtn.setAttribute("aria-label", label);
+    els.studioThemeBtn.title = label;
+  }
+
   function bindEvents() {
+    els.studioLanguageBtn.addEventListener("click", () => {
+      language = language === "en" ? "zh-CN" : "en";
+      renderLanguage();
+      try {
+        localStorage.setItem(LANGUAGE_KEY, language);
+      } catch {
+        // Keep the current page usable even when storage is blocked.
+      }
+    });
+
     els.studioThemeBtn.addEventListener("click", () => {
       const next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
       applyTheme(next);
@@ -564,7 +728,7 @@
       }
       const ext = (imageFile.type.split("/")[1] || "png").replace("jpeg", "jpg");
       const name = imageFile.name && imageFile.name.trim() ? imageFile.name : `pasted-image.${ext}`;
-      loadImageFile(imageFile, name, "Pasted image from clipboard");
+      loadImageFile(imageFile, name, message("Pasted image from clipboard"));
     });
 
     // Global keyboard shortcuts: Escape, Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
@@ -667,32 +831,47 @@
       e.preventDefault();
       const prompt = els.intentInput.value.trim();
       if (!prompt) {
-        showToast("Enter a repair intent first (EN or 中文).");
+        showToast(message("Enter a repair intent first (EN or 中文)."));
         return;
       }
       await requestSuggestion(prompt);
     });
 
-    els.applySuggestionBtn.addEventListener("click", () => {
+    els.applySuggestionBtn.addEventListener("click", async () => {
       if (!state.pendingSuggestion) return;
       const suggestion = state.pendingSuggestion;
+      if (hasPixelCrop(suggestion.recipe)) {
+        const revision = state.processSeq;
+        if (!state.sourceBlob) {
+          showError("Load an image before applying a pixel crop.");
+          return;
+        }
+        try {
+          await processRecipe(suggestion.recipe);
+        } catch (err) {
+          if (revision === state.processSeq && suggestion === state.pendingSuggestion) showError(err.message);
+          return;
+        }
+        if (revision !== state.processSeq || suggestion !== state.pendingSuggestion) return;
+      }
       state.recipe = structuredClone(suggestion.recipe);
       state.activePresetId = null;
       els.ctrlTargetKb.value = suggestion.suggested_target_kb ?? "";
       if (suggestion.suggested_format && ["png", "jpeg", "webp"].includes(suggestion.suggested_format)) {
         els.exportFormat.value = suggestion.suggested_format;
       }
-      const label = `Suggestion: ${suggestion.prompt.slice(0, 28) || "Recipe"}`;
+      const label = message("Suggestion: {0}", suggestion.prompt.slice(0, 28));
       els.suggestionBox.classList.add("hidden");
       state.pendingSuggestion = null;
       pushHistory(label, state.recipe, null);
       renderPresets();
       syncControlsFromRecipe();
       renderPipeline();
+      syncJson();
       logActivity(
         suggestion.suggested_target_kb
-          ? `Applied suggested recipe (target <= ${suggestion.suggested_target_kb} KB)`
-          : "Applied suggested recipe"
+          ? message("Applied suggested recipe (target <= {0} KB)", suggestion.suggested_target_kb)
+          : message("Applied suggested recipe")
       );
       scheduleProcess(true);
     });
@@ -703,35 +882,15 @@
     });
 
     // Recipe JSON Validate/Apply + Save/Load file
-    els.applyJsonBtn.addEventListener("click", async () => {
-      try {
-        const res = await fetch("/api/recipe/validate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: els.recipeJsonArea.value,
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Invalid recipe JSON");
-        clearError();
-        state.recipe = data.recipe;
-        state.activePresetId = null;
-        pushHistory("Applied Custom JSON", state.recipe, null);
-        renderPresets();
-        syncControlsFromRecipe();
-        renderPipeline();
-        scheduleProcess(true);
-        showToast("Validated & applied JSON recipe");
-      } catch (err) {
-        showError(`Recipe JSON error: ${err.message}`);
-      }
-    });
-
+    els.recipeJsonArea.addEventListener("input", () => { state.importSeq++; });
+    els.restoreRecipeBtn.addEventListener("click", () => restoreText(state.recoveryRecipe));
+    els.applyJsonBtn.addEventListener("click", () => importRecipe(els.recipeJsonArea.value));
     els.copyJsonBtn.addEventListener("click", async () => {
       try {
         await navigator.clipboard.writeText(JSON.stringify(state.recipe, null, 2));
-        showToast("Recipe JSON copied");
+        showToast(message("Recipe JSON copied"));
       } catch {
-        showToast("Copy failed");
+        showToast(message("Copy failed"));
       }
     });
 
@@ -746,36 +905,15 @@
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      logActivity(`Saved recipe JSON (${a.download})`);
-      showToast(`Saved ${a.download}`);
+      logActivity(message("Saved recipe JSON ({0})", a.download));
+      showToast(message("Saved {0}", a.download));
     });
 
     els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
-    els.recipeFileInput.addEventListener("change", async (e) => {
+    els.recipeFileInput.addEventListener("change", (e) => {
       const file = e.target.files?.[0];
       e.target.value = "";
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const res = await fetch("/api/recipe/validate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: text,
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || "Invalid recipe file");
-        clearError();
-        state.recipe = data.recipe;
-        state.activePresetId = null;
-        pushHistory(`Loaded: ${file.name}`, state.recipe, null);
-        renderPresets();
-        syncControlsFromRecipe();
-        renderPipeline();
-        scheduleProcess(true);
-        showToast(`Loaded recipe ${file.name}`);
-      } catch (err) {
-        showError(`Failed to load recipe ${file.name}: ${err.message}`);
-      }
+      if (file) importRecipe(file);
     });
 
     els.resetRecipeBtn.addEventListener("click", () => {
@@ -785,11 +923,12 @@
       state.recipe = initialRecipe();
       els.ctrlTargetKb.value = "";
       els.ctrlJpegQuality.value = "90";
-      pushHistory("Reset to Original", state.recipe, null);
+      pushHistory(message("Reset to Original"), state.recipe, null);
       renderPresets();
       syncControlsFromRecipe();
       renderPipeline();
-      logActivity("Reset recipe pipeline");
+      syncJson();
+      logActivity(message("Reset recipe pipeline"));
       scheduleProcess(true);
     });
 
@@ -829,17 +968,17 @@
     ];
     controlEls.forEach((ctrl) => {
       ctrl.addEventListener("input", onControlsChanged);
-      ctrl.addEventListener("change", () => commitControlHistory("Adjust parameters"));
+      ctrl.addEventListener("change", () => commitControlHistory(message("Adjust parameters")));
     });
 
     const commitExportSettings = () => {
-      pushHistory("Export settings", state.recipe, state.activePresetId);
-      scheduleProcess(true);
+      pushHistory(message("Export settings"), state.recipe, state.activePresetId);
+      scheduleProcess(true, state.pendingEdit);
     };
     els.exportFormat.addEventListener("change", commitExportSettings);
-    els.ctrlTargetKb.addEventListener("input", () => scheduleProcess(false));
+    els.ctrlTargetKb.addEventListener("input", () => scheduleProcess(false, state.pendingEdit));
     els.ctrlTargetKb.addEventListener("change", commitExportSettings);
-    els.ctrlJpegQuality.addEventListener("input", () => scheduleProcess(false));
+    els.ctrlJpegQuality.addEventListener("input", () => scheduleProcess(false, state.pendingEdit));
     els.ctrlJpegQuality.addEventListener("change", commitExportSettings);
     els.exportBtn.addEventListener("click", exportImage);
 
@@ -899,14 +1038,10 @@
       const files = Array.from(e.target.files || []);
       e.target.value = "";
       if (files.length > 0) {
-        const truncated = files.length > 24;
         state.auditFiles = files.slice(0, 24);
-        els.auditQueueInfo.textContent = truncated
-          ? `Selected first 24 of ${files.length} files for read-only audit (web limit: 24; use CLI for larger folders): ${state.auditFiles.map((f) => f.name).join(", ")}`
-          : `Selected ${state.auditFiles.length} local file(s) for read-only audit: ${state.auditFiles.map((f) => f.name).join(", ")}`;
-        if (truncated) {
-          showToast(`Selected first 24 of ${files.length} files (web limit: 24)`);
-        }
+        state.auditTotal = files.length;
+        renderQueues();
+        notifyTruncation(files.length);
         els.runStandaloneAuditBtn.disabled = false;
       }
     });
@@ -918,6 +1053,61 @@
     });
   }
 
+  async function importRecipe(input) {
+    const file = typeof input === "string" ? null : input;
+    const seq = ++state.importSeq;
+    const revision = state.processSeq;
+    const draft = els.recipeJsonArea.value;
+    const current = () => seq === state.importSeq && revision === state.processSeq &&
+      draft === els.recipeJsonArea.value;
+    clearError();
+    els.toast.classList.add("hidden");
+    try {
+      const text = file ? await file.text() : input;
+      const res = await fetch("/api/recipe/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: text,
+      });
+      const data = await res.json();
+      if (!current()) return;
+      if (!res.ok) throw new Error(data.error || "Invalid recipe JSON");
+
+      // Schema validation cannot check a crop against the image produced by
+      // preceding operations. Use the actual Rust result as the preview and
+      // only commit after the entire pipeline succeeds.
+      const recipe = data.recipe;
+      if (!state.sourceBlob && hasPixelCrop(recipe)) {
+        throw new Error("Load an image before applying a pixel crop.");
+      }
+      const preview = state.sourceBlob ? await processRecipe(recipe) : null;
+      if (!current()) return;
+      cancelProcess();
+      commitRecipe(recipe, file ? message("Loaded: {0}", file.name) : message("Applied Custom JSON"));
+      if (preview) displayPreview(preview);
+      showToast(file ? message("Loaded recipe {0}", file.name) : message("Validated & applied JSON recipe"));
+    } catch (err) {
+      if (!current()) return;
+      const detail = () => errorText(err.message);
+      showError(file ? message("Failed to load recipe {0}: {1}", file.name, detail)
+        : message("Recipe JSON error: {0}", detail));
+    }
+  }
+
+  function hasPixelCrop(recipe) {
+    return recipe.operations.some(op => op.op === "crop");
+  }
+
+  function commitRecipe(recipe, label) {
+    state.recipe = recipe;
+    state.activePresetId = null;
+    pushHistory(label, recipe);
+    renderPresets();
+    syncControlsFromRecipe();
+    renderPipeline();
+    syncJson();
+  }
+
   function renderPresets() {
     els.presetList.innerHTML = "";
     state.presets.forEach((preset) => {
@@ -926,19 +1116,20 @@
       btn.className = `preset-item${state.activePresetId === preset.id ? " active" : ""}`;
       btn.innerHTML = `
         <div class="preset-top">
-          <span class="preset-title">${escapeHtml(preset.label)}</span>
-          <span class="preset-cat">${escapeHtml(preset.category)}</span>
+          <span class="preset-title">${escapeHtml(t(preset.label))}</span>
+          <span class="preset-cat">${escapeHtml(t(preset.category))}</span>
         </div>
-        <div class="preset-desc">${escapeHtml(preset.summary)}</div>
+        <div class="preset-desc">${escapeHtml(t(preset.summary))}</div>
       `;
       btn.addEventListener("click", () => {
         state.activePresetId = preset.id;
         state.recipe = structuredClone(preset.recipe);
-        pushHistory(`Preset: ${preset.label}`, state.recipe, preset.id);
+        pushHistory(message("Preset: {0}", () => t(preset.label)), state.recipe, preset.id);
         renderPresets();
         syncControlsFromRecipe();
         renderPipeline();
-        logActivity(`Applied preset: ${preset.label}`);
+        syncJson();
+        logActivity(message("Applied preset: {0}", () => t(preset.label)));
         scheduleProcess(true);
       });
       els.presetList.appendChild(btn);
@@ -946,13 +1137,15 @@
   }
 
   function renderExportTemplates() {
+    const selected = els.exportTemplateSelect.value;
     els.exportTemplateSelect.innerHTML = "";
     state.exportTemplates.forEach((tpl) => {
       const opt = document.createElement("option");
       opt.value = tpl.id;
-      opt.textContent = `${tpl.label} (${tpl.variants.length} sizes)`;
+      opt.textContent = t("{0} ({1} sizes)", t(tpl.label), tpl.variants.length);
       els.exportTemplateSelect.appendChild(opt);
     });
+    if (selected) els.exportTemplateSelect.value = selected;
     updateTemplateSummary();
   }
 
@@ -960,17 +1153,19 @@
     const id = els.exportTemplateSelect.value;
     const tpl = state.exportTemplates.find((t) => t.id === id);
     if (!tpl) return;
-    els.exportTemplateSummary.textContent = `${tpl.summary} Variants: ${tpl.variants.map((v) => v.label).join(" · ")}`;
+    els.exportTemplateSummary.textContent = t("{0} Variants: {1}", t(tpl.summary), tpl.variants.map(v => t(v.label)).join(" · "));
   }
 
   function renderAuditProfiles() {
+    const selected = els.auditProfileSelect.value;
     els.auditProfileSelect.innerHTML = "";
     state.auditProfiles.forEach((prof) => {
       const opt = document.createElement("option");
       opt.value = prof.id;
-      opt.textContent = prof.label;
+      opt.textContent = t(prof.label);
       els.auditProfileSelect.appendChild(opt);
     });
+    if (selected) els.auditProfileSelect.value = selected;
     updateAuditProfileSummary();
   }
 
@@ -983,26 +1178,26 @@
     const customKb = maxKbRaw !== "" ? Number(maxKbRaw) : NaN;
     const hasCustomKb = Number.isInteger(customKb) && customKb >= 1 && customKb <= 50000;
     const budgetText = hasCustomKb
-      ? `budget ≤${customKb} KB (override)`
+      ? t("budget ≤{0} KB (override)", customKb)
       : pol.max_bytes
-        ? `budget ≤${Math.round(pol.max_bytes / 1024)} KB`
-        : "no byte cap";
+        ? t("budget ≤{0} KB", Math.round(pol.max_bytes / 1024))
+        : t("no byte cap");
     const dimsText =
       pol.min_width && pol.min_height
-        ? `min ${pol.min_width}×${pol.min_height}px`
+        ? t("min {0}×{1}px", pol.min_width, pol.min_height)
         : pol.min_width
-          ? `min ${pol.min_width}px width`
+          ? t("min {0}px width", pol.min_width)
           : pol.min_height
-            ? `min ${pol.min_height}px height`
-            : "any dims";
+            ? t("min {0}px height", pol.min_height)
+            : t("any dims");
     const rules = [
-      `max upscale ${pol.max_upscale_ratio.toFixed(2)}×`,
+      t("max upscale {0}×", pol.max_upscale_ratio.toFixed(2)),
       budgetText,
       dimsText,
-      ...(pol.require_alpha_preserved ? ["alpha preserved"] : []),
-      pol.require_metadata_stripped ? "EXIF strip required" : "metadata optional",
+      ...(pol.require_alpha_preserved ? [t("alpha preserved")] : []),
+      pol.require_metadata_stripped ? t("EXIF strip required") : t("metadata optional"),
     ];
-    els.auditProfileSummary.textContent = `${prof.summary} Active gates: ${rules.join(" · ")}.`;
+    els.auditProfileSummary.textContent = t("{0} Active gates: {1}.", t(prof.summary), rules.join(" · "));
   }
 
   function appendAuditParams(form) {
@@ -1065,85 +1260,90 @@
       state.pendingSuggestion = suggestion;
       clearError();
 
-      const hints = suggestion.unsupported_hints || [];
-      const hintsCombined = hints.join(" ").trim();
-      const rawRationale = (suggestion.rationale || "").trim();
-      const displayRationale =
-        hints.length > 0 && rawRationale === hintsCombined
-          ? "Request includes unsupported capabilities; see details below."
-          : rawRationale;
-
-      els.suggestionSource.textContent = `${suggestion.source} · ${Math.round(suggestion.confidence * 100)}%`;
-      els.suggestionRationale.textContent = displayRationale;
-      els.suggestionTags.innerHTML = "";
-      (suggestion.recipe.operations || []).forEach((op) => {
-        const span = document.createElement("span");
-        span.className = "tag";
-        span.textContent = formatOpLabel(op);
-        els.suggestionTags.appendChild(span);
-      });
-      if (suggestion.suggested_target_kb) {
-        const span = document.createElement("span");
-        span.className = "tag";
-        const fmt = (suggestion.suggested_format || "jpeg").toUpperCase();
-        span.textContent = `target <= ${suggestion.suggested_target_kb} KB (${fmt})`;
-        els.suggestionTags.appendChild(span);
-      }
-
-      if (hints.length > 0) {
-        els.suggestionHints.textContent = hintsCombined;
-        els.suggestionHints.classList.remove("hidden");
-      } else {
-        els.suggestionHints.textContent = "";
-        els.suggestionHints.classList.add("hidden");
-      }
-
-      const nothingApplicable =
-        (suggestion.recipe.operations || []).length === 0 &&
-        !suggestion.suggested_target_kb &&
-        (suggestion.matched_intents || []).length === 0 &&
-        hints.length > 0;
-      els.applySuggestionBtn.disabled = nothingApplicable;
-      els.applySuggestionBtn.textContent = nothingApplicable ? "Unsupported" : "Apply Suggestion";
-
-      if (suggestion.fallback_reason) {
-        els.suggestionFallback.textContent = suggestion.fallback_reason;
-        els.suggestionFallback.classList.remove("hidden");
-      } else {
-        els.suggestionFallback.classList.add("hidden");
-      }
-
+      renderSuggestion();
       els.suggestionBox.classList.remove("hidden");
-      logActivity(`Suggested recipe (${suggestion.source}) — unapplied`);
+      logActivity(message("Suggested recipe ({0}) — unapplied", () => t(suggestion.source)));
     } catch (err) {
-      if (seq === state.suggestionSeq) showError(err.message || "Failed to suggest recipe");
+      if (seq === state.suggestionSeq) showError(err.message || "Suggestion request failed");
     }
   }
 
-  async function loadSampleImage() {
-    try {
-      const res = await fetch("/api/sample");
-      if (!res.ok) throw new Error("Failed to load sample");
-      const blob = await res.blob();
-      clearError();
-      const ok = await setSourceImage(blob, "pixelpatch-studio-sample.png");
-      if (ok) {
-        logActivity("Loaded deterministic studio sample PNG");
-      }
-    } catch (err) {
-      showError(err.message);
+  function suggestionText(raw) {
+    if (Object.hasOwn(zh, raw)) return t(raw);
+    // The offline parser chooses its hints by prompt language. Reuse the
+    // paired translations when the Studio language differs from the prompt.
+    const english = Object.keys(zh).find(key => zh[key] === raw);
+    return english ? t(english) : raw;
+  }
+
+  function renderSuggestion() {
+    const suggestion = state.pendingSuggestion;
+    const hints = suggestion.unsupported_hints || [];
+    const intents = suggestion.matched_intents || [];
+    const ops = suggestion.recipe.operations || [];
+    const source = t(suggestion.source);
+    els.suggestionSource.textContent = `${source} · ${Math.round(suggestion.confidence * 100)}%`;
+    let rationale = suggestionText(suggestion.rationale);
+    if (language === "zh-CN" && suggestion.source === "offline_rules" && intents.length) {
+      const matches = intents.map(intent => {
+        const aspect = intent.match(/^crop_(\d+)_(\d+)$/);
+        return aspect ? t("{0}:{1} crop", ...aspect.slice(1)) : t(intent);
+      });
+      rationale = t("Offline rule match: {0}.", matches.join("、"));
+    } else if (suggestion.source === "openai_compatible") {
+      const model = suggestion.rationale.match(/`([^`]+)`/);
+      if (model) rationale = t("Suggested via OpenAI-compatible model `{0}` (text-only; zero pixels uploaded).", model[1]);
     }
+    els.suggestionRationale.textContent = rationale;
+    els.suggestionTags.innerHTML = "";
+    const tags = ops.map(formatOpLabel);
+    if (suggestion.suggested_target_kb) {
+      const fmt = (suggestion.suggested_format || "jpeg").toUpperCase();
+      tags.push(t("target <= {0} KB ({1})", suggestion.suggested_target_kb, fmt));
+    }
+    for (const label of tags) {
+      const span = document.createElement("span");
+      span.className = "tag";
+      span.textContent = label;
+      els.suggestionTags.appendChild(span);
+    }
+    els.suggestionHints.textContent = hints.map(suggestionText).join(" ");
+    els.suggestionHints.classList.toggle("hidden", !hints.length);
+    const unsupported = !tags.length && !intents.length && hints.length > 0;
+    els.applySuggestionBtn.disabled = unsupported;
+    els.applySuggestionBtn.textContent = t(unsupported ? "Unsupported" : "Apply Suggestion");
+    els.suggestionFallback.textContent = suggestion.fallback_reason
+      ? t("External endpoint unavailable; fell back to offline rules.") : "";
+    els.suggestionFallback.classList.toggle("hidden", !suggestion.fallback_reason);
+  }
+
+  function loadSampleImage() {
+    return loadImageFile(null, "pixelpatch-studio-sample.png");
   }
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
-    const filename = displayName || file.name || "image.png";
-    const ok = await setSourceImage(file, filename);
-    if (ok) {
-      clearError();
-      logActivity(`Opened local file: ${filename} (${formatBytes(file.size)})`);
-      if (toastMessage) {
-        showToast(toastMessage);
+    state.sourceRequest?.abort();
+    const request = new AbortController();
+    state.sourceRequest = request;
+    const filename = displayName || file?.name || "image.png";
+    try {
+      let blob = file;
+      if (!blob) {
+        const res = await fetch("/api/sample", { signal: request.signal });
+        if (!res.ok) throw new Error("Failed to load sample");
+        blob = await res.blob();
       }
+      if (request.signal.aborted) return false;
+      if (!await setSourceImage(blob, filename, request.signal)) return false;
+      logActivity(file ? message("Opened local file: {0} ({1})", filename, formatBytes(file.size))
+        : message("Loaded deterministic studio sample PNG"));
+      if (toastMessage) showToast(toastMessage);
+      return true;
+    } catch (err) {
+      if (!request.signal.aborted) showError(err.message);
+      return false;
+    } finally {
+      if (state.sourceRequest === request) state.sourceRequest = null;
     }
   }
 
@@ -1157,67 +1357,132 @@
     return null;
   }
 
-  async function setSourceImage(blob, filename) {
+  async function setSourceImage(blob, filename, signal) {
     const cameraFormat = unsupportedCameraFormat(blob, filename);
     if (cameraFormat) {
       showError(
-        `${filename}: ${cameraFormat} images are not supported. Convert it to JPEG first (macOS: sips -s format jpeg in.heic --out in.jpg), or set iPhone Settings > Camera > Formats to Most Compatible.`
+        message("{0}: {1} images are not supported. Convert it to JPEG first (macOS: sips -s format jpeg in.heic --out in.jpg), or set iPhone Settings > Camera > Formats to Most Compatible.", filename, cameraFormat)
       );
       return false;
     }
     const tempUrl = URL.createObjectURL(blob);
-    let dims;
     try {
-      dims = await new Promise((resolve, reject) => {
-        const probe = new Image();
-        probe.onload = () => {
-          if (probe.naturalWidth > 0 && probe.naturalHeight > 0) {
-            resolve({ width: probe.naturalWidth, height: probe.naturalHeight });
-          } else {
-            reject(new Error(`Unsupported or corrupted image file: ${filename}`));
-          }
-        };
-        probe.onerror = () => reject(new Error(`Unsupported or corrupted image file: ${filename}`));
-        probe.src = tempUrl;
-      });
-    } catch (err) {
-      URL.revokeObjectURL(tempUrl);
-      showError(err.message || "Unsupported or corrupted image file");
-      return false;
-    }
+      const probe = new Image();
+      probe.src = tempUrl;
+      try {
+        await probe.decode();
+      } catch {
+        if (!signal.aborted) showError(message("Unsupported or corrupted image file: {0}", filename));
+        return false;
+      }
 
+      // Keep the current document exportable while the candidate is processed.
+      // An edit during the request requires a fresh preview with the latest settings.
+      const source = { sourceBlob: blob, sourceFilename: filename };
+      while (!signal.aborted) {
+        const revision = state.processSeq;
+        const recipe = state.recipe;
+        const changed = () => revision !== state.processSeq || recipe !== state.recipe;
+        let result;
+        try {
+          result = await previewSource(source, recipe, signal);
+        } catch (err) {
+          if (!changed()) throw err;
+          continue;
+        }
+        if (signal.aborted) return false;
+        if (changed()) continue;
+        commitSourceImage(blob, filename, tempUrl, result);
+        return true;
+      }
+      return false;
+    } finally {
+      if (state.sourceUrl !== tempUrl) URL.revokeObjectURL(tempUrl);
+    }
+  }
+
+  async function previewSource(source, recipe, signal) {
+    try {
+      return { preview: await processRecipe(recipe, signal, source) };
+    } catch (err) {
+      // Only image-dependent recipe errors warrant a retry with the original.
+      if (signal.aborted || !/^invalid (crop rectangle |resize target:)/.test(err.message)) throw err;
+      return {
+        preview: await processRecipe(initialRecipe(), signal, source),
+        incompatibility: err.message,
+      };
+    }
+  }
+
+  function commitSourceImage(blob, filename, tempUrl, { preview, incompatibility }) {
+    cancelProcess();
+    state.suggestionSeq++;
+    state.pendingSuggestion = null;
+    els.suggestionBox.classList.add("hidden");
+    state.lastPackData = null;
+    state.lastPackSheetB64 = null;
+    els.packSheetImg.removeAttribute("src");
+    els.packResults.classList.add("hidden");
+    els.toast.classList.add("hidden");
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceBlob = blob;
     state.sourceFilename = filename;
     state.sourceName = filename.replace(/\.[^.]+$/, "") || "image";
     state.sourceUrl = tempUrl;
-    state.sourceWidth = dims.width;
-    state.sourceHeight = dims.height;
+    state.sourceWidth = preview.report.before.width;
+    state.sourceHeight = preview.report.before.height;
 
     els.beforeImg.src = state.sourceUrl;
-    els.afterImg.src = state.sourceUrl;
     els.emptyStage.classList.add("hidden");
     els.compareViewport.classList.remove("hidden");
-    els.exportBtn.disabled = false;
+    els.exportBtn.disabled = !!busyButtons.get(els.exportBtn)?.running;
     els.fileMeta.textContent = `${filename} · ${state.sourceWidth}×${state.sourceHeight} · ${formatBytes(blob.size)}`;
     updateComparisonView();
-    scheduleProcess(true);
-    return true;
+    // Only the original and the successfully processed recipe are known to
+    // work on this image. Never carry an unchecked undo or redo branch over.
+    state.history = [];
+    state.historyIndex = -1;
+    pushHistory(message("Initial (Original)"), initialRecipe());
+    if (incompatibility) {
+      state.recoveryRecipe = JSON.stringify(state.recipe, null, 2);
+      saveDraft();
+      els.restoreRecipeBtn.classList.remove("hidden");
+      state.recipe = initialRecipe();
+      state.activePresetId = null;
+    } else {
+      pushHistory(message("Reused recipe"), state.recipe, state.activePresetId);
+    }
+    renderPresets();
+    syncControlsFromRecipe();
+    renderPipeline();
+    displayPreview(preview);
+    if (incompatibility) {
+      showError(message("{0}. Using the original image. Restore the previous recipe as a draft in History.",
+        () => errorText(incompatibility)));
+    }
   }
 
   function onControlsChanged(event) {
+    const recipe = rebuildRecipeFromControls(event.target);
+    if (hasPixelCrop(recipe)) {
+      scheduleProcess(false, { recipe, label: message("Adjust parameters") });
+      renderHistory();
+      return;
+    }
+    state.recipe = recipe;
     state.activePresetId = null;
     renderPresets();
-    rebuildRecipeFromControls(event.target);
     els.undoBtn.disabled = els.panelUndoBtn.disabled = false;
     els.redoBtn.disabled = els.panelRedoBtn.disabled = true;
     renderPipeline();
+    syncJson();
     scheduleProcess(false);
     clearTimeout(state.historyCommitTimer);
-    state.historyCommitTimer = setTimeout(() => commitControlHistory("Adjust parameters"), 550);
+    state.historyCommitTimer = setTimeout(() => commitControlHistory(message("Adjust parameters")), 550);
   }
 
   function commitControlHistory(label) {
+    if (state.pendingEdit || state.historyCommitTimer === null) return;
     clearTimeout(state.historyCommitTimer);
     state.historyCommitTimer = null;
     pushHistory(label, state.recipe, null);
@@ -1231,7 +1496,7 @@
       ctrlResizeFit: "resize", ctrlResizeW: "resize", ctrlResizeH: "resize",
       ctrlPadSquare: "pad_square", ctrlPadPercent: "pad_square",
     }[control.id];
-    const prevOps = state.recipe.operations || [];
+    const prevOps = (state.pendingEdit?.recipe || state.recipe).operations;
     const prevAutoLevel = prevOps.findLast((o) => o.op === "auto_level");
     const prevSharpen = prevOps.findLast((o) => o.op === "sharpen");
     const prevPad = prevOps.findLast((o) => o.op === "pad_square");
@@ -1313,7 +1578,7 @@
         updated.splice(next < 0 ? updated.length : next, 0, replacement);
       }
     }
-    state.recipe = {
+    return {
       version: 1,
       name: "Custom Pipeline",
       strip_metadata: els.ctrlStripMetadata.checked,
@@ -1359,7 +1624,8 @@
           if (!Array.from(els.ctrlAspect.options).some((opt) => opt.value === val)) {
             const customOpt = document.createElement("option");
             customOpt.value = val;
-            customOpt.textContent = `${val} Custom`;
+            customOpt.dataset.custom = "";
+            customOpt.textContent = t("{0} Custom", val);
             els.ctrlAspect.appendChild(customOpt);
           }
           els.ctrlAspect.value = val;
@@ -1388,11 +1654,12 @@
   function renderPipeline() {
     els.pipelineList.innerHTML = "";
     const ops = state.recipe.operations || [];
-    els.pipelineCountMeta.textContent = `${ops.length} op${ops.length === 1 ? "" : "s"}`;
-    const metaTag = state.recipe.strip_metadata !== false ? "EXIF strip" : "keep EXIF";
-    els.activeRecipePill.textContent = `${ops.length} op${ops.length === 1 ? "" : "s"} · ${metaTag}`;
+    const count = t(ops.length === 1 ? "{0} op" : "{0} ops", ops.length);
+    els.pipelineCountMeta.textContent = count;
+    const metaTag = t(state.recipe.strip_metadata !== false ? "EXIF strip" : "keep EXIF");
+    els.activeRecipePill.textContent = `${count} · ${metaTag}`;
     if (ops.length === 0) {
-      els.pipelineList.innerHTML = `<div class="empty-muted">No pixel operations active${state.recipe.strip_metadata ? " (metadata strip enabled)" : ""}.</div>`;
+      els.pipelineList.innerHTML = `<div class="empty-muted">${t(state.recipe.strip_metadata ? "No pixel operations active (metadata strip enabled)." : "No pixel operations active.")}</div>`;
     } else {
       ops.forEach((op, idx) => {
         const row = document.createElement("div");
@@ -1400,51 +1667,130 @@
         const label = formatOpLabel(op);
         row.innerHTML = `
           <div><span class="step-index">${idx + 1}.</span>${escapeHtml(label)}</div>
-          <button type="button" class="step-remove" title="Remove step" aria-label="Remove step ${idx + 1}: ${escapeHtml(label)}">×</button>
+          <button type="button" class="step-remove" title="${t("Remove step")}" aria-label="${escapeHtml(t("Remove step {0}: {1}", idx + 1, label))}">×</button>
         `;
         row.querySelector(".step-remove").addEventListener("click", () => {
-          const removed = formatOpLabel(op);
-          state.recipe.operations.splice(idx, 1);
-          state.activePresetId = null;
-          renderPresets();
-          pushHistory(`Removed ${removed}`, state.recipe, null);
-          syncControlsFromRecipe();
-          renderPipeline();
-          scheduleProcess(true);
+          const removed = () => formatOpLabel(op);
+          const recipe = structuredClone(state.recipe);
+          recipe.operations.splice(idx, 1);
+          const label = message("Removed {0}", removed);
+          if (hasPixelCrop(recipe)) {
+            scheduleProcess(true, { recipe, label });
+          } else {
+            commitRecipe(recipe, label);
+            scheduleProcess(true);
+          }
         });
         els.pipelineList.appendChild(row);
       });
     }
-    els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
+  }
+
+  function saveDraft() {
+    const text = els.recipeJsonArea.value;
+    if (text === state.editorText || state.savedDrafts.includes(text)) return;
+    state.savedDrafts.push(text);
+    renderDrafts();
+  }
+
+  function renderDrafts() {
+    els.savedDrafts.replaceChildren();
+    state.savedDrafts.forEach((text, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-secondary btn-sm";
+      button.dataset.draft = index + 1;
+      button.textContent = t("Restore draft {0}", index + 1);
+      button.title = text.slice(0, 160);
+      button.addEventListener("click", () => restoreText(text));
+      els.savedDrafts.appendChild(button);
+    });
+  }
+
+  function restoreText(text) {
+    saveDraft();
+    state.importSeq++;
+    state.editorText = els.recipeJsonArea.value = text;
+    els.recipeJsonArea.focus();
+    showToast(state.savedDrafts.length
+      ? message("Loaded into the editor. Your edits are saved under Restore draft.")
+      : message("Recipe loaded into the editor. Apply it to update the preview."));
+  }
+
+  function syncJson() {
+    if (state.recoveryRecipe) saveDraft();
+    state.editorText = els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
   }
 
   function formatOpLabel(op) {
     switch (op.op) {
-      case "exposure": return `exposure (${op.stops >= 0 ? "+" : ""}${op.stops} EV)`;
-      case "brightness": return `brightness (${op.delta >= 0 ? "+" : ""}${op.delta})`;
-      case "contrast": return `contrast (${op.amount >= 0 ? "+" : ""}${op.amount})`;
-      case "saturation": return `saturation (${op.amount >= 0 ? "+" : ""}${op.amount})`;
-      case "temperature": return `temperature (${op.shift >= 0 ? "+" : ""}${op.shift})`;
-      case "sharpen": return `sharpen (${op.amount})`;
-      case "grayscale": return `grayscale (Rec.709)`;
-      case "auto_level": return `auto_level (${op.clip_percent ?? 1}%)`;
-      case "center_crop": return `center_crop (${op.aspect_w}:${op.aspect_h})`;
-      case "crop": return `crop (${op.width}×${op.height})`;
-      case "resize": return `resize (${op.width ?? "auto"}×${op.height ?? "auto"} ${op.fit || "contain"})`;
-      case "pad_square": return `pad_square (${op.size}² · ${op.padding_percent ?? 8}% pad)`;
+      case "exposure": return `${t(op.op)} (${op.stops >= 0 ? "+" : ""}${op.stops} EV)`;
+      case "brightness": return `${t(op.op)} (${op.delta >= 0 ? "+" : ""}${op.delta})`;
+      case "contrast": return `${t(op.op)} (${op.amount >= 0 ? "+" : ""}${op.amount})`;
+      case "saturation": return `${t(op.op)} (${op.amount >= 0 ? "+" : ""}${op.amount})`;
+      case "temperature": return `${t(op.op)} (${op.shift >= 0 ? "+" : ""}${op.shift})`;
+      case "sharpen": return `${t(op.op)} (${op.amount})`;
+      case "grayscale": return `${t(op.op)} (Rec.709)`;
+      case "auto_level": return `${t(op.op)} (${op.clip_percent ?? 1}%)`;
+      case "center_crop": return `${t(op.op)} (${op.aspect_w}:${op.aspect_h})`;
+      case "crop": return `${t(op.op)} (${op.width}×${op.height})`;
+      case "resize": return `${t(op.op)} (${op.width ?? t("auto")}×${op.height ?? t("auto")} ${t(op.fit || "contain")})`;
+      case "pad_square": return `${t(op.op)} (${op.size}² · ${op.padding_percent ?? 8}% ${t("pad")})`;
       default: return op.op;
     }
   }
 
-  function scheduleProcess(immediate) {
-    if (!state.sourceBlob) return;
+  function renderProcessStatus() {
+    els.applyStateBadge.textContent = t(state.processStatus);
+  }
+
+  function cancelProcess() {
     clearTimeout(state.debounceTimer);
     state.processSeq++;
     state.processAbortController?.abort();
-    els.applyStateBadge.textContent = "RUNNING";
+    if (state.pendingEdit) {
+      state.pendingEdit = null;
+      state.processStatus = state.lastReport ? "APPLIED" : "READY";
+      renderProcessStatus();
+    }
+  }
+
+  function scheduleProcess(immediate, edit = null) {
+    cancelProcess();
+    if (!state.sourceBlob) return;
+    state.pendingEdit = edit;
+    state.processStatus = "RUNNING";
+    renderProcessStatus();
     const largeImage = Math.max(state.sourceWidth, state.sourceHeight) >= 2400;
     const delay = immediate ? 10 : largeImage ? 260 : 120;
     state.debounceTimer = setTimeout(runProcess, delay);
+  }
+
+  async function processRecipe(recipe, signal, source = state) {
+    const { quality, targetKb } = getValidatedCompressionParams();
+    const form = new FormData();
+    form.append("image", source.sourceBlob, source.sourceFilename);
+    form.append("recipe", JSON.stringify(recipe));
+    form.append("format", els.exportFormat.value);
+    form.append("quality", String(quality));
+    if (targetKb !== null) form.append("target_kb", String(targetKb));
+
+    const res = await fetch("/api/process", { method: "POST", body: form, signal });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Processing failed");
+    return data;
+  }
+
+  function displayPreview(data) {
+    clearError();
+    els.afterImg.src = `data:${data.mime_type};base64,${data.image_base64}`;
+    state.lastReport = data.report;
+    renderReport(data.report);
+    for (const warning of data.report.warnings || []) {
+      logActivity(message("Note: {0}", () => warningText(warning)));
+    }
+    state.processStatus = "APPLIED";
+    renderProcessStatus();
   }
 
   async function runProcess() {
@@ -1453,37 +1799,23 @@
     state.processAbortController = controller;
     const seq = state.processSeq;
     try {
-      const { quality, targetKb } = getValidatedCompressionParams();
-      const form = new FormData();
-      form.append("image", state.sourceBlob, state.sourceFilename || `${state.sourceName}.png`);
-      form.append("recipe", JSON.stringify(state.recipe));
-      form.append("format", els.exportFormat.value);
-      form.append("quality", String(quality));
-      if (targetKb !== null) {
-        form.append("target_kb", String(targetKb));
-      }
-
-      const res = await fetch("/api/process", {
-        method: "POST",
-        body: form,
-        signal: controller.signal,
-      });
-      const data = await res.json();
+      const data = await processRecipe(state.pendingEdit?.recipe || state.recipe, controller.signal);
       if (seq !== state.processSeq) return;
-      if (!res.ok) throw new Error(data.error || "Processing failed");
-
-      clearError();
-      els.afterImg.src = `data:${data.mime_type};base64,${data.image_base64}`;
-      state.lastReport = data.report;
-      renderReport(data.report);
-      if (Array.isArray(data.report.warnings) && data.report.warnings.length > 0) {
-        data.report.warnings.forEach((w) => logActivity(`Note: ${w}`));
+      if (state.pendingEdit) {
+        const { recipe, label } = state.pendingEdit;
+        state.pendingEdit = null;
+        commitRecipe(recipe, label);
       }
-      els.applyStateBadge.textContent = "APPLIED";
+      displayPreview(data);
     } catch (err) {
-      if (err && err.name === "AbortError") return;
-      if (seq !== state.processSeq) return;
-      els.applyStateBadge.textContent = "ERROR";
+      if (err.name === "AbortError" || seq !== state.processSeq) return;
+      if (state.pendingEdit) {
+        state.pendingEdit = null;
+        syncControlsFromRecipe();
+        renderHistory();
+      }
+      state.processStatus = "ERROR";
+      renderProcessStatus();
       showError(err.message);
     } finally {
       if (state.processAbortController === controller) {
@@ -1502,31 +1834,31 @@
     els.metricSize.textContent = `${formatBytes(r.after.bytes)} (${sign}${r.comparison.byte_delta_percent}%)`;
     els.metricSim.textContent = `${(r.comparison.perceptual_similarity * 100).toFixed(1)}%`;
     els.metricPsnr.textContent = r.comparison.identical_pixels
-      ? "Identical"
+      ? t("Identical")
       : r.comparison.psnr_db != null
         ? `${Number(r.comparison.psnr_db).toFixed(2)} dB`
-        : "Resized";
+        : t("Resized");
     els.metricTime.textContent = `${r.total_duration_ms.toFixed(1)} ms`;
-    els.metricMeta.textContent = r.metadata_stripped ? "Stripped" : "Kept";
+    els.metricMeta.textContent = r.metadata_stripped ? t("Stripped") : t("Kept");
     els.alphaBadge.textContent = r.before.has_alpha
-      ? (r.alpha_preserved ? "Alpha preserved" : "Alpha flattened")
-      : "Opaque";
+      ? (r.alpha_preserved ? t("Alpha preserved") : t("Alpha flattened"))
+      : t("Opaque");
 
     els.reportSummary.innerHTML = `
       <div class="stat-tile">
-        <div class="stat-tile-label">Luminance</div>
+        <div class="stat-tile-label">${t("Luminance")}</div>
         <div class="stat-tile-val">${r.before.mean_luminance.toFixed(2)} → ${r.after.mean_luminance.toFixed(2)}</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-tile-label">Contrast (SD)</div>
+        <div class="stat-tile-label">${t("Contrast (SD)")}</div>
         <div class="stat-tile-val">${r.before.luminance_std.toFixed(2)} → ${r.after.luminance_std.toFixed(2)}</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-tile-label">Saturation</div>
+        <div class="stat-tile-label">${t("Saturation")}</div>
         <div class="stat-tile-val">${r.before.mean_saturation.toFixed(2)} → ${r.after.mean_saturation.toFixed(2)}</div>
       </div>
       <div class="stat-tile">
-        <div class="stat-tile-label">Steps Applied</div>
+        <div class="stat-tile-label">${t("Steps Applied")}</div>
         <div class="stat-tile-val">${r.applied_operations.length} · ${r.output_format.toUpperCase()}</div>
       </div>
     `;
@@ -1535,7 +1867,7 @@
     (r.applied_operations || []).forEach((s, i) => {
       const div = document.createElement("div");
       div.className = "timing-row";
-      div.innerHTML = `<span>${i + 1}. ${escapeHtml(s.op)}</span><span>${s.duration_ms.toFixed(2)} ms</span>`;
+      div.innerHTML = `<span>${i + 1}. ${escapeHtml(t(s.op))}</span><span>${s.duration_ms.toFixed(2)} ms</span>`;
       els.stepTimings.appendChild(div);
     });
   }
@@ -1568,11 +1900,11 @@
 
   async function exportImage() {
     if (!state.sourceBlob || els.exportBtn.disabled) return;
-    els.exportBtn.disabled = true;
-    const prevLabel = els.exportBtn.textContent;
+    setBusy(els.exportBtn, "Export", "Exporting...");
+
     const filename = state.sourceName;
+    const source = state.sourceUrl;
     const format = els.exportFormat.value;
-    els.exportBtn.textContent = "Exporting...";
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
@@ -1600,31 +1932,59 @@
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      logActivity(`Exported ${a.download} (${formatBytes(blob.size)})`);
-      showToast(`Exported ${a.download} (${formatBytes(blob.size)})`);
+      logActivity(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
+      if (state.sourceUrl === source) showToast(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
     } catch (err) {
-      showError(err.message);
+      if (state.sourceUrl === source) showError(err.message);
     } finally {
-      els.exportBtn.textContent = prevLabel;
-      els.exportBtn.disabled = !state.sourceBlob;
+      setBusy(els.exportBtn, "Export");
     }
   }
 
   function applyAuditPill(el, status) {
     const s = (status || "pass").toLowerCase();
-    el.textContent = s.toUpperCase();
+    el.textContent = t(s.toUpperCase());
     el.className = `audit-pill status-${s}`;
+  }
+
+  function auditCounts(audit) {
+    return t("{0} pass · {1} warn · {2} fail", audit.passed, audit.warned, audit.failed);
+  }
+
+  function findingText(finding) {
+    const raw = finding.message;
+    if (finding.code === "processing_failed") return errorText(raw);
+    if (language === "en") return raw;
+    const values = raw.match(/\d+(?:\.\d+)?(?: [KMG]?B)?/g) || [];
+    switch (finding.code) {
+      case "upscale_risk": return t("Upscaled {0}× from {1}×{2} to {3}×{4} (limit {5}×)", ...values);
+      case "alpha_flattened": return t("Alpha flattened onto an opaque background.");
+      case "size_growth": return t("Output grew by {0}% ({1} → {2}) without upscaling", ...values);
+      case "size_budget_exceeded": return t("File size {0} exceeds {1} budget (+{2})", ...values);
+      case "min_width_unmet": return t("Width {0}px is below minimum {1}px", ...values);
+      case "min_height_unmet": return t("Height {0}px is below minimum {1}px", ...values);
+      case "metadata_present": {
+        const markers = raw.match(/\((.*)\)/);
+        return markers ? t("Embedded metadata detected ({0})", markers[1]) : t(raw);
+      }
+      case "low_contrast": return t("Very low tonal contrast (luminance SD {0} < {1})", ...values);
+      case "underexposed": return t("Mean luminance is very dark ({0})", ...values);
+      case "overexposed": return t("Mean luminance is very bright ({0})", ...values);
+      case "shadow_clipping": return t("Shadow clipping at {0}% (threshold {1}%)", ...values);
+      case "highlight_clipping": return t("Highlight clipping at {0}% (threshold {1}%)", ...values);
+      default: return raw;
+    }
   }
 
   function formatFindingsHtml(auditItem) {
     if (!auditItem || !auditItem.findings || auditItem.findings.length === 0) {
-      const exifNote = auditItem?.metadata_stripped === false ? "" : " · EXIF clean";
-      return `<div class="tile-clean-note">All quality gates passed${exifNote}</div>`;
+      const exifNote = auditItem?.metadata_stripped === false ? "" : " · " + t("EXIF clean");
+      return `<div class="tile-clean-note">${t("All quality gates passed")}${exifNote}</div>`;
     }
     return `<div class="finding-list">${auditItem.findings
       .map(
         (f) =>
-          `<div class="finding-row finding-${escapeHtml(f.severity)}"><span class="finding-code">${escapeHtml(f.code)}</span>${escapeHtml(f.message)}</div>`
+          `<div class="finding-row finding-${escapeHtml(f.severity)}"><span class="finding-code">${escapeHtml(t(f.code))}</span>${escapeHtml(findingText(f))}</div>`
       )
       .join("")}</div>`;
   }
@@ -1641,8 +2001,8 @@
     }
     if (!state.sourceBlob) return;
 
-    els.runExportPackBtn.disabled = true;
-    els.runExportPackBtn.textContent = "Generating...";
+    setBusy(els.runExportPackBtn, "Generate & Audit", "Generating...");
+    const source = state.sourceUrl;
     try {
       const form = new FormData();
       form.append("image", state.sourceBlob, `${state.sourceName}.png`);
@@ -1653,14 +2013,12 @@
 
       const res = await fetch("/api/export-pack", { method: "POST", body: form });
       const data = await res.json();
+      if (state.sourceUrl !== source) return;
       if (!res.ok) throw new Error(data.error || "Export pack failed");
       clearError();
 
       state.lastPackData = data;
       const audit = data.audit;
-      applyAuditPill(els.packAuditStatus, audit.overall_status);
-      els.packAuditCounts.textContent = `${audit.passed} pass · ${audit.warned} warn · ${audit.failed} fail`;
-      els.packMetaText.textContent = `${data.summary.template_label} · ${formatBytes(data.summary.total_output_bytes)} · ${data.summary.total_duration_ms.toFixed(1)} ms`;
       state.lastPackSheetB64 = data.contact_sheet_base64;
       if (data.contact_sheet_base64) {
         els.packSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
@@ -1668,18 +2026,22 @@
 
       renderPackVariants();
       els.packResults.classList.remove("hidden");
-      logActivity(`Export pack ${data.summary.template_id}: ${audit.overall_status.toUpperCase()} (${audit.passed} pass, ${audit.warned} warn, ${audit.failed} fail)`);
+      logActivity(message("Export pack {0}: {1} ({2})", () => t(data.summary.template_label),
+        () => t(audit.overall_status.toUpperCase()), () => auditCounts(audit)));
     } catch (err) {
-      showError(err.message);
+      if (state.sourceUrl === source) showError(err.message);
     } finally {
-      els.runExportPackBtn.disabled = false;
-      els.runExportPackBtn.textContent = "Generate & Audit";
+      setBusy(els.runExportPackBtn, "Generate & Audit");
     }
   }
 
   function renderPackVariants() {
     const data = state.lastPackData;
     if (!data) return;
+    const audit = data.audit;
+    applyAuditPill(els.packAuditStatus, audit.overall_status);
+    els.packAuditCounts.textContent = auditCounts(audit);
+    els.packMetaText.textContent = `${t(data.summary.template_label)} · ${formatBytes(data.summary.total_output_bytes)} · ${data.summary.total_duration_ms.toFixed(1)} ms`;
     const auditMap = new Map((data.audit?.items || []).map((it) => [it.id, it]));
     els.packVariantList.innerHTML = "";
     let shown = 0;
@@ -1691,21 +2053,21 @@
       shown += 1;
 
       const upscaleText = auditItem?.upscale_ratio && auditItem.upscale_ratio > 1.01
-        ? ` · ${auditItem.upscale_ratio.toFixed(2)}× scale`
+        ? " · " + t("{0}× scale", auditItem.upscale_ratio.toFixed(2))
         : "";
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${status}`;
       tile.innerHTML = `
         <div class="variant-tile-head">
-          <span>${escapeHtml(v.summary.label)}</span>
+          <span>${escapeHtml(t(v.summary.label))}</span>
           <div class="tile-head-right">
             <span class="meta-label">${escapeHtml(v.summary.format.toUpperCase())}</span>
-            <span class="audit-pill status-${status}">${status.toUpperCase()}</span>
+            <span class="audit-pill status-${status}">${t(status.toUpperCase())}</span>
           </div>
         </div>
         <div class="variant-tile-meta">${v.summary.width}×${v.summary.height} · ${formatBytes(v.summary.bytes)}${upscaleText}</div>
         ${formatFindingsHtml(auditItem)}
-        <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">Download ${escapeHtml(v.summary.format.toUpperCase())}</button>
+        <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">${escapeHtml(t("Download {0}", v.summary.format.toUpperCase()))}</button>
       `;
       tile.querySelector("button").addEventListener("click", () => {
         downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
@@ -1714,26 +2076,38 @@
     });
 
     if (shown === 0) {
-      els.packVariantList.innerHTML = '<div class="empty-muted">No variants match the active audit filter.</div>';
+      els.packVariantList.innerHTML = `<div class="empty-muted">${t("No variants match the active audit filter.")}</div>`;
     }
   }
 
-  function setBatchFiles(files) {
-    const truncated = files.length > 24;
-    state.batchFiles = files.slice(0, 24);
-    els.batchQueueInfo.textContent = truncated
-      ? `Queued first 24 of ${files.length} files (web limit: 24; use CLI for larger folders): ${state.batchFiles.map((f) => f.name).join(", ")}`
-      : `Queued ${state.batchFiles.length} local file(s): ${state.batchFiles.map((f) => f.name).join(", ")}`;
-    if (truncated) {
-      showToast(`Queued first 24 of ${files.length} files (web limit: 24)`);
+  function renderQueues() {
+    for (const [el, files, total, label] of [
+      [els.batchQueueInfo, state.batchFiles, state.batchTotal, "Queued {0} local file(s): {1}"],
+      [els.auditQueueInfo, state.auditFiles, state.auditTotal, "Selected {0} local file(s) for read-only audit: {1}"],
+    ]) {
+      if (!files.length) continue;
+      const names = files.map(f => f.name).join(", ");
+      el.textContent = total > 24
+        ? t("First 24 of {0} files selected (web limit: 24; use CLI for larger folders): {1}", total, names)
+        : t(label, total, names);
     }
+  }
+
+  function notifyTruncation(total) {
+    if (total > 24) showToast(message("Selected first 24 of {0} files (web limit: 24)", total));
+  }
+
+  function setBatchFiles(files) {
+    state.batchFiles = files.slice(0, 24);
+    state.batchTotal = files.length;
+    renderQueues();
+    notifyTruncation(files.length);
     els.runWebBatchBtn.disabled = state.batchFiles.length === 0;
   }
 
   async function runWebBatch() {
     if (state.batchFiles.length === 0) return;
-    els.runWebBatchBtn.disabled = true;
-    els.runWebBatchBtn.textContent = "Running...";
+    setBusy(els.runWebBatchBtn, "Run & Audit", "Running...");
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
@@ -1753,9 +2127,6 @@
 
       state.lastBatchData = data;
       const audit = data.audit;
-      applyAuditPill(els.batchAuditStatus, audit.overall_status);
-      els.batchAuditCounts.textContent = `${audit.passed} pass · ${audit.warned} warn · ${audit.failed} fail`;
-      els.batchMetaText.textContent = `${data.succeeded}/${data.total_files} ok · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
       state.lastBatchSheetB64 = data.contact_sheet_base64;
       if (data.contact_sheet_base64) {
         els.batchSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
@@ -1763,18 +2134,21 @@
 
       renderBatchItems();
       els.batchResults.classList.remove("hidden");
-      logActivity(`Batch ${data.succeeded}/${data.total_files}: audit ${audit.overall_status.toUpperCase()}`);
+      logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(audit.overall_status.toUpperCase())));
     } catch (err) {
       showError(err.message);
     } finally {
-      els.runWebBatchBtn.disabled = false;
-      els.runWebBatchBtn.textContent = "Run & Audit";
+      setBusy(els.runWebBatchBtn, "Run & Audit");
     }
   }
 
   function renderBatchItems() {
     const data = state.lastBatchData;
     if (!data) return;
+    const audit = data.audit;
+    applyAuditPill(els.batchAuditStatus, audit.overall_status);
+    els.batchAuditCounts.textContent = auditCounts(audit);
+    els.batchMetaText.textContent = `${t("{0}/{1} ok", data.succeeded, data.total_files)} · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
     const auditItems = data.audit?.items || [];
     els.batchItemList.innerHTML = "";
     let shown = 0;
@@ -1791,11 +2165,11 @@
         tile.innerHTML = `
           <div class="variant-tile-head">
             <span>${escapeHtml(item.filename)}</span>
-            <span class="audit-pill status-${status}">${status.toUpperCase()}</span>
+            <span class="audit-pill status-${status}">${t(status.toUpperCase())}</span>
           </div>
           <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
           ${formatFindingsHtml(auditItem)}
-          <button type="button" class="btn-secondary btn-sm">Download</button>
+          <button type="button" class="btn-secondary btn-sm">${t("Download")}</button>
         `;
         tile.querySelector("button").addEventListener("click", () => {
           downloadBase64(item.image_base64, item.mime_type, item.output_filename);
@@ -1804,7 +2178,7 @@
         tile.innerHTML = `
           <div class="variant-tile-head">
             <span>${escapeHtml(item.filename)}</span>
-            <span class="audit-pill status-fail">FAIL</span>
+            <span class="audit-pill status-fail">${t("FAIL")}</span>
           </div>
           ${formatFindingsHtml(auditItem || { findings: [{ code: "error", severity: "fail", message: item.error || "Failed" }] })}
         `;
@@ -1813,14 +2187,13 @@
     });
 
     if (shown === 0) {
-      els.batchItemList.innerHTML = '<div class="empty-muted">No batch items match the active audit filter.</div>';
+      els.batchItemList.innerHTML = `<div class="empty-muted">${t("No batch items match the active audit filter.")}</div>`;
     }
   }
 
   async function runStandaloneAudit() {
     if (state.auditFiles.length === 0) return;
-    els.runStandaloneAuditBtn.disabled = true;
-    els.runStandaloneAuditBtn.textContent = "Auditing...";
+    setBusy(els.runStandaloneAuditBtn, "Audit Files", "Auditing...");
     try {
       const form = new FormData();
       state.auditFiles.forEach((f) => form.append("images", f, f.name));
@@ -1832,36 +2205,44 @@
       clearError();
 
       state.lastStandaloneAudit = audit;
-      applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
-      els.standaloneAuditCounts.textContent = `${audit.passed} pass · ${audit.warned} warn · ${audit.failed} fail`;
-      els.standaloneAuditMeta.textContent = `Policy: ${audit.policy_id} · ${formatBytes(audit.total_bytes)} total`;
 
-      els.standaloneAuditList.innerHTML = "";
-      audit.items.forEach((item) => {
-        const tile = document.createElement("div");
-        tile.className = `variant-tile tile-${item.status}`;
-        tile.innerHTML = `
-          <div class="variant-tile-head">
-            <span>${escapeHtml(item.filename)}</span>
-            <div class="tile-head-right">
-              <span class="meta-label">${escapeHtml(item.format.toUpperCase())}</span>
-              <span class="audit-pill status-${item.status}">${item.status.toUpperCase()}</span>
-            </div>
-          </div>
-          <div class="variant-tile-meta">${item.width}×${item.height} · ${formatBytes(item.bytes)} · ${item.metadata_stripped ? "EXIF clean" : "Metadata found"}</div>
-          ${formatFindingsHtml(item)}
-        `;
-        els.standaloneAuditList.appendChild(tile);
-      });
-
+      renderStandaloneAudit();
       els.standaloneAuditResults.classList.remove("hidden");
-      logActivity(`Standalone audit (${audit.policy_id}): ${audit.overall_status.toUpperCase()} on ${audit.total_items} file(s)`);
+      logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(audit.policy_id), () => t(audit.overall_status.toUpperCase()), audit.total_items));
     } catch (err) {
       showError(err.message);
     } finally {
-      els.runStandaloneAuditBtn.disabled = false;
-      els.runStandaloneAuditBtn.textContent = "Audit Files";
+      setBusy(els.runStandaloneAuditBtn, "Audit Files");
     }
+  }
+
+  function auditProfileLabel(id) {
+    return t(state.auditProfiles.find(profile => profile.id === id)?.label || id);
+  }
+
+  function renderStandaloneAudit() {
+    const audit = state.lastStandaloneAudit;
+    if (!audit) return;
+    applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
+    els.standaloneAuditCounts.textContent = auditCounts(audit);
+    els.standaloneAuditMeta.textContent = t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));
+    els.standaloneAuditList.innerHTML = "";
+    audit.items.forEach((item) => {
+      const tile = document.createElement("div");
+      tile.className = `variant-tile tile-${item.status}`;
+      tile.innerHTML = `
+        <div class="variant-tile-head">
+          <span>${escapeHtml(item.filename)}</span>
+          <div class="tile-head-right">
+            <span class="meta-label">${escapeHtml(item.format === "unknown" ? t("unknown") : item.format.toUpperCase())}</span>
+            <span class="audit-pill status-${item.status}">${t(item.status.toUpperCase())}</span>
+          </div>
+        </div>
+        <div class="variant-tile-meta">${item.width}×${item.height} · ${formatBytes(item.bytes)} · ${t(item.metadata_stripped ? "EXIF clean" : "Metadata found")}</div>
+        ${formatFindingsHtml(item)}
+      `;
+      els.standaloneAuditList.appendChild(tile);
+    });
   }
 
   function downloadJson(obj, filename) {
@@ -1874,7 +2255,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast(`Downloaded ${filename}`);
+    showToast(message("Downloaded {0}", filename));
   }
 
   function downloadBase64(b64, mime, filename) {

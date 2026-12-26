@@ -46,6 +46,7 @@
           <i class="status-dot" aria-hidden="true"></i>
           LOCALHOST
         </span>
+        <button type="button" class="btn-ghost" id="studioLanguageBtn" lang="zh-CN" aria-label="Switch to Chinese">中文</button>
       </div>
 
       <form class="intent-bar" id="intentForm" autocomplete="off" role="search" aria-label="Natural-language recipe suggestion">
@@ -609,7 +610,9 @@
               <textarea id="recipeJsonArea" spellcheck="false" aria-label="Recipe JSON"></textarea>
               <div class="json-actions">
                 <button type="button" class="btn-secondary btn-sm" id="applyJsonBtn">Validate &amp; Apply JSON</button>
+                <button type="button" class="btn-ghost btn-sm hidden" id="restoreRecipeBtn">Restore previous recipe</button>
               </div>
+              <div class="json-actions" id="savedDrafts" aria-live="polite"></div>
             </div>
           </section>
         </div>

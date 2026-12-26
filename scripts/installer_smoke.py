@@ -30,6 +30,12 @@ def sha(data):
 
 
 def run(args, env, cwd, failure=None):
+    # CreateProcess searches the parent's PATH, even when given a new
+    # environment. Resolve against the isolated PATH before launching.
+    if args[0] == "pixelpatch":
+        resolved = shutil.which(args[0], path=env["PATH"])
+        require(resolved, "Missing PixelPatch on the test PATH")
+        args = [resolved, *args[1:]]
     result = subprocess.run(args, env=env, cwd=cwd, capture_output=True, text=True,
                             encoding="utf-8", errors="replace", timeout=120)
     if failure:

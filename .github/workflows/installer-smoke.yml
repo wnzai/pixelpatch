@@ -1,0 +1,29 @@
+name: Public installer smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install.sh
+      - install.ps1
+      - scripts/installer_smoke.py
+      - .github/workflows/installer-smoke.yml
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: Public install and upgrade on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify official installers and published binaries
+        run: python -u scripts/installer_smoke.py

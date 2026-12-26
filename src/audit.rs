@@ -970,7 +970,7 @@ pub fn audit_path_with_report(
     }
 
     let files = if input.is_file() {
-        crate::outputs::ensure_user_path(&std::fs::canonicalize(input)?)?;
+        crate::outputs::check_image_path(input)?;
         vec![input.to_owned()]
     } else {
         scan_images(input, recursive)?

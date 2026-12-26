@@ -447,7 +447,7 @@ fn collisions_precede_every_write_even_on_a_failed_gate_or_decode() {
     reject(
         root,
         "batch -i src -o out --contact-sheet out/./a.png --overwrite",
-        &["out/a.png", "out/./a.png"],
+        &["multiple files would overwrite `out/a.png` and `out/./a.png`"],
     );
     reject(
         root,
@@ -500,6 +500,116 @@ fn collisions_precede_every_write_even_on_a_failed_gate_or_decode() {
         root,
         "batch -i src -o out --contact-sheet out/A.png",
         &["out/a.png", "out/A.png"],
+    );
+}
+
+#[test]
+fn in_place_hard_link_conflict_names_both_inputs_in_scan_order() {
+    for (nested, first, second) in [
+        (
+            "src/versions/old/a.png",
+            "src/a.png",
+            "src/versions/old/a.png",
+        ),
+        ("src/0/old/a.png", "src/0/old/a.png", "src/a.png"),
+    ] {
+        let tmp = fixture();
+        let root = tmp.path();
+        fs::create_dir_all(root.join(nested).parent().unwrap()).unwrap();
+        fs::hard_link(root.join("src/a.png"), root.join(nested)).unwrap();
+        #[cfg(unix)]
+        let before = fs::metadata(root.join(first)).unwrap();
+
+        reject(
+            root,
+            "batch -i src -o src --recursive --overwrite --brightness 0.1 --json",
+            &[
+                &format!("`{first}` and `{second}`"),
+                "share the same file",
+                "separate output directory",
+                "back up both paths",
+                "verify independent copies",
+            ],
+        );
+        #[cfg(windows)]
+        assert!(same_file::is_same_file(root.join(first), root.join(second)).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let after = fs::metadata(root.join(first)).unwrap();
+            assert_eq!(after.ino(), before.ino());
+            assert_eq!(after.ino(), fs::metadata(root.join(second)).unwrap().ino());
+            assert_eq!(after.nlink(), before.nlink());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn check_escaped_conflict(first: &Path, second: &Path, expected: &str) {
+    use std::os::unix::fs::MetadataExt;
+
+    for reverse in [false, true] {
+        let tmp = fixture();
+        let root = tmp.path();
+        let first = root.join("src").join(first);
+        let second = root.join("src").join(second);
+        let (original, link) = if reverse {
+            (&second, &first)
+        } else {
+            (&first, &second)
+        };
+        fs::rename(root.join("src/a.png"), original).unwrap();
+        fs::hard_link(original, link).unwrap();
+        let before = snapshot(root);
+        let metadata = fs::metadata(original).unwrap();
+        let result = run(
+            root,
+            "batch -i src -o src --recursive --overwrite --brightness 0.1 --json",
+        );
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let error = std::str::from_utf8(&result.stderr).unwrap();
+        assert!(error.contains(expected), "{error:?}");
+        assert_eq!(error.matches('`').count(), 4);
+        assert!(!error.trim_end_matches('\n').chars().any(char::is_control));
+        assert_eq!(snapshot(root), before);
+        for path in [&first, &second] {
+            let after = fs::metadata(path).unwrap();
+            assert_eq!(after.ino(), metadata.ino());
+            assert_eq!(after.nlink(), metadata.nlink());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn hard_link_conflict_escapes_delimiters_and_controls() {
+    check_escaped_conflict(
+        Path::new("a` and `fake.png"),
+        Path::new("雪 片.png"),
+        r"cannot edit `src/a\x60 and \x60fake.png` and `src/雪 片.png`",
+    );
+    check_escaped_conflict(
+        Path::new("a\nx.png"),
+        Path::new("a\\nx.png"),
+        r"cannot edit `src/a\nx.png` and `src/a\\nx.png`",
+    );
+    check_escaped_conflict(
+        Path::new("a\r\t\u{1b}[2J.png"),
+        Path::new("z.png"),
+        r"cannot edit `src/a\r\t\u{1b}[2J.png` and `src/z.png`",
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn hard_link_conflict_distinguishes_non_utf8_names() {
+    use std::os::unix::ffi::OsStrExt;
+
+    check_escaped_conflict(
+        Path::new(std::ffi::OsStr::from_bytes(b"\xfe.png")),
+        Path::new(std::ffi::OsStr::from_bytes(b"\xff.png")),
+        r"cannot edit `src/\xfe.png` and `src/\xff.png`",
     );
 }
 

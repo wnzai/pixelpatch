@@ -1,5 +1,6 @@
 //! Read-only preflight for all files a command may write or keep on resume.
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -263,6 +264,18 @@ impl OutputPlan {
             && !in_place
         {
             if input.is_some() && resume {
+                if input == Some(other.as_path())
+                    && let Some(first) = id.as_ref().and_then(|id| self.existing.get(id))
+                    && first != other
+                {
+                    return Err(PixelPatchError::BatchConflict(format!(
+                        "cannot edit `{}` and `{}` in place because they share the same file. \
+                         Use a separate output directory, or back up both paths and verify \
+                         independent copies before retrying in place",
+                        diagnostic_path(first),
+                        diagnostic_path(other)
+                    )));
+                }
                 return Err(duplicate(path, other, label));
             }
             return Err(conflict(path, other));
@@ -287,6 +300,27 @@ impl OutputPlan {
         self.outputs.insert(key, path.to_owned());
         Ok(())
     }
+}
+
+// Preserve readable Unicode and distinguish literal escapes from control
+// characters and invalid bytes. Only the surrounding backticks delimit paths.
+fn diagnostic_path(path: &Path) -> String {
+    let mut escaped = String::new();
+    for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            match ch {
+                '`' => escaped.push_str(r"\x60"),
+                #[cfg(windows)]
+                '\\' => escaped.push(ch),
+                '\'' | '"' => escaped.push(ch),
+                _ => escaped.extend(ch.escape_debug()),
+            }
+        }
+        for byte in chunk.invalid() {
+            write!(escaped, r"\x{byte:02x}").unwrap();
+        }
+    }
+    escaped
 }
 
 fn duplicate(path: &Path, other: &Path, label: &str) -> PixelPatchError {
@@ -820,6 +854,15 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn diagnostic_path_preserves_invalid_bytes_and_literal_escapes() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let name = std::ffi::OsStr::from_bytes(b"\xfe\xff\\xff.png");
+        assert_eq!(diagnostic_path(Path::new(name)), r"\xfe\xff\\xff.png");
+    }
 
     #[test]
     fn shared_readers_exclude_writers_and_a_failed_guard_can_retry() {

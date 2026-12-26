@@ -179,41 +179,81 @@ def growth_inputs(work):
         (source / f"00{i}.png").write_bytes(png)
 
 
+def file_snapshot(paths):
+    records = {}
+    for path in paths:
+        stat = path.stat()
+        records[path] = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, sha(path.read_bytes()))
+    return records
+
+
+def check_unchanged(records):
+    for path, expected in records.items():
+        actual = file_snapshot([path])[path]
+        require(actual == expected, f"Changed {path} (device, inode, mtime_ns, SHA-256): "
+                f"{expected} -> {actual}")
+
+
+def checked_batch(result, names, written, skipped):
+    count = len(names)
+    require((result["total_files"], result["succeeded"], result["skipped"], result["failed"])
+            == (count, written, skipped, 0), f"Unexpected batch counts: {result}")
+    expected = {(f"src/{name}", f"out/{name}") for name in names}
+    pairs = [(item["input"], item["output"]) for item in result["items"]]
+    require(len(pairs) == count and set(pairs) == expected, f"Unexpected batch paths: {pairs}")
+    for item in result["items"]:
+        require(item["ok"] is bool(written) and item.get("skipped", False) is bool(skipped),
+                f"Unexpected item result: {item}")
+
+    audit = result["audit"]
+    require(audit["overall_status"] == "warn" and audit["warned"] == count
+            and audit["total_items"] == count and audit["passed"] == audit["failed"] == 0,
+            f"Unexpected audit: {audit}")
+    filenames = [item["filename"] for item in audit["items"]]
+    require(len(filenames) == count and set(filenames) == names, f"Unexpected audit paths: {filenames}")
+    for item in audit["items"]:
+        name = item["filename"]
+        require(item["id"] == item["label"] == name and item["status"] == "warn"
+                and item["upscale_ratio"] == 1.0, f"Unexpected audit item: {item}")
+        growth = [f for f in item["findings"] if f["code"] == "size_growth"]
+        require(growth and all(f["severity"] == "warn" for f in growth),
+                f"Expected size_growth severity warn for {name}: {growth}")
+    # Compare the complete audit by filename, independently of traversal order.
+    return {**audit, "items": {item["filename"]: item for item in audit["items"]}}
+
+
 def linux_resume(work, destination, env):
     print(f"Fixed Linux batch resume regression: {NEW} -> {RESUME_RELEASE}")
     growth_inputs(work)
+    names = {"000.png", "001.png"}
     args = ["pixelpatch", "batch", "-i", "src", "-o", "out", "--brightness", "0.1",
             "--json", "--fail-on", "warn"]
 
     def batch(tag, written, skipped):
         result = json.loads(run(args, env, work, warn_gate=True))
-        require((result["succeeded"], result["skipped"], result["failed"]) == (written, skipped, 0),
-                f"Unexpected batch counts: {result}")
-        audit = result["audit"]
-        require(audit["overall_status"] == "warn" and audit["warned"] == 2
-                and len(audit["items"]) == 2, f"Unexpected audit: {audit}")
-        for item in audit["items"]:
-            require(item["status"] == "warn" and item["upscale_ratio"] == 1.0
-                    and any(f["code"] == "size_growth" for f in item["findings"]), str(item))
-            print(f"{tag} written={written} skipped={skipped} {item['filename']} size_growth warn")
+        audit = checked_batch(result, names, written, skipped)
+        for name in sorted(names):
+            print(f"{tag} written={written} skipped={skipped} {name} size_growth warn")
         return audit
 
-    sources = sorted((work / "src").glob("*.png"))
-    originals = [sha(path.read_bytes()) for path in sources]
+    sources = [work / "src" / name for name in sorted(names)]
+    originals = file_snapshot(sources)
     first = batch(NEW, 2, 0)
-    outputs = [work / "out" / path.name for path in sources]
-    hashes = [sha(path.read_bytes()) for path in outputs]
-    for source, output, digest in zip(sources, outputs, hashes):
+    check_unchanged(originals)
+    outputs = [work / "out" / source.name for source in sources]
+    published = file_snapshot(outputs)
+    for source, output in zip(sources, outputs):
         require(output.stat().st_size > max(65536, 2 * source.stat().st_size), "Missing growth fixture")
-        print(f"{source.name} {source.stat().st_size} -> {output.stat().st_size} bytes, SHA-256 {digest}")
+        print(f"{source.name} {source.stat().st_size} -> {output.stat().st_size} bytes, "
+              f"SHA-256 {published[output][3]}")
 
     release = reference(RESUME_RELEASE, work)
     env = install(RESUME_RELEASE, destination, work, release)
     check_cli(RESUME_RELEASE, destination, env, work)
     require(batch(RESUME_RELEASE, 0, 2) == first, "Skipped audit differs from the original audit")
-    require([sha(path.read_bytes()) for path in sources] == originals
-            and [sha(path.read_bytes()) for path in outputs] == hashes, "Resume changed image bytes")
-    print("Skipped audit matched the first run; original and output hashes unchanged")
+    check_unchanged(originals)
+    check_unchanged(published)
+    print("Skipped audit matched the first run; original and output device, inode, mtime_ns and SHA-256 unchanged")
 
     latest = latest_tag()
     print(f"Independent Linux latest install: {latest}")

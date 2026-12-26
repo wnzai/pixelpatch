@@ -6,8 +6,9 @@ use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{PixelPatchError, Result};
-use crate::metrics::{ProcessReport, compute_image_stats};
-use crate::ops::decode_rgba;
+use crate::metrics::{ProcessReport, byte_delta_percent, compute_image_stats};
+use crate::ops::{decode_rgba, scale_for_existing_output};
+use crate::recipe::{Operation, Recipe};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -704,56 +705,6 @@ fn audit_processed_item_inner(
     let tone = analyze_pixel_tone(img);
     let mut findings = Vec::new();
 
-    let raw_ratio = if report.before.width > 0 && report.before.height > 0 {
-        let rx = report.after.width as f64 / report.before.width as f64;
-        let ry = report.after.height as f64 / report.before.height as f64;
-        Some(round2(rx.max(ry)))
-    } else {
-        None
-    };
-    let upscale_ratio = report.effective_scale_ratio.map(round2).or(raw_ratio);
-
-    if let Some(ratio) = upscale_ratio
-        && ratio > policy.max_upscale_ratio + 1e-6
-    {
-        let sev = if policy.max_upscale_ratio <= 1.0001 || ratio >= 2.5 {
-            AuditSeverity::Fail
-        } else {
-            AuditSeverity::Warn
-        };
-        let framed_differently = raw_ratio.is_some_and(|raw| (raw - ratio).abs() > 0.02);
-        let message = if framed_differently {
-            format!(
-                "Upscaled content {:.2}x (source {}x{}, output {}x{}, limit {:.2}x)",
-                ratio,
-                report.before.width,
-                report.before.height,
-                report.after.width,
-                report.after.height,
-                policy.max_upscale_ratio
-            )
-        } else {
-            format!(
-                "Upscaled {:.2}x from {}x{} to {}x{} (limit {:.2}x)",
-                ratio,
-                report.before.width,
-                report.before.height,
-                report.after.width,
-                report.after.height,
-                policy.max_upscale_ratio
-            )
-        };
-        findings.push(AuditFinding {
-            code: "upscale_risk".into(),
-            severity: sev,
-            message,
-            detail: Some(
-                "Use a higher-resolution source or a smaller export target to avoid interpolation softness."
-                    .into(),
-            ),
-        });
-    }
-
     let (metadata_stripped, metadata_markers) = if report.metadata_stripped {
         (true, None)
     } else if let Some(bytes) = encoded {
@@ -780,17 +731,103 @@ fn audit_processed_item_inner(
         policy,
     );
 
-    if report.before.has_alpha && !report.alpha_preserved {
+    let mut item = ItemAudit {
+        id: id.into(),
+        label: label.into(),
+        filename: filename.into(),
+        status: AuditSeverity::Pass,
+        width: report.after.width,
+        height: report.after.height,
+        bytes: report.after.bytes,
+        format: report.output_format.clone(),
+        upscale_ratio: None,
+        shadow_clip_percent: tone.shadow_clip_percent,
+        highlight_clip_percent: tone.highlight_clip_percent,
+        metadata_stripped,
+        findings,
+    };
+    apply_source_checks(
+        &mut item,
+        SourceComparison {
+            dimensions: (report.before.width, report.before.height),
+            bytes: report.before.bytes,
+            effective_scale: report.effective_scale_ratio,
+            alpha_flattened: report.before.has_alpha && !report.alpha_preserved,
+        },
+        policy,
+    );
+    item
+}
+
+struct SourceComparison {
+    pub dimensions: (u32, u32),
+    pub bytes: usize,
+    pub effective_scale: Option<f64>,
+    pub alpha_flattened: bool,
+}
+
+fn apply_source_checks(item: &mut ItemAudit, source: SourceComparison, policy: &AuditPolicy) {
+    let raw_ratio = if source.dimensions.0 > 0 && source.dimensions.1 > 0 {
+        let rx = item.width as f64 / source.dimensions.0 as f64;
+        let ry = item.height as f64 / source.dimensions.1 as f64;
+        Some(round2(rx.max(ry)))
+    } else {
+        None
+    };
+    let upscale_ratio = source.effective_scale.map(round2).or(raw_ratio);
+
+    if let Some(ratio) = upscale_ratio
+        && ratio > policy.max_upscale_ratio + 1e-6
+    {
+        let sev = if policy.max_upscale_ratio <= 1.0001 || ratio >= 2.5 {
+            AuditSeverity::Fail
+        } else {
+            AuditSeverity::Warn
+        };
+        let framed_differently = raw_ratio.is_some_and(|raw| (raw - ratio).abs() > 0.02);
+        let message = if framed_differently {
+            format!(
+                "Upscaled content {:.2}x (source {}x{}, output {}x{}, limit {:.2}x)",
+                ratio,
+                source.dimensions.0,
+                source.dimensions.1,
+                item.width,
+                item.height,
+                policy.max_upscale_ratio
+            )
+        } else {
+            format!(
+                "Upscaled {:.2}x from {}x{} to {}x{} (limit {:.2}x)",
+                ratio,
+                source.dimensions.0,
+                source.dimensions.1,
+                item.width,
+                item.height,
+                policy.max_upscale_ratio
+            )
+        };
+        item.findings.insert(0, AuditFinding {
+            code: "upscale_risk".into(),
+            severity: sev,
+            message,
+            detail: Some(
+                "Use a higher-resolution source or a smaller export target to avoid interpolation softness."
+                    .into(),
+            ),
+        });
+    }
+
+    if source.alpha_flattened {
         let sev = if policy.require_alpha_preserved {
             AuditSeverity::Fail
         } else {
             AuditSeverity::Warn
         };
-        let (message, detail) = if report.output_format.eq_ignore_ascii_case("jpeg") {
+        let (message, detail) = if item.format.eq_ignore_ascii_case("jpeg") {
             (
                 format!(
                     "Transparent source alpha was flattened to opaque white for {} output",
-                    report.output_format.to_uppercase()
+                    item.format.to_uppercase()
                 ),
                 "Export as PNG or WebP to preserve transparency.",
             )
@@ -801,7 +838,7 @@ fn audit_processed_item_inner(
                 "Use a transparent pad_square background or omit opaque padding to preserve transparency.",
             )
         };
-        findings.push(AuditFinding {
+        item.findings.push(AuditFinding {
             code: "alpha_flattened".into(),
             severity: sev,
             message,
@@ -810,44 +847,30 @@ fn audit_processed_item_inner(
     }
 
     if upscale_ratio.unwrap_or(1.0) <= 1.0
-        && report.before.bytes > 0
-        && report.after.bytes > report.before.bytes.saturating_mul(2)
-        && report.after.bytes > 64 * 1024
+        && source.bytes > 0
+        && item.bytes > source.bytes.saturating_mul(2)
+        && item.bytes > 64 * 1024
     {
-        findings.push(AuditFinding {
+        item.findings.push(AuditFinding {
             code: "size_growth".into(),
             severity: AuditSeverity::Warn,
             message: format!(
                 "Output grew by {:+.1}% ({} -> {}) without upscaling",
-                report.comparison.byte_delta_percent,
-                format_bytes_short(report.before.bytes),
-                format_bytes_short(report.after.bytes)
+                byte_delta_percent(source.bytes, item.bytes),
+                format_bytes_short(source.bytes),
+                format_bytes_short(item.bytes)
             ),
             detail: Some("Consider JPEG or smaller target dimensions for web delivery.".into()),
         });
     }
 
-    let status = findings
+    item.upscale_ratio = upscale_ratio;
+    item.status = item
+        .findings
         .iter()
         .map(|f| f.severity)
         .max()
         .unwrap_or(AuditSeverity::Pass);
-
-    ItemAudit {
-        id: id.into(),
-        label: label.into(),
-        filename: filename.into(),
-        status,
-        width: report.after.width,
-        height: report.after.height,
-        bytes: report.after.bytes,
-        format: report.output_format.clone(),
-        upscale_ratio,
-        shadow_clip_percent: tone.shadow_clip_percent,
-        highlight_clip_percent: tone.highlight_clip_percent,
-        metadata_stripped,
-        findings,
-    }
 }
 
 pub fn audit_failed_item(
@@ -894,8 +917,74 @@ pub fn audit_encoded_bytes(
         Err(err) => return audit_failed_item(id_s, label_s, filename_s, err.to_string()),
     };
 
-    let stats = compute_image_stats(&img, bytes.len());
-    let tone = analyze_pixel_tone(&img);
+    audit_decoded_bytes(id_s, label_s, filename_s, bytes, &img, fmt, policy)
+}
+
+pub(crate) fn audit_existing_source(
+    item: &mut ItemAudit,
+    img: &RgbaImage,
+    input_path: &Path,
+    recipe: &Recipe,
+    policy: &AuditPolicy,
+) {
+    match compare_existing_source(input_path, img, &item.format, recipe) {
+        Ok(source) => apply_source_checks(item, source, policy),
+        Err(err) => {
+            item.status = AuditSeverity::Fail;
+            item.findings.push(AuditFinding {
+                code: "source_comparison_failed".into(),
+                severity: AuditSeverity::Fail,
+                message: format!(
+                    "Cannot verify existing output against source `{}`: {err}",
+                    input_path.display()
+                ),
+                detail: None,
+            });
+        }
+    }
+}
+
+fn compare_existing_source(
+    path: &Path,
+    output: &RgbaImage,
+    format: &str,
+    recipe: &Recipe,
+) -> Result<SourceComparison> {
+    let bytes = std::fs::read(path).map_err(|err| PixelPatchError::path_io("read", path, err))?;
+    let (source, _) = decode_rgba(&bytes)?;
+    let dimensions = source.dimensions();
+    let ratio = scale_for_existing_output(dimensions, output.dimensions(), recipe)?;
+    let alpha_flattened = source.pixels().any(|px| px.0[3] < 255)
+        && !output.pixels().any(|px| px.0[3] < 255)
+        && (format == "jpeg"
+            || recipe.operations.iter().any(|op| {
+                matches!(
+                    op,
+                    Operation::PadSquare {
+                        background: [_, _, _, 255],
+                        ..
+                    }
+                )
+            }));
+    Ok(SourceComparison {
+        dimensions,
+        bytes: bytes.len(),
+        effective_scale: Some(ratio),
+        alpha_flattened,
+    })
+}
+
+pub(crate) fn audit_decoded_bytes(
+    id: String,
+    label: String,
+    filename: String,
+    bytes: &[u8],
+    img: &RgbaImage,
+    fmt: Option<image::ImageFormat>,
+    policy: &AuditPolicy,
+) -> ItemAudit {
+    let stats = compute_image_stats(img, bytes.len());
+    let tone = analyze_pixel_tone(img);
     let meta = detect_embedded_metadata(bytes);
     let mut findings = Vec::new();
 
@@ -927,9 +1016,9 @@ pub fn audit_encoded_bytes(
         .unwrap_or_else(|| "unknown".into());
 
     ItemAudit {
-        id: id_s,
-        label: label_s,
-        filename: filename_s,
+        id,
+        label,
+        filename,
         status,
         width: stats.width,
         height: stats.height,

@@ -1,0 +1,191 @@
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ColorType, ImageEncoder, Rgb, RgbImage};
+use serde_json::Value;
+
+fn run(root: &Path, args: &[&str], exit: i32, written: usize, skipped: usize) -> Value {
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args([
+            "batch",
+            "-i",
+            "src",
+            "-o",
+            "out",
+            "--brightness",
+            "0.1",
+            "--json",
+        ])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        result.status.code(),
+        Some(exit),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let data: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["succeeded"], written);
+    assert_eq!(data["skipped"], skipped);
+    assert_eq!(data["failed"], 0);
+    data["audit"].clone()
+}
+
+fn growth_inputs(root: &Path) {
+    fs::create_dir(root.join("src")).unwrap();
+    // The repeating RGB pattern compresses well without PNG row filters.
+    for i in 0..2 {
+        let img = RgbImage::from_fn(640, 480, |x, y| {
+            Rgb([0, 1, 2].map(|c| (x * 7 + y * 5 + i + c * 62) as u8))
+        });
+        let file = fs::File::create(root.join(format!("src/00{i}.png"))).unwrap();
+        PngEncoder::new_with_quality(file, CompressionType::Best, FilterType::NoFilter)
+            .write_image(&img, 640, 480, ColorType::Rgb8.into())
+            .unwrap();
+    }
+}
+
+#[test]
+fn growth_gate_matches_first_run_on_full_and_partial_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    growth_inputs(root);
+    let first = run(
+        root,
+        &[
+            "--fail-on",
+            "warn",
+            "--audit-report",
+            "first.json",
+            "--contact-sheet",
+            "first.png",
+        ],
+        1,
+        2,
+        0,
+    );
+    assert_eq!(first["overall_status"], "warn");
+    for item in first["items"].as_array().unwrap() {
+        assert_eq!(item["findings"][0]["code"], "size_growth");
+        assert_eq!(item["upscale_ratio"], 1.0);
+    }
+    let read = |path: &str| fs::read(root.join(path)).unwrap();
+    let original = read("out/000.png");
+    let report = read("first.json");
+    let sheet = read("first.png");
+    let retry = run(
+        root,
+        &[
+            "--fail-on",
+            "warn",
+            "--audit-report",
+            "retry.json",
+            "--contact-sheet",
+            "retry.png",
+        ],
+        1,
+        0,
+        2,
+    );
+    assert_eq!(retry, first);
+    assert_eq!(read("retry.json"), report);
+    assert_eq!(read("retry.png"), sheet);
+    fs::remove_file(root.join("out/001.png")).unwrap();
+    assert_eq!(run(root, &["--fail-on", "warn"], 1, 1, 1), first);
+    assert_eq!(run(root, &["--fail-on", "warn"], 1, 0, 2), first);
+    assert_eq!(run(root, &[], 0, 0, 2), first);
+    assert_eq!(read("out/000.png"), original);
+    assert_eq!(read("first.json"), report);
+    assert_eq!(read("first.png"), sheet);
+}
+
+#[test]
+fn mixed_batch_and_absolute_gates_keep_their_severity() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    growth_inputs(root);
+    let ordinary = pixelpatch::fixture::generate_sample_png_bytes(320, 240).unwrap();
+    fs::write(root.join("src/001.png"), ordinary).unwrap();
+    let first = run(root, &["--fail-on", "warn"], 1, 2, 0);
+    assert_eq!(first["items"][0]["status"], "warn");
+    assert_eq!(first["items"][1]["status"], "pass");
+    assert_eq!(run(root, &["--fail-on", "fail"], 0, 0, 2), first);
+    fs::remove_file(root.join("out/001.png")).unwrap();
+    assert_eq!(run(root, &["--fail-on", "warn"], 1, 1, 1), first);
+    let strict = run(root, &["--min-width", "4000", "--fail-on", "fail"], 1, 0, 2);
+    assert_eq!(strict["failed"], 2);
+    assert_eq!(strict["overall_status"], "fail");
+    fs::remove_file(root.join("src/000.png")).unwrap();
+    assert_eq!(
+        run(root, &["--fail-on", "warn"], 0, 0, 1)["overall_status"],
+        "pass"
+    );
+}
+
+#[test]
+fn unreadable_pairs_fail_the_audit_but_count_as_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    growth_inputs(root);
+    run(root, &[], 0, 2, 0);
+    let source = root.join("src/000.png");
+    let output = root.join("out/001.png");
+    let bytes = fs::read(&source).unwrap();
+    // A valid header alone must not make a truncated source pass.
+    fs::write(&source, &bytes[..40]).unwrap();
+    fs::write(&output, b"bad output").unwrap();
+    let audit = run(root, &["--contact-sheet", "sheet.png"], 0, 0, 2);
+    assert_eq!(audit["failed"], 2);
+    let input_failure = &audit["items"][0]["findings"][0];
+    assert_eq!(input_failure["code"], "source_comparison_failed");
+    assert!(
+        input_failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("000.png")
+    );
+    let output_failure = &audit["items"][1]["findings"][0];
+    assert_eq!(output_failure["code"], "processing_failed");
+    assert!(
+        output_failure["message"]
+            .as_str()
+            .unwrap()
+            .contains("existing output")
+    );
+    assert_eq!(run(root, &["--fail-on", "warn"], 1, 0, 2), audit);
+    assert_eq!(run(root, &["--fail-on", "fail"], 1, 0, 2), audit);
+    assert_eq!(fs::read(source).unwrap(), &bytes[..40]);
+    assert_eq!(fs::read(output).unwrap(), b"bad output");
+}
+
+#[test]
+fn resumed_content_scale_accounts_for_crop_padding_and_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let bytes = pixelpatch::fixture::generate_sample_png_bytes(320, 240).unwrap();
+    fs::write(root.join("src/image.png"), bytes).unwrap();
+    for operations in [
+        r#"[{"op":"center_crop","aspect_w":1,"aspect_h":1},{"op":"resize","width":320,"height":240,"fit":"exact"}]"#,
+        r#"[{"op":"resize","width":320,"height":320,"fit":"cover"}]"#,
+        r#"[{"op":"pad_square","size":360,"padding_percent":10}]"#,
+        r#"[{"op":"crop","x":0,"y":0,"width":160,"height":120},{"op":"resize","width":320}]"#,
+    ] {
+        fs::write(root.join("recipe.json"), format!(
+            r#"{{"version":1,"name":"geometry","strip_metadata":true,"operations":{operations}}}"#
+        )).unwrap();
+        for budget in [false, true] {
+            let mut args = vec!["--recipe", "recipe.json"];
+            if budget {
+                args.extend(["--target-kb", "40"]);
+            }
+            let first = run(root, &args, 0, 1, 0);
+            assert_eq!(run(root, &args, 0, 0, 1), first);
+            fs::remove_file(root.join("out/image.png")).unwrap();
+        }
+    }
+}

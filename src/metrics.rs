@@ -115,6 +115,14 @@ pub fn compute_image_stats(img: &RgbaImage, encoded_bytes: usize) -> ImageStats 
     }
 }
 
+pub(crate) fn byte_delta_percent(before_bytes: usize, after_bytes: usize) -> f64 {
+    if before_bytes == 0 {
+        return 0.0;
+    }
+    let delta = after_bytes as i64 - before_bytes as i64;
+    round2((delta as f64 / before_bytes as f64) * 100.0)
+}
+
 pub fn compare_images(
     before: &RgbaImage,
     before_bytes: usize,
@@ -123,11 +131,7 @@ pub fn compare_images(
 ) -> ComparisonMetrics {
     let same_dimensions = before.dimensions() == after.dimensions();
     let byte_delta = after_bytes as i64 - before_bytes as i64;
-    let byte_delta_percent = if before_bytes > 0 {
-        round2((byte_delta as f64 / before_bytes as f64) * 100.0)
-    } else {
-        0.0
-    };
+    let byte_delta_percent = byte_delta_percent(before_bytes, after_bytes);
 
     if same_dimensions {
         let mut abs_sum: f64 = 0.0;

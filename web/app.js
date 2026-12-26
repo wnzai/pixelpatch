@@ -12,6 +12,8 @@
     sourceBlob: null,
     sourceRequest: null,
     recoveryRecipe: null,
+    editorText: "",
+    savedDrafts: [],
     sourceName: "sample",
     sourceFilename: "sample.png",
     sourceUrl: null,
@@ -110,6 +112,7 @@
     resetRecipeBtn: document.getElementById("resetRecipeBtn"),
     recipeJsonArea: document.getElementById("recipeJsonArea"),
     restoreRecipeBtn: document.getElementById("restoreRecipeBtn"),
+    savedDrafts: document.getElementById("savedDrafts"),
     applyJsonBtn: document.getElementById("applyJsonBtn"),
     copyJsonBtn: document.getElementById("copyJsonBtn"),
     loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
@@ -256,6 +259,7 @@
     renderThemeLabels();
     renderProcessStatus();
     renderHistory();
+    renderDrafts();
     renderPresets();
     renderPipeline();
     renderExportTemplates();
@@ -879,11 +883,7 @@
 
     // Recipe JSON Validate/Apply + Save/Load file
     els.recipeJsonArea.addEventListener("input", () => { state.importSeq++; });
-    els.restoreRecipeBtn.addEventListener("click", () => {
-      state.importSeq++;
-      els.recipeJsonArea.value = state.recoveryRecipe;
-      els.recipeJsonArea.focus();
-    });
+    els.restoreRecipeBtn.addEventListener("click", () => restoreText(state.recoveryRecipe));
     els.applyJsonBtn.addEventListener("click", () => importRecipe(els.recipeJsonArea.value));
     els.copyJsonBtn.addEventListener("click", async () => {
       try {
@@ -1445,6 +1445,7 @@
     pushHistory(message("Initial (Original)"), initialRecipe());
     if (incompatibility) {
       state.recoveryRecipe = JSON.stringify(state.recipe, null, 2);
+      saveDraft();
       els.restoreRecipeBtn.classList.remove("hidden");
       state.recipe = initialRecipe();
       state.activePresetId = null;
@@ -1685,8 +1686,40 @@
     }
   }
 
+  function saveDraft() {
+    const text = els.recipeJsonArea.value;
+    if (text === state.editorText || state.savedDrafts.includes(text)) return;
+    state.savedDrafts.push(text);
+    renderDrafts();
+  }
+
+  function renderDrafts() {
+    els.savedDrafts.replaceChildren();
+    state.savedDrafts.forEach((text, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "btn-secondary btn-sm";
+      button.dataset.draft = index + 1;
+      button.textContent = t("Restore draft {0}", index + 1);
+      button.title = text.slice(0, 160);
+      button.addEventListener("click", () => restoreText(text));
+      els.savedDrafts.appendChild(button);
+    });
+  }
+
+  function restoreText(text) {
+    saveDraft();
+    state.importSeq++;
+    state.editorText = els.recipeJsonArea.value = text;
+    els.recipeJsonArea.focus();
+    showToast(state.savedDrafts.length
+      ? message("Loaded into the editor. Your edits are saved under Restore draft.")
+      : message("Recipe loaded into the editor. Apply it to update the preview."));
+  }
+
   function syncJson() {
-    els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
+    if (state.recoveryRecipe) saveDraft();
+    state.editorText = els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
   }
 
   function formatOpLabel(op) {

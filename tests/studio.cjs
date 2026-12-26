@@ -505,6 +505,61 @@ async function checkSourceChange(browser, url, binary, locale) {
     assert.ok(await el("errorBanner").isHidden());
     await checkBytes(small, original, "32×32", "1/1");
     assert.deepEqual(errors, []);
+
+    // Restore both versions in either order, including after another edit.
+    const shortCrop = recipe({...crop, x: 4, y: 5, width: 16, height: 12});
+    const draft = " \n" + JSON.stringify(JSON.parse(shortCrop), null, "\t") + "\n  ";
+    const unfinished = " \t{\n  \"operations\": [\n  ";
+    const edit = el("recipeJsonArea");
+    const restoreDraft = async text => {
+      const button = el("savedDrafts").locator("button");
+      const index = (await button.evaluateAll(nodes => nodes.map(node => node.title))).indexOf(text);
+      assert.ok(index >= 0);
+      await button.nth(index).click();
+      assert.equal(await edit.inputValue(), text);
+    };
+    const applyFor = async dims => {
+      await click("applyJsonBtn");
+      await page.waitForFunction(expected => document.querySelector("#metricDims").textContent === expected, dims);
+    };
+    await el("exportFormat").selectOption("png");
+    await load(large);
+    await edit.fill(valid);
+    await applyFor("96×64 → 48×32");
+    for (const recipeFirst of [true, false]) {
+      await edit.fill(draft);
+      await load(small);
+      assert.equal(await edit.inputValue(), draft);
+      if (recipeFirst) {
+        const before = await state();
+        await click("restoreRecipeBtn");
+        assert.deepEqual(JSON.parse(await edit.inputValue()).operations, [crop]);
+        await click("applyJsonBtn");
+        await page.waitForFunction(() => /Recipe JSON error|配方 JSON 错误/.test(document.querySelector("#errorBannerText").textContent));
+        await edit.fill(unfinished);
+        await click("restoreRecipeBtn");
+        await click("restoreRecipeBtn");
+        await click("studioLanguageBtn");
+        await restoreDraft(unfinished);
+        await edit.fill("   ");
+        await restoreDraft(draft);
+        await restoreDraft("   ");
+        await restoreDraft(draft);
+        await click("studioLanguageBtn");
+        assert.deepEqual(await state(), before);
+        await checkBytes(small, original, "32×32", "1/1");
+      }
+      await applyFor("32×32 → 16×12");
+      await checkBytes(small, shortCrop, "32×32 → 16×12", "2/2");
+      await load(large);
+      await click("restoreRecipeBtn");
+      await applyFor("96×64 → 48×32");
+      await checkBytes(large, valid, "96×64 → 48×32", "3/3");
+      await restoreDraft(draft);
+      await restoreDraft(unfinished);
+      await click("restoreRecipeBtn");
+    }
+    assert.deepEqual(errors, []);
   } finally {
     await page.close();
     fs.rmSync(dir, {recursive: true, force: true});

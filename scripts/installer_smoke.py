@@ -200,9 +200,13 @@ def restricted_windows_smoke():
     # A directory created by the elevated parent can be unwritable to the
     # child. Pass only the log handle and let the child create its own paths.
     log = tempfile.TemporaryFile(mode="w+b")
+    stdin = open(os.devnull, "rb")
+    input_handle = msvcrt.get_osfhandle(stdin.fileno())
+    os.set_handle_inheritable(input_handle, True)
     handle = msvcrt.get_osfhandle(log.fileno())
     os.set_handle_inheritable(handle, True)
     startup.position[7] = 0x100  # STARTF_USESTDHANDLES
+    startup.handles[0] = input_handle
     startup.handles[1] = startup.handles[2] = handle
     try:
         # TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY
@@ -226,6 +230,7 @@ def restricted_windows_smoke():
         print(log.read().decode("utf-8", errors="replace"))
         require(code.value == 0, f"Restricted smoke test exited with {code.value}")
     finally:
+        stdin.close()
         log.close()
         for handle in (current, restricted, w.HANDLE(process.thread), w.HANDLE(process.process)):
             if handle:

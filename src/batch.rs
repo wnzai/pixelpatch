@@ -15,7 +15,7 @@ use crate::contact_sheet::{
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes};
-use crate::outputs::{OutputPlan, key, resolve_dir};
+use crate::outputs::{OutputPlan, SourceGuard, key, resolve_dir};
 use crate::recipe::Recipe;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
@@ -124,6 +124,9 @@ pub fn run_batch_with_outputs(
     }
 
     let started = Instant::now();
+    let mut sources = SourceGuard::default();
+    let in_place = canon_in == canon_out;
+    sources.lock_directory(&options.input_dir, in_place)?;
     let files = scan_images(&options.input_dir, options.recursive)?;
     if files.is_empty() {
         return Err(PixelPatchError::BatchConflict(format!(
@@ -134,6 +137,7 @@ pub fn run_batch_with_outputs(
 
     let mut plan = OutputPlan::under_root(canon_out);
     for file in &files {
+        sources.lock_image(file, in_place)?;
         plan.input(file)?;
     }
     if let Some(path) = recipe_path {

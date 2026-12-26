@@ -9,7 +9,7 @@ use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, process_bytes};
-use crate::outputs::{OutputPlan, key, resolve_dir};
+use crate::outputs::{OutputPlan, SourceGuard, key, resolve_dir};
 use crate::recipe::{Operation, Recipe, ResizeFit};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -442,6 +442,8 @@ pub fn write_export_pack_with_outputs(
     if let Some(sheet) = contact_sheet_path {
         crate::contact_sheet::check_contact_sheet_path(sheet)?;
     }
+    let mut sources = SourceGuard::default();
+    sources.lock_image(input_path, false)?;
     let bytes =
         std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let stem = input_path

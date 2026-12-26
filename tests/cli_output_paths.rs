@@ -154,7 +154,11 @@ fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
         fs::create_dir_all(dir.join("new")).unwrap();
         fs::create_dir(dir.join("old")).unwrap();
         if marked {
-            fs::write(dir.join("pixelpatch-transaction-v1"), b"publishing").unwrap();
+            fs::write(
+                dir.join("pixelpatch-transaction-v1"),
+                b"preparingpublishing",
+            )
+            .unwrap();
         }
         for name in ["a.png", "b.png"] {
             fs::hard_link(root.join("src").join(name), dir.join("old").join(name)).unwrap();
@@ -165,22 +169,108 @@ fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
         reject(
             root,
             "batch -i src -o src --recursive --overwrite --brightness 0.1",
-            &["unsafe in-place retry", "old/", ".pixelpatch-ABC123"],
+            &["unsafe source", "old/", ".pixelpatch-ABC123"],
         );
         reject(
             root,
             "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
-            &["unsafe in-place retry"],
+            &["unsafe source"],
         );
-        let batch = succeed(
-            root,
+        for command in [
             "batch -i src -o out --recursive --brightness 0.1 --json",
-        );
-        assert!(batch.contains("\"succeeded\": 2"));
-        assert_eq!(fs::read_dir(root.join("out")).unwrap().count(), 2);
+            "apply -i src/a.png -o out/a.png --brightness 0.1",
+            "export-pack -i src/a.png -o out",
+        ] {
+            reject(
+                root,
+                command,
+                &["unsafe source", "old/", ".pixelpatch-ABC123"],
+            );
+        }
         assert!(dir.join("old/a.png").exists());
         assert!(dir.join("new/b.png").exists());
     }
+}
+
+#[test]
+fn ambiguous_directories_require_an_explicit_decision() {
+    for marker in [None, Some("123456789"), Some("preparingp"), Some("")] {
+        let tmp = fixture();
+        let root = tmp.path();
+        let dir = root.join("src/.pixelpatch-ABC123");
+        fs::create_dir_all(dir.join("new")).unwrap();
+        fs::create_dir(dir.join("old")).unwrap();
+        fs::copy(root.join("src/a.png"), dir.join("new/photo.png")).unwrap();
+        if let Some(contents) = marker {
+            fs::write(dir.join("pixelpatch-transaction-v1"), contents).unwrap();
+        }
+        for cmd in [
+            "audit -i src --recursive --json",
+            "batch -i src -o out --recursive --contact-sheet sheet.png",
+            "contact-sheet -i src -o sheet.png",
+            "apply -i src/a.png -o out/a.png",
+        ] {
+            reject(root, cmd, &["ambiguous", ".pixelpatch-ABC123", "preserve"]);
+        }
+        fs::rename(&dir, root.join("src/.photos")).unwrap();
+        assert!(succeed(root, "audit -i src --recursive --json").contains("\"total_items\": 3"));
+    }
+}
+
+#[test]
+fn legacy_backups_with_extra_files_are_never_delivered() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::hard_link(root.join("src/a.png"), dir.join("old/a.png")).unwrap();
+    fs::write(dir.join(".DS_Store"), b"unknown").unwrap();
+    reject(
+        root,
+        "batch -i src -o out --recursive",
+        &["ambiguous", ".pixelpatch-ABC123"],
+    );
+    reject(
+        root,
+        "audit -i src --recursive",
+        &["ambiguous", ".pixelpatch-ABC123"],
+    );
+}
+
+#[test]
+fn a_valid_marker_cannot_hide_an_unrelated_photo_collection() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::write(dir.join("pixelpatch-transaction-v1"), b"preparing").unwrap();
+    fs::copy(root.join("src/a.png"), dir.join("new/photo.png")).unwrap();
+    reject(root, "audit -i src --recursive", &["ambiguous"]);
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::copy(root.join("src/a.png"), dir.join("family.png")).unwrap();
+    reject(root, "batch -i src -o out --recursive", &["ambiguous"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn competing_edits_fail_before_preflight_without_waiting() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let mut guard = pixelpatch::outputs::SourceGuard::default();
+    guard.lock_directory(&root.join("src"), true).unwrap();
+    for cmd in [
+        "batch -i src -o src --recursive --overwrite --brightness 0.1",
+        "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
+        "batch -i src -o out --recursive --brightness 0.1",
+    ] {
+        reject(root, cmd, &["cannot lock image directory"]);
+    }
+    drop(guard);
+    succeed(
+        root,
+        "batch -i src -o src --recursive --overwrite --brightness 0.1",
+    );
 }
 
 #[test]

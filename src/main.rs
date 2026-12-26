@@ -21,7 +21,7 @@ use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
     EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes, render_file,
 };
-use pixelpatch::outputs::OutputPlan;
+use pixelpatch::outputs::{OutputPlan, SourceGuard};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -630,6 +630,8 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         );
     }
     check_input_extension(&args.input)?;
+    let mut sources = SourceGuard::default();
+    sources.lock_image(&args.input, args.overwrite)?;
     let mut plan = OutputPlan::default();
     plan.input(&args.input)?;
     if let Some(path) = &args.flags.recipe {

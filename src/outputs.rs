@@ -1,7 +1,7 @@
 //! Read-only preflight for all files a command may write or keep on resume.
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::{PixelPatchError, Result};
@@ -118,7 +118,6 @@ fn resolve_parent(
 
 #[derive(Default)]
 pub struct OutputPlan {
-    checked_in_place: HashSet<PathBuf>,
     root: Option<PathBuf>,
     inputs: HashMap<PathBuf, PathBuf>,
     outputs: HashMap<PathBuf, PathBuf>,
@@ -256,9 +255,6 @@ impl OutputPlan {
                 .and_then(|id| self.existing.get(id))
                 .map(PathBuf::as_path)
                 == input;
-        if in_place && self.checked_in_place.insert(dir) {
-            check_in_place(resolved.parent().unwrap())?;
-        }
         if let Some(other) = self.inputs.get(&key)
             && !in_place
         {
@@ -330,36 +326,113 @@ fn staging_name(dir: &Path) -> bool {
         })
 }
 
+fn ambiguous(dir: &Path) -> PixelPatchError {
+    PixelPatchError::BatchConflict(format!(
+        "ambiguous PixelPatch transaction at `{}`; preserve the directory and inspect its contents. If it contains user images, rename it to a normal folder. For recovery, restore original images from old/ or a known backup and move the entire directory outside the input tree before retrying",
+        dir.display()
+    ))
+}
+
+fn publishing_marker(dir: &Path) -> Result<Option<bool>> {
+    let marker = dir.join(MARKER);
+    let Some(meta) = metadata(&marker)? else {
+        return Ok(None);
+    };
+    if !meta.is_file() {
+        return Err(ambiguous(dir));
+    }
+    let mut contents = Vec::new();
+    fs::File::open(&marker)
+        .map_err(|_| ambiguous(dir))?
+        .take(32)
+        .read_to_end(&mut contents)?;
+    match contents.as_slice() {
+        PREPARING => Ok(Some(false)),
+        b"preparingpublishing" => Ok(Some(true)),
+        _ => Err(ambiguous(dir)),
+    }
+}
+
 pub(crate) fn is_staging(dir: &Path) -> Result<bool> {
     if !staging_name(dir) {
         return Ok(false);
     }
-    if metadata(&dir.join(MARKER))?.is_some_and(|m| m.is_file()) {
+    if publishing_marker(dir)?.is_some() {
+        // A marker alone must not hide a photo collection. The writer creates
+        // both staging directories before reserving any files and removes
+        // them only after the staged files and backups are gone.
+        let mut parts = 0;
+        let mut populated = false;
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == "new" || name == "old" {
+                if !entry.file_type()?.is_dir() {
+                    return Err(ambiguous(dir));
+                }
+                parts += 1;
+                for file in fs::read_dir(entry.path())? {
+                    if !file?.file_type()?.is_file() {
+                        return Err(ambiguous(dir));
+                    }
+                    populated = true;
+                }
+            } else if !entry.file_type()?.is_file()
+                || crate::batch::is_supported_image(&entry.path())
+                || crate::ops::unsupported_camera_extension(&entry.path()).is_some()
+            {
+                return Err(ambiguous(dir));
+            }
+        }
+        if populated && parts != 2 {
+            return Err(ambiguous(dir));
+        }
         return Ok(true);
     }
-    // Older transactions have no marker. Require their exact two-directory
-    // layout and at least one flat reservation or backup, never just a prefix.
+    // Legacy directories lack a marker. A matching folder shape alone does
+    // not distinguish a photo collection from an interrupted transaction.
     for part in ["new", "old"] {
         if !metadata(&dir.join(part))?.is_some_and(|m| m.is_dir()) {
             return Ok(false);
         }
     }
-    for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        if name != "new" && name != "old" {
-            return Ok(false);
-        }
-    }
+    let mut evidence = false;
     let mut found = false;
     for part in ["new", "old"] {
         for entry in fs::read_dir(dir.join(part))? {
-            if !entry?.file_type()?.is_file() {
-                return Ok(false);
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                return Err(ambiguous(dir));
             }
             found = true;
+            let target = dir.parent().unwrap().join(entry.file_name());
+            if !metadata(&target)?.is_some_and(|m| m.is_file()) {
+                return Err(ambiguous(dir));
+            }
+            if part == "old" {
+                evidence |= file_id(&target)? == file_id(&entry.path())?;
+            } else {
+                let empty = entry.metadata()?.len() == 0;
+                if !empty && metadata(&dir.join("old").join(entry.file_name()))?.is_none() {
+                    return Err(ambiguous(dir));
+                }
+                evidence |= empty;
+            }
         }
     }
-    Ok(found)
+    if !found {
+        return Ok(false);
+    }
+    for entry in fs::read_dir(dir)? {
+        let name = entry?.file_name();
+        if name != "new" && name != "old" {
+            return Err(ambiguous(dir));
+        }
+    }
+    if !evidence {
+        return Err(ambiguous(dir));
+    }
+    Ok(true)
 }
 
 pub(crate) fn ensure_user_path(path: &Path) -> Result<()> {
@@ -376,19 +449,19 @@ pub(crate) fn ensure_user_path(path: &Path) -> Result<()> {
 }
 
 fn may_have_published(dir: &Path) -> Result<bool> {
-    let marker = dir.join(MARKER);
-    if metadata(&marker)?.is_some() {
-        let file = match fs::File::open(&marker) {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::PermissionDenied => return Ok(true),
-            Err(e) => return Err(PixelPatchError::path_io("inspect transaction", &marker, e)),
-        };
-        #[cfg(unix)]
-        if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).is_err() {
+    if let Some(publishing) = publishing_marker(dir)? {
+        if publishing {
             return Ok(true);
         }
-        // Any change, even a short write of the publication flag, is unsafe.
-        return Ok(file.metadata()?.len() != PREPARING.len() as u64);
+        #[cfg(unix)]
+        {
+            let file = fs::File::open(dir.join(MARKER))?;
+            if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).is_err()
+            {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
     }
     // Legacy overwrites back up the original before renaming the staged
     // file. A missing reservation or changed inode means a retry is unsafe.
@@ -405,7 +478,7 @@ fn may_have_published(dir: &Path) -> Result<bool> {
     Ok(false)
 }
 
-fn check_in_place(parent: &Path) -> Result<()> {
+fn check_source(parent: &Path) -> Result<()> {
     for entry in fs::read_dir(parent)? {
         let entry = entry?;
         let dir = entry.path();
@@ -415,12 +488,56 @@ fn check_in_place(parent: &Path) -> Result<()> {
             && may_have_published(&dir)?
         {
             return Err(PixelPatchError::BatchConflict(format!(
-                "unsafe in-place retry: active or partially published transaction in `{}`; wait for active writers, preserve the recovery directory, restore original images from old/ or a known backup, then move the recovery directory outside the input tree before retrying",
+                "unsafe source: active or partially published transaction in `{}`; wait for active writers, preserve the recovery directory, restore original images from old/ or a known backup, then move the recovery directory outside the input tree before retrying",
                 dir.display()
             )));
         }
     }
     Ok(())
+}
+
+/// Hold a directory lock across preflight, image reads and publication.
+/// The directory inode survives replacement of individual image files.
+#[derive(Default)]
+pub struct SourceGuard {
+    parents: HashSet<PathBuf>,
+    #[cfg(unix)]
+    locks: Vec<fs::File>,
+}
+
+impl SourceGuard {
+    pub fn lock_image(&mut self, path: &Path, exclusive: bool) -> Result<()> {
+        let resolved = fs::canonicalize(path)?;
+        ensure_user_path(&resolved)?;
+        self.lock_directory(resolved.parent().unwrap(), exclusive)
+    }
+
+    pub fn lock_directory(&mut self, path: &Path, exclusive: bool) -> Result<()> {
+        let parent = fs::canonicalize(path)?;
+        if !self.parents.insert(parent.clone()) {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            use rustix::fs::FlockOperation;
+            let dir = fs::File::open(&parent)?;
+            let operation = if exclusive {
+                FlockOperation::NonBlockingLockExclusive
+            } else {
+                FlockOperation::NonBlockingLockShared
+            };
+            rustix::fs::flock(&dir, operation).map_err(|e| {
+                PixelPatchError::BatchConflict(format!(
+                    "cannot lock image directory `{}` ({e}); wait for active writers before retrying",
+                    parent.display()
+                ))
+            })?;
+            self.locks.push(dir);
+        }
+        #[cfg(not(unix))]
+        let _ = exclusive;
+        check_source(&parent)
+    }
 }
 
 /// A private staging directory per destination parent keeps all renames on
@@ -637,15 +754,15 @@ mod tests {
             crate::batch::scan_images(tmp.path(), true).unwrap(),
             std::slice::from_ref(&image)
         );
-        assert!(check_in_place(tmp.path()).is_err());
+        assert!(check_source(tmp.path()).is_err());
         tx.stage(&image, b"replacement").unwrap();
         assert_eq!(
             crate::batch::scan_images(tmp.path(), true).unwrap(),
             [image]
         );
-        assert!(check_in_place(tmp.path()).is_err());
+        assert!(check_source(tmp.path()).is_err());
         drop(tx);
-        check_in_place(tmp.path()).unwrap();
+        check_source(tmp.path()).unwrap();
     }
 
     #[test]

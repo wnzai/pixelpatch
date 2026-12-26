@@ -45,5 +45,8 @@ jobs:
       - name: Verify local assets and version consistency
         run: python3 scripts/check_assets.py
 
+      - name: Test the Pages release gate
+        run: python3 -m unittest discover -s tests -p test_pages.py
+
       - name: Build release binary
         run: cargo build --release --locked

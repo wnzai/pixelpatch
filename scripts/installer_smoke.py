@@ -9,7 +9,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 import traceback
 from urllib.request import urlopen
 import zipfile
@@ -176,32 +175,71 @@ def smoke(work):
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
 
 
+def restricted_windows_smoke(work):
+    # Hosted runners can start elevated. Run the entire test with a filtered
+    # token derived from the current user, without passwords or account changes.
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class StartupInfo(c.Structure):
+        _fields_ = [("cb", w.DWORD), ("reserved", w.LPWSTR), ("desktop", w.LPWSTR),
+                    ("title", w.LPWSTR), ("position", w.DWORD * 8), ("show", w.WORD),
+                    ("reserved_size", w.WORD), ("buffer", w.LPVOID), ("handles", w.HANDLE * 3)]
+
+    class ProcessInfo(c.Structure):
+        _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE),
+                    ("pid", w.DWORD), ("tid", w.DWORD)]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    security = c.WinDLL("advapi32", use_last_error=True)
+    current, restricted = w.HANDLE(), w.HANDLE()
+    process = ProcessInfo()
+    startup = StartupInfo(cb=c.sizeof(StartupInfo))
+    command = c.create_unicode_buffer(subprocess.list2cmdline(
+        [sys.executable, "-u", str(Path(__file__).resolve()), str(work)]))
+    try:
+        # TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY
+        if not security.OpenProcessToken(w.HANDLE(-1), 0x000B, c.byref(current)):
+            raise c.WinError(c.get_last_error())
+        # LUA_TOKEN creates a limited-user token for the current account.
+        if not security.CreateRestrictedToken(current, 0x4, 0, None, 0, None, 0, None,
+                                              c.byref(restricted)):
+            raise c.WinError(c.get_last_error())
+        if not security.CreateProcessAsUserW(restricted, None, command, None, None, False,
+                                            0, None, None, c.byref(startup), c.byref(process)):
+            raise c.WinError(c.get_last_error())
+        handle = w.HANDLE(process.process)
+        if kernel.WaitForSingleObject(handle, 480000) != 0:
+            kernel.TerminateProcess(handle, 1)
+            raise RuntimeError("Restricted smoke test timed out")
+        code = w.DWORD()
+        if not kernel.GetExitCodeProcess(handle, c.byref(code)):
+            raise c.WinError(c.get_last_error())
+        if (work / "log").exists():
+            print((work / "log").read_text(encoding="utf-8"))
+        require(code.value == 0, f"Restricted smoke test exited with {code.value}")
+    finally:
+        for handle in (current, restricted, w.HANDLE(process.thread), w.HANDLE(process.process)):
+            if handle:
+                kernel.CloseHandle(handle)
+
+
 def main():
     if len(sys.argv) == 2 and WINDOWS:
         work = Path(sys.argv[1])
-        status = "failed"
         with (work / "log").open("w", encoding="utf-8") as sys.stdout:
             try:
                 smoke(work)
-                status = "passed"
             except Exception:
                 traceback.print_exc(file=sys.stdout)
-        (work / status).touch()
+                sys.exit(1)
         return
     with tempfile.TemporaryDirectory(prefix="pixelpatch-smoke-") as tmp:
         work = Path(tmp)
-        if not WINDOWS:
+        if WINDOWS:
+            restricted_windows_smoke(work)
+        else:
             smoke(work)
-            return
-        # Hosted Windows runners may start elevated. Use a basic-user token.
-        command = subprocess.list2cmdline([sys.executable, "-u", str(Path(__file__).resolve()), tmp])
-        subprocess.run(["runas", "/trustlevel:0x20000", command], check=True, timeout=30)
-        deadline = time.monotonic() + 480
-        while not any((work / s).exists() for s in ("failed", "passed")) and time.monotonic() < deadline:
-            time.sleep(0.5)
-        log = (work / "log").read_text(encoding="utf-8") if (work / "log").exists() else ""
-        print(log)
-        require((work / "passed").exists(), "Restricted smoke test failed")
 
 
 if __name__ == "__main__":

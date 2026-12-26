@@ -48,8 +48,8 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 4. Check out the verified release commit and push its annotated tag. Release requires a stable `vMAJOR.MINOR.PATCH` tag matching the package version in `Cargo.toml`.
 
 ```sh
-git tag -a v0.5.0 -m "PixelPatch v0.5.0"
-git push origin v0.5.0
+git tag -a v0.5.1 -m "PixelPatch v0.5.1"
+git push origin v0.5.1
 ```
 
 5. Check all four builds, publication and the Pages dispatch job. After publication, Release explicitly dispatches `pages.yml` on `main` with the release tag using the workflow token. Check the separate Pages run for deployment success.
@@ -64,7 +64,7 @@ The last check and the Pages switch are separate operations. Keep the tag, relea
 If publication succeeded but Pages failed, check the release and retry just Pages on main. A mismatched tag or stale checkout blocks deployment.
 
 ```sh
-gh workflow run pages.yml --ref main -f release_tag=v0.5.0
+gh workflow run pages.yml --ref main -f release_tag=v0.5.1
 ```
 
-You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.5.0`.
+You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.5.1`.

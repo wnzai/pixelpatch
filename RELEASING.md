@@ -7,10 +7,14 @@ Run the full CI check locally:
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all-targets
+cargo test --locked --all-targets
 python3 scripts/check_assets.py
+python3 -m unittest discover -s tests -p test_pages.py
 cargo build --release --locked
+node tests/studio.cjs
 ```
+
+The Studio tests require Playwright with Chromium. Set `PLAYWRIGHT_PATH` if Playwright is installed outside the project.
 
 Verify the compiled binary end to end:
 
@@ -39,13 +43,28 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 ### Steps to Cut a Release
 
 1. Bump `version` in `Cargo.toml` and refresh `Cargo.lock` (`cargo check`).
-2. Update version references in `README.md` and `site/`.
-3. Commit and push to `main`.
-4. Tag and push:
+2. Update both READMEs, `site/`, `web/index.html`, `scripts/capture_showcase.mjs`, this guide and the example tag in the release workflow. Run `node scripts/capture_showcase.mjs` with Playwright and `img2webp` against the locked release build. Use its output and `python3 scripts/benchmark.py` to refresh the published measurements.
+3. Open a release PR against `main`. After review and merge, confirm Linux and Windows CI passed on the merged commit. The Pages workflow checks the version on current `main` on site changes. A missing tag leaves the existing site live.
+4. Check out the verified release commit and push its annotated tag. Release requires a stable `vMAJOR.MINOR.PATCH` tag matching the package version in `Cargo.toml`.
 
 ```sh
-git tag -a v0.4.8 -m "PixelPatch v0.4.8"
-git push origin v0.4.8
+git tag -a v0.5.0 -m "PixelPatch v0.5.0"
+git push origin v0.5.0
 ```
 
-You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.4.8`.
+5. Check all four builds, publication and the Pages dispatch job. After publication, Release explicitly dispatches `pages.yml` on `main` with the release tag using the workflow token. Check the separate Pages run for deployment success.
+6. Verify the four archives, their individual SHA-256 files and `checksums.txt`. Run the installers in temporary directories and check `pixelpatch --version` after a fresh install and an upgrade. Confirm the English and Chinese download links, structured data and Cargo command resolve to the release tag.
+
+### Pages deployment and retry
+
+Pages checks the tag on main's history, the public stable release and latest, and downloads all four archives to compare their SHA-256 hashes with both sets of checksums. Preparation records a digest of the resolved tag commit, release ID and all nine files. Before deployment, Pages repeats the public page and download checks, compares the digest and checks main and the tag again. A failure or change keeps the old site live. Ordinary site changes use the same checks. A dispatch retries preparation up to five times to allow for publication delays.
+
+The last check and the Pages switch are separate operations. Keep the tag, release and assets unchanged through deployment and confirm the public links afterward. A change after the final check can still affect the live site.
+
+If publication succeeded but Pages failed, check the release and retry just Pages on main. A mismatched tag or stale checkout blocks deployment.
+
+```sh
+gh workflow run pages.yml --ref main -f release_tag=v0.5.0
+```
+
+You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.5.0`.

@@ -5,35 +5,68 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'scripts/check_pages.py'
       - '.github/workflows/pages.yml'
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Expected release tag (defaults to the version on main)
+        type: string
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
   cancel-in-progress: false
 
 jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.gate.outputs.sha }}
+      snapshot: ${{ steps.gate.outputs.snapshot }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Verify the public release before uploading the site
+        id: gate
+        env:
+          EXPECTED_TAG: ${{ inputs.release_tag }}
+        run: python3 scripts/check_pages.py
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.gate.outputs.sha
+        with:
+          path: site
+
   deploy:
+    needs: prepare
+    if: needs.prepare.outputs.sha
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload static site artifact
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: site
+      - name: Recheck the public release and compare the prepared snapshot
+        env:
+          EXPECTED_TAG: ${{ inputs.release_tag }}
+          EXPECTED_SNAPSHOT: ${{ needs.prepare.outputs.snapshot }}
+        run: python3 scripts/check_pages.py --recheck
 
       - name: Deploy to GitHub Pages
         id: deployment

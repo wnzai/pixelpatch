@@ -4,7 +4,7 @@
  *
  * Generates:
  *  1. Framed Mac window screenshots (1440px light & dark) -> docs/mac-studio-{light,dark}.png
- *  2. Fresh raw v0.4.8 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
+ *  2. Fresh raw v0.5.0 Studio screenshots -> docs/studio-screenshot.png, docs/studio-batch-screenshot.png
  *  3. Framed iPhone screenshots (390px mobile: compare, export, Xiaohongshu 3:4 + target_kb) -> docs/iphone-{compare,export,xhs-targetkb}.png
  *  4. Honest unsupported_hints capture ("证件照换蓝底") -> docs/studio-unsupported-hint.png
  *  5. Real before/after preset comparison pairs (4 presets) -> site/assets/compare/*.png
@@ -1489,7 +1489,7 @@ async function renderPresetsWall(browser, items, outPath) {
 </style></head><body>
   <div class="wall-head">
     <h1>Real Deterministic Pipeline Outputs · 4 Built-In Presets</h1>
-    <p>Unmodified pixelpatch v0.4.8 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
+    <p>Unmodified pixelpatch v0.5.0 CLI outputs · Zero retouching · Bit-identical JSON recipes</p>
   </div>
   <div class="grid">
     ${cardsHtml}
@@ -1514,6 +1514,7 @@ async function recordStudioDemoWebp(browser, baseUrl, sampleImgPath, outWebpPath
   ensureDir(framesDir);
 
   const context = await browser.newContext({
+    locale: "en-US",
     viewport: { width: 1120, height: 690 },
     deviceScaleFactor: 1,
     acceptDownloads: true,
@@ -1681,7 +1682,7 @@ async function renderOgCard(browser, macLightPath, outPath) {
         <rect x="17" y="17" width="9" height="9" rx="2" fill="#FFFFFF"/>
       </svg>
       <span>PixelPatch</span>
-      <span class="tag">v0.4.8</span>
+      <span class="tag">v0.5.0</span>
     </div>
     <h1>AI suggests.<br/>Rust applies.</h1>
     <p>Local-first deterministic image repair CLI &amp; zero-upload browser studio. Offline EN/中文 recipes, target-KB compression &amp; quality audit gates.</p>
@@ -1764,6 +1765,10 @@ async function main() {
     const avatarAfter = path.join(COMPARE_DIR, "social-avatar-after.png");
     await renderHtmlFixture(browser, buildAvatarFixtureHtml(), 1200, 800, avatarBefore);
 
+    // Keep the recorded labels and APPLIED checks independent of the host language.
+    const studioPage = (width, height, deviceScaleFactor = 1) =>
+      browser.newPage({ locale: "en-US", viewport: { width, height }, deviceScaleFactor });
+
     // --- A. Desktop 1440x900 Studio Captures (100% self-consistent Light, Dark, Export Pack & Audit) ---
     console.log("Capturing 1440x900 desktop Studio (light, dark, export pack)...");
     const rawLight = path.join(DOCS, "studio-screenshot.png");
@@ -1772,7 +1777,7 @@ async function main() {
     const studioPrompt = "清理产品图，提亮，稍微锐化，导出 1200px";
 
     async function captureDesktopStudio(theme, outPath) {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+      const page = await studioPage(1440, 900);
       await page.goto(`${baseUrl}/?theme=${theme}`, { waitUntil: "networkidle" });
       await page.setInputFiles("#fileInput", cleanBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
@@ -1796,7 +1801,7 @@ async function main() {
 
     // Export Pack & Audit capture (full-width focus, real serum bottle photo, clean contact sheet & PASS/WARN badges)
     {
-      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+      const page = await studioPage(1440, 900);
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
       await page.setInputFiles("#fileInput", cleanBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
@@ -1816,13 +1821,13 @@ async function main() {
 
     await renderMacFrame(browser, rawLight, path.join(DOCS, "mac-studio-light.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.8",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.5.0",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "mac-studio-light.png"));
 
     await renderMacFrame(browser, rawDark, path.join(DOCS, "mac-studio-dark.png"), {
       theme: "dark",
-      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.4.8",
+      urlLabel: "http://127.0.0.1:7860 — PixelPatch Studio v0.5.0",
     });
     fs.copyFileSync(path.join(DOCS, "mac-studio-dark.png"), path.join(SITE_ASSETS, "mac-studio-dark.png"));
 
@@ -1830,7 +1835,7 @@ async function main() {
     console.log("Capturing honest unsupported_hints panel (证件照换蓝底)...");
     const rawUnsupported = path.join(tmpDir, "studio-unsupported-raw.png");
     {
-      const page = await browser.newPage({ viewport: { width: 1120, height: 640 }, deviceScaleFactor: 1 });
+      const page = await studioPage(1120, 640);
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
       await page.setInputFiles("#fileInput", avatarBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
@@ -1845,7 +1850,7 @@ async function main() {
     }
     await renderMacFrame(browser, rawUnsupported, path.join(DOCS, "studio-unsupported-hint.png"), {
       theme: "light",
-      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.4.8)",
+      urlLabel: "http://127.0.0.1:7860 — Honest Capability Boundary (v0.5.0)",
       innerWidth: 1120,
       innerHeight: 640,
     });
@@ -1861,7 +1866,7 @@ async function main() {
     const rawMobXhs = path.join(tmpDir, "mobile-xhs-raw.png");
 
     {
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
+      const page = await studioPage(390, 760, 2);
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
       await page.setInputFiles("#fileInput", mktBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
@@ -1879,7 +1884,7 @@ async function main() {
     }
 
     {
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
+      const page = await studioPage(390, 760, 2);
       await page.goto(`${baseUrl}/?theme=dark`, { waitUntil: "networkidle" });
       await page.setInputFiles("#fileInput", cleanBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
@@ -1911,7 +1916,7 @@ async function main() {
     const xhsDeltaPct = (((xhsCliBytes - xhsBeforeBytes) / xhsBeforeBytes) * 100).toFixed(1);
 
     {
-      const page = await browser.newPage({ viewport: { width: 390, height: 760 }, deviceScaleFactor: 2 });
+      const page = await studioPage(390, 760, 2);
       await page.goto(`${baseUrl}/?theme=light`, { waitUntil: "networkidle" });
       await page.setInputFiles("#fileInput", cleanBefore);
       await page.waitForSelector("#compareViewport:not(.hidden)");
@@ -1945,19 +1950,19 @@ async function main() {
 
     await renderIphoneFrame(browser, rawMobCompare, path.join(DOCS, "iphone-compare.png"), {
       theme: "light",
-      caption: "v0.4.8 · 390px Studio · Before / After Split",
+      caption: "v0.5.0 · 390px Studio · Before / After Split",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-compare.png"), path.join(SITE_ASSETS, "iphone-compare.png"));
 
     await renderIphoneFrame(browser, rawMobExport, path.join(DOCS, "iphone-export.png"), {
       theme: "dark",
-      caption: "v0.4.8 · 390px Studio · Export Pack & Audit",
+      caption: "v0.5.0 · 390px Studio · Export Pack & Audit",
     });
     fs.copyFileSync(path.join(DOCS, "iphone-export.png"), path.join(SITE_ASSETS, "iphone-export.png"));
 
     await renderIphoneFrame(browser, rawMobXhs, path.join(DOCS, "iphone-xhs-targetkb.png"), {
       theme: "light",
-      caption: `v0.4.8 · 3:4 1080×1440 · ${fmtKb(xhsCliBytes)} (${xhsDeltaPct}%)`,
+      caption: `v0.5.0 · 3:4 1080×1440 · ${fmtKb(xhsCliBytes)} (${xhsDeltaPct}%)`,
     });
     fs.copyFileSync(path.join(DOCS, "iphone-xhs-targetkb.png"), path.join(SITE_ASSETS, "iphone-xhs-targetkb.png"));
 
@@ -2010,7 +2015,7 @@ async function main() {
     console.log(`Generated ${demoWebpDark} (${fmtKb(webpDarkBytes)})`);
 
     // --- E. Refresh 1200x630 OG Preview ---
-    console.log("Rendering fresh v0.4.8 OG preview card...");
+    console.log("Rendering fresh v0.5.0 OG preview card...");
     await renderOgCard(browser, path.join(DOCS, "mac-studio-light.png"), path.join(SITE_ASSETS, "og-preview.png"));
 
     console.log(

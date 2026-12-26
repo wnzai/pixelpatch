@@ -194,10 +194,14 @@ def restricted_windows_smoke():
         _fields_ = [("process", w.HANDLE), ("thread", w.HANDLE),
                     ("pid", w.DWORD), ("tid", w.DWORD)]
 
+    class MandatoryLabel(c.Structure):
+        _fields_ = [("sid", w.LPVOID), ("attributes", w.DWORD)]
+
     kernel = c.WinDLL("kernel32", use_last_error=True)
     security = c.WinDLL("advapi32", use_last_error=True)
     current, restricted = w.HANDLE(), w.HANDLE()
     descriptor = w.LPVOID()
+    medium = w.LPVOID()
     process = ProcessInfo()
     startup = StartupInfo(cb=c.sizeof(StartupInfo))
     command = c.create_unicode_buffer(subprocess.list2cmdline(
@@ -237,6 +241,14 @@ def restricted_windows_smoke():
             raise c.WinError(c.get_last_error())
         if not security.SetTokenInformation(restricted, 6, c.byref(dacl), c.sizeof(dacl)):
             raise c.WinError(c.get_last_error())
+        # The runner retains high integrity after filtering. Lower only the
+        # child token to medium and verify its actual SID in smoke().
+        if not security.ConvertStringSidToSidW("S-1-16-8192", c.byref(medium)):
+            raise c.WinError(c.get_last_error())
+        label = MandatoryLabel(medium, 0x20)  # SE_GROUP_INTEGRITY
+        size = c.sizeof(label) + security.GetLengthSid(medium)
+        if not security.SetTokenInformation(restricted, 25, c.byref(label), size):
+            raise c.WinError(c.get_last_error())
         if not security.CreateProcessAsUserW(restricted, None, command, None, None, True,
                                             0, None, None, c.byref(startup), c.byref(process)):
             raise c.WinError(c.get_last_error())
@@ -251,6 +263,8 @@ def restricted_windows_smoke():
         print(log.read().decode("utf-8", errors="replace"))
         require(code.value == 0, f"Restricted smoke test exited with {code.value}")
     finally:
+        if medium:
+            kernel.LocalFree(medium)
         if descriptor:
             kernel.LocalFree(descriptor)
         stdin.close()

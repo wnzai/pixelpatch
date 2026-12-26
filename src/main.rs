@@ -4,24 +4,24 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
 use pixelpatch::audit::{
-    AuditPolicy, AuditSummary, FailOnThreshold, audit_path, builtin_audit_profiles,
+    AuditPolicy, AuditSummary, FailOnThreshold, audit_path_with_report, builtin_audit_profiles,
     find_audit_profile,
 };
-use pixelpatch::batch::{BatchOptions, run_batch_with_audit};
+use pixelpatch::batch::{BatchOptions, run_batch_with_outputs, scan_images};
 use pixelpatch::contact_sheet::{
     ContactSheetOptions, MAX_CONTACT_SHEET_TILES, build_contact_sheet_from_tiles,
     prepare_contact_sheet_tile,
 };
 use pixelpatch::export_pack::{
-    builtin_export_templates, find_export_template, write_export_pack_with_audit,
+    builtin_export_templates, find_export_template, write_export_pack_with_outputs,
 };
 use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
-    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes,
-    process_file_with_target,
+    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes, render_file,
 };
+use pixelpatch::outputs::{OutputPlan, SourceGuard};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -75,6 +75,9 @@ enum Commands {
         /// Output PNG path.
         #[arg(short, long, default_value = "sample.png")]
         output: PathBuf,
+        /// Allow replacing an existing sample file.
+        #[arg(long)]
+        overwrite: bool,
         /// Image width in pixels.
         #[arg(long, default_value_t = 760)]
         width: u32,
@@ -209,7 +212,7 @@ struct ApplyArgs {
     #[arg(long)]
     target_kb: Option<u64>,
 
-    /// Allow overwriting an existing output file (including in-place edits).
+    /// Allow replacing existing outputs, including in-place edits and saved recipes.
     #[arg(long)]
     overwrite: bool,
 
@@ -259,7 +262,7 @@ struct AuditFlags {
 
 #[derive(Args, Debug)]
 struct AuditArgs {
-    /// Image file or folder to audit.
+    /// Image file or folder to audit. Direct links are allowed. File and directory symlinks inside folders are skipped.
     #[arg(short, long)]
     input: PathBuf,
 
@@ -295,6 +298,10 @@ struct AuditArgs {
     #[arg(long)]
     fail_on: Option<String>,
 
+    /// Allow replacing an existing report file.
+    #[arg(long, requires = "report")]
+    overwrite: bool,
+
     /// Print full machine-readable JSON audit summary.
     #[arg(long)]
     json: bool,
@@ -302,7 +309,7 @@ struct AuditArgs {
 
 #[derive(Args, Debug)]
 struct BatchArgs {
-    /// Source directory containing images.
+    /// Source directory. The root may be a link. File and directory symlinks inside are skipped.
     #[arg(short = 'i', long)]
     input_dir: PathBuf,
 
@@ -320,7 +327,7 @@ struct BatchArgs {
     #[arg(long)]
     recursive: bool,
 
-    /// Allow overwriting existing files or writing in-place.
+    /// Allow replacing existing outputs, including in-place edits, sheets and reports.
     #[arg(long)]
     overwrite: bool,
 
@@ -369,7 +376,7 @@ struct ExportPackArgs {
     #[arg(long)]
     contact_sheet: Option<PathBuf>,
 
-    /// Allow overwriting existing files.
+    /// Allow replacing existing variants, sheets and reports.
     #[arg(long)]
     overwrite: bool,
 
@@ -380,7 +387,7 @@ struct ExportPackArgs {
 
 #[derive(Args, Debug)]
 struct ContactSheetArgs {
-    /// Source directory containing images.
+    /// Source directory. The root may be a link. File and directory symlinks inside are skipped.
     #[arg(short = 'i', long)]
     input_dir: PathBuf,
 
@@ -427,6 +434,10 @@ struct SuggestArgs {
     #[arg(short, long)]
     output: Option<PathBuf>,
 
+    /// Allow replacing an existing recipe file.
+    #[arg(long, requires = "output")]
+    overwrite: bool,
+
     /// Print raw JSON suggestion.
     #[arg(long)]
     json: bool,
@@ -457,7 +468,8 @@ async fn run() -> anyhow::Result<()> {
             output,
             width,
             height,
-        } => cmd_sample(output, width, height),
+            overwrite,
+        } => cmd_sample(output, width, height, overwrite),
         Commands::Serve { host, port } => pixelpatch::server::serve(&host, port).await,
         Commands::Doctor { json } => cmd_doctor(json),
         Commands::Version { json } => cmd_version(json),
@@ -607,37 +619,6 @@ fn check_input_extension(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_recipe_destination(path: &Path, input: &Path, output: &Path) -> anyhow::Result<()> {
-    // Resolve existing aliases, including a symlink to the input.
-    let resolved = |path: &Path| {
-        path.canonicalize().ok().or_else(|| {
-            let parent = path.parent()?;
-            let dir = if parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                parent
-            };
-            Some(dir.canonicalize().ok()?.join(path.file_name()?))
-        })
-    };
-    for image in [input, output] {
-        if path == image || resolved(path).is_some_and(|p| Some(p) == resolved(image)) {
-            bail!(
-                "--save-recipe must use a different path from the image: {}",
-                path.display()
-            );
-        }
-        #[cfg(unix)]
-        if let (Ok(a), Ok(b)) = (path.metadata(), image.metadata()) {
-            use std::os::unix::fs::MetadataExt;
-            if a.dev() == b.dev() && a.ino() == b.ino() {
-                bail!("--save-recipe points to the image: {}", path.display());
-            }
-        }
-    }
-    Ok(())
-}
-
 async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
         bail!("input file does not exist: {}", args.input.display());
@@ -649,17 +630,16 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         );
     }
     check_input_extension(&args.input)?;
-    if args.output.is_dir() {
-        bail!(
-            "output path is a directory, not a file: {}",
-            args.output.display()
-        );
+    let mut sources = SourceGuard::default();
+    sources.lock_image(&args.input, args.overwrite)?;
+    let mut plan = OutputPlan::default();
+    plan.input(&args.input)?;
+    if let Some(path) = &args.flags.recipe {
+        plan.input(path)?;
     }
-    if args.output.exists() && !args.overwrite {
-        bail!(
-            "output file already exists: {} (pass --overwrite to replace)",
-            args.output.display()
-        );
+    plan.image(&args.output, &args.input, args.overwrite, false)?;
+    if let Some(path) = &args.save_recipe {
+        plan.output(path, "--save-recipe", args.overwrite)?;
     }
     validate_quality(args.quality)?;
 
@@ -674,24 +654,6 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         eprintln!("note: {hint}");
     }
     let recipe = resolved.recipe;
-    if let Some(save_path) = &args.save_recipe {
-        if save_path.is_dir() {
-            bail!(
-                "--save-recipe path is a directory, not a file: {}",
-                save_path.display()
-            );
-        }
-        if let Some(parent) = save_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).with_context(|| {
-                format!("failed to create recipe directory {}", parent.display())
-            })?;
-        }
-        // A new parent must exist before canonicalize can resolve aliases such as dir/../dir.
-        check_recipe_destination(save_path, &args.input, &args.output)?;
-    }
-
     let fmt_override = args
         .format
         .as_deref()
@@ -699,7 +661,7 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let report = process_file_with_target(
+    let processed = render_file(
         &args.input,
         &args.output,
         &recipe,
@@ -717,9 +679,10 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         }
     })?;
 
+    let mut tx = plan.prepare()?;
+    tx.stage(&args.output, &processed.encoded)?;
     if let Some(save_path) = &args.save_recipe {
-        pixelpatch::fsutil::write_atomic(save_path, recipe.to_json_pretty()?)
-            .with_context(|| format!("failed to write recipe to {}", save_path.display()))?;
+        tx.stage(save_path, recipe.to_json_pretty()?)?;
         if let Some(kb) = args.target_kb.or(resolved.suggested_target_kb) {
             // Recipes describe pixel operations only; the byte budget is an encode option.
             eprintln!(
@@ -728,6 +691,8 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
             );
         }
     }
+    tx.commit()?;
+    let report = processed.report;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
@@ -797,7 +762,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let summary = run_batch_with_audit(
+    let summary = run_batch_with_outputs(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -811,11 +776,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         &recipe,
         &policy_id,
         &policy,
+        args.flags.recipe.as_deref(),
+        args.audit.audit_report.as_deref(),
     )?;
-
-    if let (Some(report_path), Some(audit)) = (&args.audit.audit_report, &summary.audit) {
-        write_json_file(report_path, audit)?;
-    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -929,7 +892,7 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
     }
     let recipe = resolved.recipe;
     let (policy_id, policy, fail_on) = resolve_audit_flags(&args.audit)?;
-    let summary = write_export_pack_with_audit(
+    let summary = write_export_pack_with_outputs(
         &args.input,
         &args.output_dir,
         &recipe,
@@ -938,11 +901,9 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
         args.overwrite,
         &policy_id,
         &policy,
+        args.flags.recipe.as_deref(),
+        args.audit.audit_report.as_deref(),
     )?;
-
-    if let (Some(report_path), Some(audit)) = (&args.audit.audit_report, &summary.audit) {
-        write_json_file(report_path, audit)?;
-    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
@@ -1017,7 +978,14 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         .map(FailOnThreshold::parse)
         .transpose()?;
 
-    let summary = audit_path(&args.input, args.recursive, &profile.id, &policy)?;
+    let summary = audit_path_with_report(
+        &args.input,
+        args.recursive,
+        &profile.id,
+        &policy,
+        args.report.as_deref(),
+        args.overwrite,
+    )?;
 
     if let Some(report_path) = &args.report {
         write_json_file(report_path, &summary)?;
@@ -1138,18 +1106,6 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
             args.input_dir.display()
         );
     }
-    if args.output.is_dir() {
-        bail!(
-            "output path is a directory, not a file: {}",
-            args.output.display()
-        );
-    }
-    if args.output.exists() && !args.overwrite {
-        bail!(
-            "output file already exists: {} (pass --overwrite to replace)",
-            args.output.display()
-        );
-    }
     pixelpatch::contact_sheet::check_contact_sheet_path(&args.output)?;
     if !(1..=8).contains(&args.columns) {
         bail!(
@@ -1164,30 +1120,19 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         );
     }
 
-    let mut entries: Vec<PathBuf> = std::fs::read_dir(&args.input_dir)?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .map(|ext| {
-                        matches!(
-                            ext.to_ascii_lowercase().as_str(),
-                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"
-                        )
-                    })
-                    .unwrap_or(false)
-        })
-        .collect();
-    entries.sort();
-
+    let entries = scan_images(&args.input_dir, false)?;
     if entries.is_empty() {
         bail!(
             "no supported images found in directory: {}",
             args.input_dir.display()
         );
     }
+    let mut plan = OutputPlan::default();
+    for path in &entries {
+        plan.input(path)?;
+    }
+    plan.output(&args.output, "contact sheet", args.overwrite)?;
+    drop(plan);
     if entries.len() > MAX_CONTACT_SHEET_TILES {
         eprintln!(
             "note: found {} images in {}; contact sheet includes the first {} sorted files",
@@ -1284,15 +1229,12 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
         AiEndpointConfig::from_env()
     };
 
+    if let Some(out_path) = &args.output {
+        OutputPlan::default().output(out_path, "suggested recipe", args.overwrite)?;
+    }
     let suggestion = suggest_recipe(&prompt, None, ai_cfg.as_ref()).await;
 
     if let Some(out_path) = &args.output {
-        if out_path.is_dir() {
-            bail!(
-                "output path is a directory, not a file: {}",
-                out_path.display()
-            );
-        }
         if let Some(parent) = out_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -1365,6 +1307,7 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
             input.display()
         );
     }
+    pixelpatch::outputs::check_image_path(&input)?;
     let bytes =
         std::fs::read(&input).with_context(|| format!("failed to read {}", input.display()))?;
     check_input_extension(&input)?;
@@ -1396,13 +1339,8 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn cmd_sample(output: PathBuf, width: u32, height: u32) -> anyhow::Result<()> {
-    if output.is_dir() {
-        bail!(
-            "output path is a directory, not a file: {}",
-            output.display()
-        );
-    }
+fn cmd_sample(output: PathBuf, width: u32, height: u32, overwrite: bool) -> anyhow::Result<()> {
+    OutputPlan::default().output(&output, "sample", overwrite)?;
     let bytes = generate_sample_png_bytes(width, height)?;
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()

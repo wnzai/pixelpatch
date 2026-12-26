@@ -1,0 +1,667 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use pixelpatch::fixture::generate_sample_png_bytes;
+use tempfile::TempDir;
+use walkdir::WalkDir;
+
+fn fixture() -> TempDir {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(
+        root.join("src/a.png"),
+        generate_sample_png_bytes(96, 64).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/b.png"),
+        generate_sample_png_bytes(64, 96).unwrap(),
+    )
+    .unwrap();
+    tmp
+}
+
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Directory,
+    File(Vec<u8>),
+    Link(PathBuf),
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, Entry> {
+    WalkDir::new(root)
+        .into_iter()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let value = if entry.file_type().is_symlink() {
+                Entry::Link(fs::read_link(path).unwrap())
+            } else if entry.file_type().is_dir() {
+                Entry::Directory
+            } else {
+                Entry::File(fs::read(path).unwrap())
+            };
+            (path.strip_prefix(root).unwrap().to_owned(), value)
+        })
+        .collect()
+}
+
+fn run(root: &Path, args: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(args.split_whitespace())
+        .output()
+        .unwrap()
+}
+
+fn reject(root: &Path, args: &str, paths: &[&str]) {
+    let before = snapshot(root);
+    let result = run(root, args);
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{args:?}");
+    for path in paths {
+        assert!(error.contains(path), "{args:?} missing {path} in {error}");
+    }
+    assert_eq!(snapshot(root), before, "{args:?}");
+}
+
+fn succeed(root: &Path, args: &str) -> String {
+    let result = run(root, args);
+    assert!(
+        result.status.success(),
+        "{args:?} {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn interrupted_reservations_are_private_but_user_hidden_directories_are_scanned() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let user = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(user.join("new")).unwrap();
+    fs::copy(root.join("src/a.png"), user.join("new/user.png")).unwrap();
+    {
+        let dir = root.join("src/.pixelpatch-ABC124");
+        fs::create_dir_all(dir.join("new")).unwrap();
+        fs::create_dir(dir.join("old")).unwrap();
+        fs::write(dir.join("pixelpatch-transaction-v1"), b"preparing").unwrap();
+        fs::write(dir.join("unknown.txt"), b"keep").unwrap();
+        fs::write(dir.join("new/a.png"), b"").unwrap();
+        fs::hard_link(root.join("src/b.png"), dir.join("old/b.png")).unwrap();
+        fs::copy(root.join("src/b.png"), dir.join("new/b.png")).unwrap();
+    }
+    let before = snapshot(root);
+    let audit = succeed(root, "audit -i src --recursive --json");
+    assert!(audit.contains("\"total_items\": 3"));
+    assert!(audit.contains("\"failed\": 0"));
+    assert_eq!(snapshot(root), before);
+    let batch = succeed(
+        root,
+        "batch -i src -o out --recursive --brightness 0.1 --json",
+    );
+    assert!(batch.contains("\"succeeded\": 3"));
+    assert!(root.join("out/.pixelpatch-ABC123/new/user.png").is_file());
+    assert!(!root.join("out/.pixelpatch-ABC124").exists());
+    reject(
+        root,
+        "contact-sheet -i src/.pixelpatch-ABC124/new -o sheet.png",
+        &["transaction"],
+    );
+    reject(
+        root,
+        "audit -i src/.pixelpatch-ABC124/old/b.png",
+        &["transaction"],
+    );
+    reject(
+        root,
+        "apply -i src/a.png -o src/.pixelpatch-ABC124/old/b.png --overwrite",
+        &["transaction"],
+    );
+    let retry = succeed(
+        root,
+        "batch -i src -o src --recursive --overwrite --brightness 0.1 --json",
+    );
+    assert!(retry.contains("\"succeeded\": 3"));
+    for name in ["a.png", "b.png", ".pixelpatch-ABC123/new/user.png"] {
+        assert_eq!(
+            fs::read(root.join("src").join(name)).unwrap(),
+            fs::read(root.join("out").join(name)).unwrap()
+        );
+    }
+    let after = snapshot(root);
+    for (path, entry) in before {
+        if path.starts_with("src/.pixelpatch-ABC124") {
+            assert_eq!(after[&path], entry);
+        }
+    }
+}
+
+#[test]
+fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
+    for marked in [false, true] {
+        let tmp = fixture();
+        let root = tmp.path();
+        let dir = root.join("src/.pixelpatch-ABC123");
+        fs::create_dir_all(dir.join("new")).unwrap();
+        fs::create_dir(dir.join("old")).unwrap();
+        if marked {
+            fs::write(
+                dir.join("pixelpatch-transaction-v1"),
+                b"preparingpublishing",
+            )
+            .unwrap();
+        }
+        for name in ["a.png", "b.png"] {
+            fs::hard_link(root.join("src").join(name), dir.join("old").join(name)).unwrap();
+        }
+        fs::copy(root.join("src/b.png"), dir.join("new/b.png")).unwrap();
+        fs::copy(root.join("src/a.png"), dir.join("new/a.png")).unwrap();
+        fs::rename(dir.join("new/a.png"), root.join("src/a.png")).unwrap();
+        let reason = if marked { "unsafe source" } else { "ambiguous" };
+        for command in [
+            "batch -i src -o src --recursive --overwrite --brightness 0.1",
+            "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
+            "batch -i src -o out --recursive --brightness 0.1 --json",
+            "apply -i src/a.png -o out/a.png --brightness 0.1",
+            "export-pack -i src/a.png -o out",
+        ] {
+            reject(root, command, &[reason, "old/", ".pixelpatch-ABC123"]);
+        }
+        assert!(dir.join("old/a.png").exists());
+        assert!(dir.join("new/b.png").exists());
+    }
+}
+
+#[test]
+fn ambiguous_directories_require_an_explicit_decision() {
+    for marker in [None, Some("123456789"), Some("preparingp"), Some("")] {
+        let tmp = fixture();
+        let root = tmp.path();
+        let dir = root.join("src/.pixelpatch-ABC123");
+        fs::create_dir_all(dir.join("new")).unwrap();
+        fs::create_dir(dir.join("old")).unwrap();
+        fs::copy(root.join("src/a.png"), dir.join("new/photo.png")).unwrap();
+        if let Some(contents) = marker {
+            fs::write(dir.join("pixelpatch-transaction-v1"), contents).unwrap();
+        }
+        for cmd in [
+            "audit -i src --recursive --json",
+            "batch -i src -o out --recursive --contact-sheet sheet.png",
+            "contact-sheet -i src -o sheet.png",
+            "apply -i src/a.png -o out/a.png",
+        ] {
+            reject(root, cmd, &["ambiguous", ".pixelpatch-ABC123", "preserve"]);
+        }
+        fs::rename(&dir, root.join("src/.photos")).unwrap();
+        assert!(succeed(root, "audit -i src --recursive --json").contains("\"total_items\": 3"));
+    }
+}
+
+#[test]
+fn unmarked_hard_links_are_ambiguous_before_any_write() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    let top = root.join("src/a.png");
+    let old = dir.join("old/a.png");
+    fs::hard_link(&top, &old).unwrap();
+    fs::copy(root.join("src/b.png"), dir.join("new/a.png")).unwrap();
+    for command in [
+        "audit -i src --recursive --report report.json",
+        "audit -i src/a.png --report report.json",
+        "inspect -i src/a.png",
+        "contact-sheet -i src -o sheet.png",
+        "batch -i src -o out --recursive --brightness 0.1 --contact-sheet sheet.png",
+        "batch -i src -o src --recursive --brightness 0.1 --overwrite",
+        "apply -i src/a.png -o src/a.png --brightness 0.1 --overwrite",
+        "export-pack -i src/a.png -o out",
+        "sample -o src/a.png --overwrite",
+        "audit -i src/.pixelpatch-ABC123/old/a.png",
+    ] {
+        reject(
+            root,
+            command,
+            &["ambiguous", ".pixelpatch-ABC123", "hard link", "old/"],
+        );
+        #[cfg(windows)]
+        assert!(same_file::is_same_file(&top, &old).unwrap());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(top.metadata().unwrap().nlink(), 2);
+            assert_eq!(top.metadata().unwrap().ino(), old.metadata().unwrap().ino());
+        }
+    }
+    fs::rename(dir, root.join("src/versions")).unwrap();
+    let audit = succeed(root, "audit -i src --recursive --json");
+    assert!(audit.contains("\"total_items\": 4"));
+    let batch = succeed(
+        root,
+        "batch -i src -o out --recursive --brightness 0.1 --json",
+    );
+    assert!(batch.contains("\"succeeded\": 4"));
+    for path in ["a.png", "b.png", "versions/old/a.png", "versions/new/a.png"] {
+        assert!(root.join("out").join(path).is_file());
+    }
+    assert_eq!(
+        fs::read(top).unwrap(),
+        fs::read(root.join("src/versions/old/a.png")).unwrap()
+    );
+}
+
+#[test]
+fn unmarked_reservations_need_manual_recovery_even_when_empty_files_match() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::write(dir.join("new/a.png"), b"").unwrap();
+    reject(
+        root,
+        "batch -i src -o src --recursive --overwrite",
+        &["ambiguous"],
+    );
+    reject(root, "audit -i src --recursive", &["ambiguous"]);
+    fs::rename(dir, root.join("recovery")).unwrap();
+    assert!(succeed(root, "audit -i src --recursive --json").contains("\"total_items\": 2"));
+}
+
+#[test]
+fn legacy_backups_with_extra_files_are_never_delivered() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::hard_link(root.join("src/a.png"), dir.join("old/a.png")).unwrap();
+    fs::write(dir.join(".DS_Store"), b"unknown").unwrap();
+    reject(
+        root,
+        "batch -i src -o out --recursive",
+        &["ambiguous", ".pixelpatch-ABC123"],
+    );
+    reject(
+        root,
+        "audit -i src --recursive",
+        &["ambiguous", ".pixelpatch-ABC123"],
+    );
+}
+
+#[test]
+fn a_valid_marker_cannot_hide_an_unrelated_photo_collection() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir_all(dir.join("new")).unwrap();
+    fs::write(dir.join("pixelpatch-transaction-v1"), b"preparing").unwrap();
+    fs::copy(root.join("src/a.png"), dir.join("new/photo.png")).unwrap();
+    reject(root, "audit -i src --recursive", &["ambiguous"]);
+    fs::create_dir(dir.join("old")).unwrap();
+    fs::copy(root.join("src/a.png"), dir.join("family.png")).unwrap();
+    reject(root, "batch -i src -o out --recursive", &["ambiguous"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn competing_edits_fail_before_preflight_without_waiting() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let mut guard = pixelpatch::outputs::SourceGuard::default();
+    guard.lock_directory(&root.join("src"), true).unwrap();
+    for cmd in [
+        "batch -i src -o src --recursive --overwrite --brightness 0.1",
+        "apply -i src/a.png -o src/a.png --overwrite --brightness 0.1",
+        "batch -i src -o out --recursive --brightness 0.1",
+    ] {
+        reject(root, cmd, &["cannot lock image directory"]);
+    }
+    drop(guard);
+    succeed(
+        root,
+        "batch -i src -o src --recursive --overwrite --brightness 0.1",
+    );
+}
+
+#[test]
+fn collisions_precede_every_write_even_on_a_failed_gate_or_decode() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::write(root.join("src/b.png"), b"corrupt").unwrap();
+    reject(
+        root,
+        "audit -i src --report src/b.png --fail-on fail",
+        &["src/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report src/a.png --min-width 500 --fail-on warn",
+        &["src/a.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/b.png",
+        &["out/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out/./a.png --overwrite",
+        &["out/a.png", "out/./a.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet sheet.png --audit-report new/../sheet.png",
+        &["sheet.png", "new/../sheet.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/a.png/report.json",
+        &["out/a.png", "out/a.png/report.json"],
+    );
+    reject(
+        root,
+        "batch -i src -o src/sub --recursive",
+        &["src", "src/sub"],
+    );
+    reject(
+        root,
+        "apply -i src/a.png -o out/a.png --save-recipe nested/../out/a.png",
+        &["out/a.png", "nested/../out/a.png"],
+    );
+    reject(
+        root,
+        "export-pack -i src/b.png -o pack --audit-report pack/b-hero-1600.jpg",
+        &["pack/b-hero-1600.jpg"],
+    );
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack --contact-sheet src/a.png --overwrite",
+        &["src/a.png"],
+    );
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack --contact-sheet sheet.png --audit-report ./sheet.png",
+        &["sheet.png", "./sheet.png"],
+    );
+    reject(
+        root,
+        "contact-sheet -i src -o src/b.png --overwrite",
+        &["src/b.png"],
+    );
+    #[cfg(target_os = "macos")]
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet café.png --audit-report café.png",
+        &["café.png", "café.png"],
+    );
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out/A.png",
+        &["out/a.png", "out/A.png"],
+    );
+}
+
+#[test]
+fn hard_links_and_skipped_outputs_are_reserved() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/b.png"), b"skipped").unwrap();
+    fs::hard_link(root.join("out/b.png"), root.join("report.json")).unwrap();
+    fs::hard_link(root.join("src/a.png"), root.join("alias.png")).unwrap();
+    reject(
+        root,
+        "audit -i src/a.png --report alias.png --overwrite",
+        &["src/a.png", "alias.png"],
+    );
+    reject(
+        root,
+        "apply -i src/a.png -o alias.png --overwrite",
+        &["src/a.png", "alias.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report report.json",
+        &["out/b.png", "report.json"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/b.png",
+        &["out/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet alias.png --overwrite",
+        &["src/a.png", "alias.png"],
+    );
+    fs::hard_link(root.join("out/b.png"), root.join("out/a.png")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --overwrite",
+        &["out/a.png", "out/b.png"],
+    );
+    fs::create_dir(root.join("pack")).unwrap();
+    fs::hard_link(root.join("src/a.png"), root.join("pack/a-hero-1600.jpg")).unwrap();
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack --overwrite",
+        &["src/a.png", "pack/a-hero-1600.jpg"],
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn links_inside_the_input_are_skipped_and_output_redirects_are_blocked() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("external")).unwrap();
+    fs::copy(root.join("src/a.png"), root.join("external/c.png")).unwrap();
+    symlink("../external/c.png", root.join("src/file.png")).unwrap();
+    symlink("../external", root.join("src/dir")).unwrap();
+    symlink(".", root.join("src/loop")).unwrap();
+    symlink("missing.png", root.join("src/broken.png")).unwrap();
+    symlink("src", root.join("alias")).unwrap();
+    symlink("src/a.png", root.join("alias.png")).unwrap();
+    symlink("out", root.join("out-alias")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out-alias/a.png",
+        &["out/a.png", "out-alias/a.png"],
+    );
+    reject(
+        root,
+        "audit -i alias --report alias.png --overwrite",
+        &["alias.png", "src/a.png"],
+    );
+    reject(
+        root,
+        "audit -i alias.png --report src/a.png --overwrite",
+        &["alias.png", "src/a.png"],
+    );
+    reject(
+        root,
+        "contact-sheet -i src -o alias/b.png --overwrite",
+        &["alias/b.png", "src/b.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --audit-report alias/a.png --overwrite",
+        &["alias/a.png", "src/a.png"],
+    );
+    fs::create_dir(root.join("out")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out-alias/a.png",
+        &["out/a.png", "out-alias/a.png"],
+    );
+    symlink("../external", root.join("out/dir")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --audit-report out/dir/report.json",
+        &["out/dir/report.json", "out/dir"],
+    );
+    symlink("missing", root.join("out/b.png")).unwrap();
+    reject(root, "batch -i src -o out --overwrite", &["out/b.png"]);
+    fs::remove_file(root.join("out/b.png")).unwrap();
+    assert!(succeed(root, "audit -i alias --recursive --json").contains("\"total_items\": 2"));
+    assert!(
+        succeed(root, "contact-sheet -i alias -o sheet.png --tile-size 64").contains("2 tiles")
+    );
+    assert!(
+        succeed(root, "batch -i alias -o out --recursive --json").contains("\"total_files\": 2")
+    );
+    fs::remove_file(root.join("src/dir")).unwrap();
+    fs::create_dir(root.join("src/dir")).unwrap();
+    fs::copy(root.join("src/b.png"), root.join("src/dir/c.png")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --recursive --overwrite",
+        &["out/dir/c.png", "out/dir"],
+    );
+}
+
+#[test]
+fn explicit_overwrite_and_resume_keep_their_intended_scope() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let original = fs::read(root.join("src/a.png")).unwrap();
+    reject(root, "sample -o src/a.png", &["src/a.png", "--overwrite"]);
+    reject(
+        root,
+        "suggest grayscale -o src/a.png",
+        &["src/a.png", "--overwrite"],
+    );
+    succeed(root, "sample -o sample.png --width 96 --height 64");
+    succeed(
+        root,
+        "sample -o sample.png --width 64 --height 96 --overwrite",
+    );
+    succeed(root, "suggest grayscale -o recipe.json");
+    succeed(root, "suggest grayscale -o recipe.json --overwrite");
+    reject(
+        root,
+        "apply -i src/a.png -o out.png --recipe recipe.json --save-recipe ./recipe.json --overwrite",
+        &["recipe.json", "./recipe.json"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --recipe recipe.json --audit-report recipe.json --overwrite",
+        &["recipe.json"],
+    );
+    succeed(
+        root,
+        "apply -i src/a.png -o ./src/a.png --grayscale --overwrite",
+    );
+    assert_ne!(fs::read(root.join("src/a.png")).unwrap(), original);
+    let before = fs::read(root.join("src/b.png")).unwrap();
+    succeed(root, "batch -i src -o src --grayscale --overwrite");
+    assert_ne!(fs::read(root.join("src/b.png")).unwrap(), before);
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/a.png"), &original).unwrap();
+    let text = succeed(root, "batch -i src -o out --audit-report audit.json");
+    assert!(text.contains("1 written · 1 skipped"));
+    assert_eq!(fs::read(root.join("out/a.png")).unwrap(), original);
+    reject(
+        root,
+        "audit -i src --report audit.json",
+        &["audit.json", "--overwrite"],
+    );
+    succeed(root, "audit -i src --report audit.json --overwrite");
+}
+
+#[test]
+fn new_names_use_the_destination_filesystems_equivalence() {
+    let tmp = fixture();
+    let root = tmp.path();
+    for (first, second) in [("ς.png", "σ.png"), ("ſ.png", "s.png")] {
+        let probe = root.join(first);
+        fs::write(&probe, b"probe").unwrap();
+        let aliases = root.join(second).exists();
+        fs::remove_file(probe).unwrap();
+        if !aliases {
+            continue;
+        }
+        fs::copy(root.join("src/a.png"), root.join("src").join(first)).unwrap();
+        for flag in ["--audit-report", "--contact-sheet"] {
+            for overwrite in ["", "--overwrite"] {
+                reject(
+                    root,
+                    &format!("batch -i src -o out {flag} out/{second} {overwrite}"),
+                    &[first, second],
+                );
+            }
+        }
+        fs::remove_file(root.join("src").join(first)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_parents_are_checked_through_every_alias() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::create_dir(root.join("external")).unwrap();
+    fs::write(root.join("external/x.png"), b"external").unwrap();
+    symlink("../external", root.join("out/l")).unwrap();
+    symlink("out/l", root.join("via")).unwrap();
+    symlink("via", root.join("outer")).unwrap();
+    for cmd in ["batch -i src", "export-pack -i src/a.png"] {
+        for flag in ["--audit-report", "--contact-sheet"] {
+            reject(
+                root,
+                &format!("{cmd} -o out --overwrite {flag} outer/x.png"),
+                &["outer/x.png", "out/l"],
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unwritable_sidecars_preserve_existing_outputs_and_leave_no_directories() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = fixture();
+    let root = tmp.path();
+    let deny = root.join("deny");
+    fs::create_dir(&deny).unwrap();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/a.png"), b"existing").unwrap();
+    fs::write(root.join("out/a-hero-1600.jpg"), b"existing").unwrap();
+    fs::set_permissions(&deny, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::write(deny.join("probe"), b"x").is_err() {
+        for cmd in ["batch -i src", "export-pack -i src/a.png"] {
+            for flag in ["--audit-report", "--contact-sheet"] {
+                reject(
+                    root,
+                    &format!("{cmd} -o out --overwrite {flag} deny/x.png"),
+                    &["deny/x.png", "Permission denied"],
+                );
+            }
+        }
+        reject(
+            root,
+            "apply -i src/a.png -o src/a.png --overwrite --grayscale --save-recipe deny/recipe.json",
+            &["deny/recipe.json", "Permission denied"],
+        );
+        reject(
+            root,
+            "batch -i src -o new/nested --audit-report deny/report.json",
+            &["deny/report.json", "Permission denied"],
+        );
+    }
+    fs::set_permissions(&deny, fs::Permissions::from_mode(0o755)).unwrap();
+}

@@ -9,6 +9,7 @@ use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, process_bytes};
+use crate::outputs::{OutputPlan, SourceGuard, key, resolve_dir};
 use crate::recipe::{Operation, Recipe, ResizeFit};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,11 +312,7 @@ pub fn render_export_pack_with_audit(
             },
         )?;
 
-        let filename = format!(
-            "{safe_stem}-{}.{}",
-            variant.suffix,
-            variant.format.extension()
-        );
+        let filename = variant.filename(&safe_stem);
         total_out_bytes += processed.encoded.len();
 
         let item_audit = audit_processed_item_with_bytes(
@@ -415,9 +412,38 @@ pub fn write_export_pack_with_audit(
     audit_policy_id: &str,
     audit_policy: &AuditPolicy,
 ) -> Result<ExportPackSummary> {
+    write_export_pack_with_outputs(
+        input_path,
+        output_dir,
+        base_recipe,
+        template,
+        contact_sheet_path,
+        overwrite,
+        audit_policy_id,
+        audit_policy,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_export_pack_with_outputs(
+    input_path: &Path,
+    output_dir: &Path,
+    base_recipe: &Recipe,
+    template: &ExportTemplate,
+    contact_sheet_path: Option<&Path>,
+    overwrite: bool,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+) -> Result<ExportPackSummary> {
     if let Some(sheet) = contact_sheet_path {
         crate::contact_sheet::check_contact_sheet_path(sheet)?;
     }
+    let mut sources = SourceGuard::default();
+    sources.lock_image(input_path, false)?;
     let bytes =
         std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let stem = input_path
@@ -425,9 +451,26 @@ pub fn write_export_pack_with_audit(
         .and_then(|s| s.to_str())
         .unwrap_or("image");
 
-    std::fs::create_dir_all(output_dir)
-        .map_err(|e| PixelPatchError::path_io("create output directory", output_dir, e))?;
-
+    let mut plan = OutputPlan::under_root(key(&resolve_dir(output_dir)?));
+    plan.input(input_path)?;
+    if let Some(path) = recipe_path {
+        plan.input(path)?;
+    }
+    let safe_stem = sanitize_stem(stem);
+    for variant in &template.variants {
+        plan.output(
+            &output_dir.join(variant.filename(&safe_stem)),
+            "export variant",
+            overwrite,
+        )?;
+    }
+    if let Some(sheet) = contact_sheet_path {
+        plan.output(sheet, "contact sheet", overwrite)?;
+    }
+    if let Some(report) = report_path {
+        plan.output(report, "--audit-report", overwrite)?;
+    }
+    let mut tx = plan.prepare()?;
     let mut rendered = render_export_pack_with_audit(
         &bytes,
         stem,
@@ -438,48 +481,28 @@ pub fn write_export_pack_with_audit(
         audit_policy,
     )?;
 
-    // Preflight the complete pack so a conflict on the final variant or sheet
-    // cannot leave earlier files behind.
-    let destinations = rendered
-        .variants
-        .iter()
-        .map(|item| output_dir.join(&item.summary.filename))
-        .chain(contact_sheet_path.map(Path::to_owned));
-    let mut paths = std::collections::HashSet::new();
-    for dest in destinations {
-        if !paths.insert(dest.clone()) {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "duplicate export path: {}",
-                dest.display()
-            )));
-        }
-        if dest.exists() && !overwrite {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "output file already exists: {} (pass --overwrite to replace)",
-                dest.display()
-            )));
-        }
-    }
     for item in &rendered.variants {
         let dest = output_dir.join(&item.summary.filename);
-        crate::fsutil::write_atomic(&dest, &item.encoded)
-            .map_err(|e| PixelPatchError::path_io("write", &dest, e))?;
+        tx.stage(&dest, &item.encoded)?;
     }
 
     if let (Some(sheet_path), Some(sheet_bytes)) = (contact_sheet_path, &rendered.contact_sheet_png)
     {
-        if let Some(parent) = sheet_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-        }
-        crate::fsutil::write_atomic(sheet_path, sheet_bytes)
-            .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
+        tx.stage(sheet_path, sheet_bytes)?;
         rendered.summary.contact_sheet_path = Some(sheet_path.display().to_string());
     }
 
+    if let (Some(path), Some(audit)) = (report_path, &rendered.summary.audit) {
+        tx.stage(path, serde_json::to_vec_pretty(audit)?)?;
+    }
+    tx.commit()?;
     Ok(rendered.summary)
+}
+
+impl ExportVariantSpec {
+    fn filename(&self, safe_stem: &str) -> String {
+        format!("{safe_stem}-{}.{}", self.suffix, self.format.extension())
+    }
 }
 
 fn sanitize_stem(stem: &str) -> String {

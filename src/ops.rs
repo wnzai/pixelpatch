@@ -550,6 +550,33 @@ pub fn process_file_with_target(
     jpeg_quality: u8,
     target_max_bytes: Option<usize>,
 ) -> Result<ProcessReport> {
+    let result = render_file(
+        input_path,
+        output_path,
+        recipe,
+        format_override,
+        jpeg_quality,
+        target_max_bytes,
+    )?;
+    if let Some(parent) = output_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
+    }
+    crate::fsutil::write_atomic(output_path, &result.encoded)
+        .map_err(|e| PixelPatchError::path_io("write", output_path, e))?;
+    Ok(result.report)
+}
+
+pub fn render_file(
+    input_path: &Path,
+    output_path: &Path,
+    recipe: &Recipe,
+    format_override: Option<OutputFormat>,
+    jpeg_quality: u8,
+    target_max_bytes: Option<usize>,
+) -> Result<ProcessedImage> {
     let bytes =
         std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let format = match format_override {
@@ -575,7 +602,7 @@ pub fn process_file_with_target(
         },
     };
 
-    let result = process_bytes(
+    process_bytes(
         &bytes,
         recipe,
         EncodeOptions {
@@ -583,17 +610,7 @@ pub fn process_file_with_target(
             jpeg_quality,
             target_max_bytes,
         },
-    )?;
-
-    if let Some(parent) = output_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-    }
-    crate::fsutil::write_atomic(output_path, &result.encoded)
-        .map_err(|e| PixelPatchError::path_io("write", output_path, e))?;
-    Ok(result.report)
+    )
 }
 
 struct AppliedRecipe {

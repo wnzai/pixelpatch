@@ -15,6 +15,7 @@ use crate::contact_sheet::{
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes};
+use crate::outputs::{OutputPlan, SourceGuard, key, resolve_dir};
 use crate::recipe::Recipe;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
@@ -71,21 +72,6 @@ pub struct BatchSummary {
     pub audit: Option<AuditSummary>,
 }
 
-/// Key used to detect two batch jobs that would write the same file.
-///
-/// The default filesystems on macOS (APFS) and Windows (NTFS) ignore case, so
-/// `Photo.png` and `photo.jpg` both land on one `photo.jpg`. Comparing raw
-/// paths there would let the second job overwrite or skip the first job's
-/// output, and an in-place batch would overwrite a different original.
-fn collision_key(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if cfg!(any(target_os = "macos", target_os = "windows")) {
-        raw.to_lowercase()
-    } else {
-        raw.into_owned()
-    }
-}
-
 pub fn run_batch(options: &BatchOptions, recipe: &Recipe) -> Result<BatchSummary> {
     run_batch_with_audit(options, recipe, "balanced", &AuditPolicy::default())
 }
@@ -96,23 +82,22 @@ pub fn run_batch_with_audit(
     audit_policy_id: &str,
     audit_policy: &AuditPolicy,
 ) -> Result<BatchSummary> {
+    run_batch_with_outputs(options, recipe, audit_policy_id, audit_policy, None, None)
+}
+
+pub fn run_batch_with_outputs(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+) -> Result<BatchSummary> {
     recipe.validate()?;
     audit_policy.validate()?;
 
     if let Some(sheet) = &options.contact_sheet {
-        if sheet.is_dir() {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "contact sheet path is a directory, not a file: {}",
-                sheet.display()
-            )));
-        }
         crate::contact_sheet::check_contact_sheet_path(sheet)?;
-        if sheet.exists() && !options.overwrite {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "contact sheet already exists: {} (pass --overwrite to replace)",
-                sheet.display()
-            )));
-        }
     }
 
     if !options.input_dir.exists() || !options.input_dir.is_dir() {
@@ -122,14 +107,8 @@ pub fn run_batch_with_audit(
         )));
     }
 
-    std::fs::create_dir_all(&options.output_dir)
-        .map_err(|e| PixelPatchError::path_io("create output directory", &options.output_dir, e))?;
-
-    let canon_in = std::fs::canonicalize(&options.input_dir)
-        .map_err(|e| PixelPatchError::path_io("resolve input directory", &options.input_dir, e))?;
-    let canon_out = std::fs::canonicalize(&options.output_dir).map_err(|e| {
-        PixelPatchError::path_io("resolve output directory", &options.output_dir, e)
-    })?;
+    let canon_in = key(&resolve_dir(&options.input_dir)?);
+    let canon_out = key(&resolve_dir(&options.output_dir)?);
     if canon_in == canon_out && !options.overwrite {
         return Err(PixelPatchError::BatchConflict(format!(
             "output directory {} matches input directory; pass --overwrite to allow in-place updates",
@@ -145,20 +124,10 @@ pub fn run_batch_with_audit(
     }
 
     let started = Instant::now();
-    let max_depth = if options.recursive { usize::MAX } else { 1 };
-
-    let mut files: Vec<PathBuf> = WalkDir::new(&options.input_dir)
-        .max_depth(max_depth)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            entry.file_type().is_file()
-                && (is_supported_image(entry.path())
-                    || crate::ops::unsupported_camera_extension(entry.path()).is_some())
-        })
-        .map(|entry| entry.into_path())
-        .collect();
-    files.sort();
+    let mut sources = SourceGuard::default();
+    let in_place = canon_in == canon_out;
+    sources.lock_directory(&options.input_dir, in_place)?;
+    let files = scan_images(&options.input_dir, options.recursive)?;
     if files.is_empty() {
         return Err(PixelPatchError::BatchConflict(format!(
             "no supported images in {}",
@@ -166,44 +135,40 @@ pub fn run_batch_with_audit(
         )));
     }
 
-    let mut destinations = std::collections::HashSet::new();
+    let mut plan = OutputPlan::under_root(canon_out);
+    for file in &files {
+        sources.lock_image(file, in_place)?;
+        plan.input(file)?;
+    }
+    if let Some(path) = recipe_path {
+        plan.input(path)?;
+    }
     let mut jobs = Vec::with_capacity(files.len());
-    let source_paths: std::collections::HashSet<_> = files
-        .iter()
-        .map(|p| collision_key(p.strip_prefix(&options.input_dir).unwrap_or(p)))
-        .collect();
     for input in &files {
-        let rel = input.strip_prefix(&options.input_dir).unwrap_or(input);
+        let rel = input.strip_prefix(&options.input_dir).map_err(|_| {
+            PixelPatchError::BatchConflict(format!(
+                "input `{}` outside `{}`",
+                input.display(),
+                options.input_dir.display()
+            ))
+        })?;
         let mut output = options.output_dir.join(rel);
         if let Some(fmt) = options.format_override {
             output.set_extension(fmt.extension());
         } else if OutputFormat::from_path(&output).is_none() {
             output.set_extension("png");
         }
-        let dest = output.strip_prefix(&options.output_dir).unwrap_or(&output);
-        let dest_key = collision_key(dest);
-        if !destinations.insert(collision_key(&output))
-            || (canon_in == canon_out
-                && collision_key(rel) != dest_key
-                && source_paths.contains(&dest_key))
-        {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "multiple files would overwrite {} during batch conversion",
-                output.display()
-            )));
-        }
-        if options
-            .contact_sheet
-            .as_ref()
-            .is_some_and(|sheet| collision_key(sheet) == collision_key(&output))
-        {
-            return Err(PixelPatchError::BatchConflict(format!(
-                "contact sheet conflicts with output {}",
-                output.display()
-            )));
-        }
+        plan.image(&output, input, options.overwrite, true)?;
         jobs.push(output);
     }
+    if let Some(sheet) = &options.contact_sheet {
+        plan.output(sheet, "contact sheet", options.overwrite)?;
+    }
+    if let Some(report) = report_path {
+        plan.output(report, "--audit-report", options.overwrite)?;
+    }
+    let mut tx = plan.prepare()?;
+
     let mut items = Vec::with_capacity(files.len());
     let mut audit_items = Vec::with_capacity(files.len());
     let mut succeeded = 0usize;
@@ -293,21 +258,11 @@ pub fn run_batch_with_audit(
                         target_max_bytes: options.target_max_bytes,
                     },
                 )
-            })
-            .and_then(|processed| {
-                if let Some(parent) = output_path.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-                }
-                crate::fsutil::write_atomic(&output_path, &processed.encoded)
-                    .map_err(|e| PixelPatchError::path_io("write", &output_path, e))?;
-                Ok(processed)
             });
 
         match process_outcome {
             Ok(processed) => {
+                tx.stage(&output_path, &processed.encoded)?;
                 succeeded += 1;
                 total_before += processed.report.before.bytes;
                 total_after += processed.report.after.bytes;
@@ -369,14 +324,7 @@ pub fn run_batch_with_audit(
             &sheet_tiles,
             &ContactSheetOptions::for_batch(sheet_tiles.len()),
         )?;
-        if let Some(parent) = sheet_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| PixelPatchError::path_io("create directory", parent, e))?;
-        }
-        crate::fsutil::write_atomic(sheet_path, &sheet.encoded_png)
-            .map_err(|e| PixelPatchError::path_io("write contact sheet", sheet_path, e))?;
+        tx.stage(sheet_path, &sheet.encoded_png)?;
         contact_sheet_written = Some(sheet_path.display().to_string());
         contact_sheet_tiles = Some(sheet.tiles);
         let omitted = sheet_candidates.saturating_sub(sheet.tiles);
@@ -386,6 +334,10 @@ pub fn run_batch_with_audit(
     }
 
     let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
+    if let Some(path) = report_path {
+        tx.stage(path, serde_json::to_vec_pretty(&audit)?)?;
+    }
+    tx.commit()?;
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Ok(BatchSummary {
@@ -438,4 +390,31 @@ pub fn is_supported_image(path: &Path) -> bool {
         .and_then(|e| e.to_str())
         .map(|ext| SUPPORTED_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+/// Explicit input roots may be links. Never follow links encountered inside
+/// the tree, and fail on traversal errors rather than preflighting a subset.
+pub fn scan_images(root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
+    crate::outputs::ensure_user_path(&std::fs::canonicalize(root)?)?;
+    let max_depth = if recursive { usize::MAX } else { 1 };
+    let mut files = Vec::new();
+    let mut entries = WalkDir::new(root).max_depth(max_depth).into_iter();
+    while let Some(entry) = entries.next() {
+        let entry = entry.map_err(|err| {
+            let path = err.path().unwrap_or(root).to_owned();
+            PixelPatchError::path_io("scan", &path, err.into())
+        })?;
+        if entry.file_type().is_dir() && crate::outputs::is_staging(entry.path())? {
+            entries.skip_current_dir();
+            continue;
+        }
+        if entry.file_type().is_file()
+            && (is_supported_image(entry.path())
+                || crate::ops::unsupported_camera_extension(entry.path()).is_some())
+        {
+            files.push(entry.into_path());
+        }
+    }
+    files.sort();
+    Ok(files)
 }

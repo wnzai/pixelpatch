@@ -26,4 +26,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify official installers and published binaries
+        env:
+          PIXELPATCH_TEST_HOSTED_DEFAULTS: ${{ matrix.os == 'windows-latest' }}
         run: python -u scripts/installer_smoke.py

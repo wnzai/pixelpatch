@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -142,6 +143,108 @@ def process_images(work, env, label, originals):
     return results
 
 
+def windows_defaults(work, originals, baseline, old, new):
+    """Exercise persistent user PATH only on a disposable hosted runner."""
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "Windows"
+            and os.environ.get("RUNNER_ARCH") == "X64", "Requires a hosted Windows x64 runner")
+    destination = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PixelPatch" / "bin"
+    binary = destination / EXE
+    installer = str(ROOT / "install.ps1")
+    powershell = ["pwsh", "-NoProfile", "-NonInteractive"]
+    env = os.environ.copy()
+
+    def paths():
+        # Read persisted values in a separate process, excluding the runner's
+        # process-only PATH entries and the fixed-version test directories.
+        return json.loads(run(powershell + ["-Command", """
+            @{ machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+               user = [Environment]::GetEnvironmentVariable('Path', 'User') } | ConvertTo-Json
+        """], env, work))
+
+    before = paths()
+    entries = [entry for entry in (before["user"] or "").split(";") if entry]
+    require(not binary.exists() and str(destination).lower() not in [e.lower() for e in entries],
+            "Default installation already present")
+
+    def verify(tag, expected):
+        current = paths()
+        require(current["machine"] == before["machine"], "Machine PATH changed")
+        require(current["user"].split(";") == entries + [str(destination)],
+                "User PATH did not preserve its entries and append the default directory once")
+        terminal = env.copy()
+        terminal["PATH"] = os.pathsep.join([current["machine"], current["user"]])
+        for directory in ("fresh bin", "upgrade bin"):
+            require(str(work / directory).lower() not in terminal["PATH"].lower(),
+                    "Test PATH leaked into the new terminal")
+        # Invoke by name in PowerShell itself. A direct executable launch would
+        # bypass the command lookup that the installer promises to users.
+        resolved = json.loads(run(powershell + ["-Command", """
+            $ErrorActionPreference = 'Stop'
+            $command = Get-Command pixelpatch
+            if ($command.CommandType -ne 'Application') { throw 'Unexpected command type' }
+            $version = pixelpatch --version
+            if ($LASTEXITCODE -ne 0) { throw 'Version failed' }
+            @{ path = $command.Source; version = $version
+               hash = (Get-FileHash $command.Source -Algorithm SHA256).Hash } | ConvertTo-Json
+        """], terminal, work))
+        require(binary.samefile(resolved["path"]) and resolved["version"] == f"pixelpatch {tag[1:]}"
+                and resolved["hash"].lower() == expected[2], f"Wrong terminal binary: {resolved}")
+        print(f"Rebuilt machine + user PATH: {resolved['path']} {resolved['version']} SHA-256 {expected[2]}")
+        check_cli(tag, destination, terminal, work)
+        return terminal
+
+    def install_default(tag, expected):
+        args = powershell + ["-File", installer]
+        if tag:
+            args += ["-Version", tag]
+        output = run(args, env, work)
+        print(output.strip())
+        require(f"Installed to {binary}" in output and f"SHA-256 verified: {expected[1]}" in output,
+                "Unexpected default installation or checksum")
+        return output
+
+    first = install_default(OLD, old)
+    require(f"Added {destination} to your User PATH" in first and "open a new terminal" in first,
+            "Missing new-terminal guidance")
+    verify(OLD, old)
+    # Simulate a truncated archive download, then throw before the installer
+    # can fetch the sidecar. The successful installs use the real network.
+    interrupt = work / "interrupt.ps1"
+    interrupt.write_text("""param($Installer, $Tag, $Archive)
+function Invoke-WebRequest($Uri, $OutFile) {
+    if (!$Uri.EndsWith("/pixelpatch-$Tag-x86_64-pc-windows-msvc.zip")) {
+        throw "Unexpected request: $Uri"
+    }
+    $bytes = [IO.File]::ReadAllBytes($Archive)
+    [IO.File]::WriteAllBytes($OutFile, $bytes[0..1023])
+    throw 'Simulated download interruption after 1024 bytes'
+}
+& $Installer -Version $Tag
+""")
+    staging = set(work.parent.glob("pixelpatch-install-*"))
+    run(powershell + ["-File", str(interrupt), installer, NEW, str(new[0])], env, work,
+        "Simulated download interruption after 1024 bytes")
+    require(set(work.parent.glob("pixelpatch-install-*")) == staging, "Installer left partial downloads")
+    verify(OLD, old)
+    print("Interrupted download preserved the old executable, PATH and doctor; staging cleaned")
+    install_default(NEW, new)
+    terminal = verify(NEW, new)
+    require(process_images(work, terminal, "default-retry", originals) == baseline,
+            "Retry changed results for the saved recipe")
+
+    # Follow the public release redirect independently of the installer's API
+    # lookup. Keep latest independent of the pinned upgrade regression.
+    with urlopen("https://github.com/wnzai/pixelpatch/releases/latest", timeout=60) as response:
+        latest = response.url.rsplit("/", 1)[-1]
+    require(re.fullmatch(r"v\d+\.\d+\.\d+", latest), f"Unexpected release tag: {latest}")
+    expected = new if latest == NEW else reference(latest, work)
+    print(f"Testing default latest without version or directory arguments: {latest}")
+    install_default(None, expected)
+    verify(latest, expected)
+
+
 def smoke(work):
     require(platform.machine().lower() in ("amd64", "x86_64"), platform.machine())
     if WINDOWS:
@@ -182,6 +285,9 @@ def smoke(work):
     check_cli(NEW, upgrade, env, work)
     require(process_images(work, env, "after", originals) == baseline, "Upgrade changed image results")
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
+    if WINDOWS and os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+        windows_defaults(work, originals, baseline, old, new)
+        require((work / "saved.json").read_bytes() == recipe, "Default retry changed the saved recipe")
 
 
 def restricted_windows_smoke():

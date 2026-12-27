@@ -1014,10 +1014,13 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
         ("b.png", generate_sample_png_bytes(120, 180).unwrap()),
         (
             "c.png",
-            encode_image(&generate_alpha_fixture(150, 150), EncodeOptions::default())
+            encode_image(&generate_alpha_fixture(360, 270), EncodeOptions::default())
                 .unwrap()
                 .0,
         ),
+        // Five successful images span two rows after excluding the broken upload.
+        ("d.png", generate_sample_png_bytes(96, 320).unwrap()),
+        ("e.png", generate_sample_png_bytes(320, 96).unwrap()),
     ];
     let tmp = tempfile::tempdir().unwrap();
     let in_dir = tmp.path().join("in");
@@ -1084,9 +1087,10 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
     assert_eq!(resp.status(), StatusCode::OK);
     let batch_json: serde_json::Value =
         serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
-    assert_eq!(batch_json["succeeded"], 3);
+    assert_eq!(batch_json["succeeded"], 5);
     assert_eq!(batch_json["failed"], 1);
     assert_eq!(cli_batch.failed, 1);
+    assert_eq!(cli_batch.contact_sheet_tiles, Some(5));
     for (idx, (name, _)) in imgs.iter().enumerate() {
         let item = &batch_json["items"][idx];
         assert_eq!(item["filename"], *name);

@@ -809,11 +809,9 @@ fn links_inside_the_input_are_skipped_and_output_redirects_are_blocked() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[test]
 fn verified_resume_through_album_link_matches_real_path_and_skips_inner_links() {
-    use std::os::unix::fs::symlink;
-
     let dir = fixture();
     let root = dir.path();
     fs::create_dir(root.join("src/sub")).unwrap();
@@ -824,11 +822,50 @@ fn verified_resume_through_album_link_matches_real_path_and_skips_inner_links() 
     .unwrap();
     fs::create_dir(root.join("external")).unwrap();
     fs::copy(root.join("src/a.png"), root.join("external/hidden.png")).unwrap();
-    symlink("src", root.join("album")).unwrap();
-    symlink("../external/hidden.png", root.join("src/file.png")).unwrap();
-    symlink("../external", root.join("src/dir")).unwrap();
-    symlink("..", root.join("src/sub/loop")).unwrap();
-    symlink("missing.png", root.join("src/broken.png")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink("src", root.join("album")).unwrap();
+        symlink("../external/hidden.png", root.join("src/file.png")).unwrap();
+        symlink("../external", root.join("src/dir")).unwrap();
+        symlink("..", root.join("src/sub/loop")).unwrap();
+        symlink("missing.png", root.join("src/broken.png")).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        // Junctions work without granting symbolic-link creation privileges.
+        let setup = Command::new("pwsh")
+            .current_dir(root)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                r#"
+                $ErrorActionPreference = 'Stop'
+                foreach ($pair in @(@('album', 'src'), @('src/dir', 'external'))) {
+                    $target = (Resolve-Path -LiteralPath $pair[1]).Path
+                    $link = New-Item -ItemType Junction -Path $pair[0] -Target $target
+                    if ($link.LinkType -ne 'Junction' -or
+                        -not ($link.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                        throw "Expected a junction at $($pair[0])"
+                    }
+                }
+            "#,
+            ])
+            .output()
+            .expect("start PowerShell to create album junctions");
+        assert!(
+            setup.status.success(),
+            "Junction setup failed: {}",
+            String::from_utf8_lossy(&setup.stderr)
+        );
+        for (link, target) in [("album", "src"), ("src/dir", "external")] {
+            assert_eq!(
+                fs::canonicalize(root.join(link)).unwrap(),
+                fs::canonicalize(root.join(target)).unwrap()
+            );
+        }
+    }
 
     let originals = snapshot(root);
     let read = |path: &str| fs::read(root.join(path)).unwrap();
@@ -852,7 +889,7 @@ fn verified_resume_through_album_link_matches_real_path_and_skips_inner_links() 
     let ids = ["a.png", "b.png", "sub/c.png"];
     assert_eq!(source_audit["total_items"], ids.len());
     for (item, id) in source_audit["items"].as_array().unwrap().iter().zip(ids) {
-        assert_eq!(item["id"], id);
+        assert_eq!(item["id"].as_str().unwrap().replace('\\', "/"), id);
     }
 
     let batch = |input: &str, label: &str, brightness: &str| {
@@ -893,8 +930,14 @@ fn verified_resume_through_album_link_matches_real_path_and_skips_inner_links() 
         assert_eq!(read(&format!("{label}.png")), read("first.png"));
         for (index, item) in retry["items"].as_array().unwrap().iter().enumerate() {
             let id = ids[index];
-            assert_eq!(item["input"], format!("album/{id}"));
-            assert_eq!(item["output"], format!("out/{id}"));
+            assert_eq!(
+                item["input"].as_str().unwrap().replace('\\', "/"),
+                format!("album/{id}")
+            );
+            assert_eq!(
+                item["output"].as_str().unwrap().replace('\\', "/"),
+                format!("out/{id}")
+            );
             assert_eq!(read(&format!("out/{id}")), exports[index]);
         }
     }

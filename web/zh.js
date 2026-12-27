@@ -286,6 +286,7 @@ const zh = {
   "Running...": "处理中…",
   "Auditing...": "审计中…",
   "Audit complete. {0} files reviewed.": "审计完成，已检查 {0} 个文件。",
+  "Audit settings changed. Run the audit again to download a new report.": "审计设置已变更。请重新运行审计后下载新报告。",
   "Batch complete. {0} succeeded, {1} failed.": "批处理完成，成功 {0} 个，失败 {1} 个。",
   "Batch settings changed. Run & Audit again to create new downloads.": "批处理设置已变更。请重新点击「处理并审计」生成新的下载文件。",
   "All files failed. Download Audit JSON or review files and retry.": "所有文件处理失败。请下载审计 JSON，或检查文件后重试。",

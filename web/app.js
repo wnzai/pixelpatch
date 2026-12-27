@@ -1157,7 +1157,7 @@
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
     els.auditProfileSelect.addEventListener("input", checkPackInputs);
-    els.auditProfileSelect.addEventListener("input", checkBatchInputs);
+    els.auditProfileSelect.addEventListener("input", checkAuditInputs);
     els.exportTemplateSelect.addEventListener("input", checkPackInputs);
     els.auditProfileSelect.addEventListener("change", updateAuditProfileSummary);
     els.auditMaxKbInput.addEventListener("input", updateAuditProfileSummary);
@@ -1184,11 +1184,6 @@
       });
     });
 
-    els.downloadStandaloneAuditBtn.addEventListener("click", () => {
-      if (standalone.result) {
-        downloadJson(standalone.result, "pixelpatch-audit-report.json", standalone, els.downloadStandaloneAuditBtn);
-      }
-    });
   }
 
   async function importRecipe(input) {
@@ -1313,7 +1308,7 @@
 
   function updateAuditProfileSummary() {
     checkPackInputs();
-    checkBatchInputs();
+    checkAuditInputs();
     const id = els.auditProfileSelect.value;
     const prof = state.auditProfiles.find((p) => p.id === id);
     if (!prof) return;
@@ -1350,8 +1345,8 @@
     }
     const maxKbRaw = els.auditMaxKbInput.value.trim();
     if (maxKbRaw || els.auditMaxKbInput.validity.badInput) {
-      const parsed = parseInt(maxKbRaw, 10);
-      if (!Number.isFinite(parsed) || parsed < 1 || parsed > 50000) {
+      const parsed = Number(maxKbRaw);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50000) {
         if (previous) {
           if (previous.has("max_kb")) form.append("max_kb", previous.get("max_kb"));
           return;
@@ -2433,6 +2428,8 @@
       bytes: 0,
       seq: 0,
       controller: null,
+      inputs: null,
+      stale: false,
       result: null,
       error: null,
     };
@@ -2466,41 +2463,65 @@
     });
   }
 
-  function batchSettings(previous = null) {
+  function queueSettings(queue) {
     const form = new FormData();
-    const { quality, targetKb } = getValidatedCompressionParams(previous);
-    form.append("recipe", JSON.stringify(state.recipe));
-    form.append("format", els.exportFormat.value);
-    form.append("quality", String(quality));
-    if (targetKb !== null) form.append("target_kb", String(targetKb));
-    appendAuditParams(form, previous);
+    if (queue === batch) {
+      const { quality, targetKb } = getValidatedCompressionParams(queue.inputs);
+      form.append("recipe", JSON.stringify(state.recipe));
+      form.append("format", els.exportFormat.value);
+      form.append("quality", String(quality));
+      if (targetKb !== null) form.append("target_kb", String(targetKb));
+    }
+    appendAuditParams(form, queue.inputs);
     return form;
   }
 
+  function checkAuditInputs() {
+    checkBatchInputs();
+    checkQueueInputs(standalone);
+  }
+
   function checkBatchInputs() {
-    if (!batch.inputs) return;
+    checkQueueInputs(batch);
+  }
+
+  function effectiveBudget(inputs) {
+    if (inputs.has("max_kb")) return Number(inputs.get("max_kb")) * 1024;
+    return state.auditProfiles.find(profile => profile.id === inputs.get("audit_profile"))?.policy.max_bytes;
+  }
+
+  function checkQueueInputs(queue) {
+    if (!queue.inputs) return;
     // Compare the effective fields, preserving the last submitted value for
     // invalid intermediate edits. Only JPEG encoding consumes quality.
-    const current = batchSettings(batch.inputs);
-    const fields = ["recipe", "format", "target_kb", "audit_profile", "max_kb"];
+    const current = queueSettings(queue);
+    const fields = ["recipe", "format", "target_kb", "audit_profile"];
     if (current.get("format") === "jpeg") fields.push("quality");
-    if (fields.every(name => current.get(name) === batch.inputs.get(name))) return;
-    cancelQueue(batch);
-    batch.stale = true;
-    setQueueBusy(batch);
-    renderQueue(batch);
+    if (fields.every(name => current.get(name) === queue.inputs.get(name)) &&
+        effectiveBudget(current) === effectiveBudget(queue.inputs)) return;
+    const focused = document.activeElement;
+    const results = queue === batch ? els.batchResults : els.standaloneAuditResults;
+    const restoreFocus = results.contains(focused) || queue.advance.contains(focused);
+    cancelQueue(queue);
+    queue.stale = true;
+    setQueueBusy(queue);
+    renderQueue(queue);
+    if (restoreFocus) queue.run.focus();
+  }
+
+  function bindQueueDownload(queue, key, download) {
+    const data = queue.result;
+    const previous = els[key];
+    const button = previous.cloneNode(true);
+    previous.replaceWith(button);
+    els[key] = button;
+    button.addEventListener("click", () => {
+      if (queue.result === data && button.isConnected) download(button);
+    });
   }
 
   function bindBatchDownloads(data) {
-    const bind = (key, download) => {
-      const previous = els[key];
-      const button = previous.cloneNode(true);
-      previous.replaceWith(button);
-      els[key] = button;
-      button.addEventListener("click", () => {
-        if (batch.result === data && button.isConnected) download(button);
-      });
-    };
+    const bind = (key, download) => bindQueueDownload(batch, key, download);
     bind("downloadBatchZipBtn", button => downloadBatchZip(0, button));
     bind("downloadBatchAuditBtn", button => {
       downloadJson(data.audit, "pixelpatch-batch-audit.json", batch, button);
@@ -2529,9 +2550,9 @@
     if (queue.error && state.error === queue.error) clearError();
     queue.result = null;
     queue.error = null;
+    queue.inputs = null;
+    queue.stale = false;
     if (queue === batch) {
-      batch.inputs = null;
-      batch.stale = false;
       els.batchResults.classList.add("hidden");
       els.downloadBatchAuditBtn.disabled = true;
       els.downloadBatchZipBtn.disabled = true;
@@ -2548,6 +2569,9 @@
     } else {
       els.standaloneAuditResults.classList.add("hidden");
       els.standaloneAuditList.replaceChildren();
+      els.standaloneAuditStatus.textContent = "";
+      els.standaloneAuditCounts.textContent = "";
+      els.standaloneAuditMeta.textContent = "";
       els.downloadStandaloneAuditBtn.disabled = true;
     }
   }
@@ -2648,7 +2672,8 @@
     } else if (queue.controller) {
       note(t(queue === batch ? "Running..." : "Auditing..."));
     } else if (queue.stale) {
-      note(t("Batch settings changed. Run & Audit again to create new downloads."), true);
+      note(t(queue === batch ? "Batch settings changed. Run & Audit again to create new downloads."
+        : "Audit settings changed. Run the audit again to download a new report."), true);
     }
     if (queue.waiting) {
       note(t("Limit of 24 per run. Waiting files stay here until you queue the next batch."));
@@ -2774,13 +2799,12 @@
     try {
       const form = new FormData();
       queue.files.forEach(({ file }) => form.append("images", file, file.name));
-      if (queue === batch) {
-        batch.inputs = batchSettings();
-        for (const [name, value] of batch.inputs) form.append(name, value);
-      } else appendAuditParams(form);
+      queue.inputs = queueSettings(queue);
+      for (const [name, value] of queue.inputs) form.append(name, value);
       const res = await fetch(queue.endpoint, { method: "POST", body: form, signal: queue.controller.signal });
       if (seq !== queue.seq) return;
       if (res.status === 413) {
+        queue.inputs = null;
         queue.error = queueFailure(queue, message("The server rejected the request as too large. Remove files and retry."));
         return;
       }
@@ -2800,6 +2824,9 @@
         els.batchResults.classList.remove("hidden");
         logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(data.audit.overall_status.toUpperCase())));
       } else {
+        bindQueueDownload(standalone, "downloadStandaloneAuditBtn", button => {
+          downloadJson(data, "pixelpatch-audit-report.json", standalone, button);
+        });
         renderStandaloneAudit();
         els.downloadStandaloneAuditBtn.disabled = false;
         els.standaloneAuditResults.classList.remove("hidden");
@@ -2897,6 +2924,7 @@
   function renderStandaloneAudit() {
     const audit = standalone.result;
     if (!audit) return;
+    els.downloadStandaloneAuditBtn.textContent = t("Download Audit JSON");
     applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
     els.standaloneAuditCounts.textContent = auditCounts(audit);
     els.standaloneAuditMeta.textContent = t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));

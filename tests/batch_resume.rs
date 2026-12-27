@@ -127,6 +127,45 @@ fn mixed_batch_and_absolute_gates_keep_their_severity() {
 }
 
 #[test]
+fn mixed_sheet_compacts_around_corrupt_outputs_and_keeps_their_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let src = root.join("src");
+    let out = root.join("out");
+    fs::create_dir(&src).unwrap();
+    fs::create_dir(&out).unwrap();
+    for i in 0..6 {
+        let name = format!("{i}.png");
+        let bytes = pixelpatch::fixture::generate_sample_png_bytes(80 + i, 64).unwrap();
+        fs::write(src.join(&name), &bytes).unwrap();
+        if i != 4 {
+            fs::write(
+                out.join(&name),
+                if i == 1 { &bytes[..] } else { b"bad output" },
+            )
+            .unwrap();
+        }
+    }
+    let audit = run(root, &["--contact-sheet", "sheet.png"], 0, 1, 5);
+    assert_eq!(audit["failed"], 4);
+    let images = ["1.png", "4.png"].map(|name| image::open(out.join(name)).unwrap().into_rgba8());
+    let options = pixelpatch::contact_sheet::ContactSheetOptions::for_batch(2);
+    let expected = pixelpatch::contact_sheet::build_contact_sheet(&images, &options).unwrap();
+    assert_eq!(
+        fs::read(root.join("sheet.png")).unwrap(),
+        expected.encoded_png
+    );
+    for name in ["0.png", "2.png", "3.png", "5.png"] {
+        assert_eq!(fs::read(out.join(name)).unwrap(), b"bad output");
+    }
+    assert_eq!(run(root, &["--contact-sheet", "retry.png"], 0, 0, 6), audit);
+    assert_eq!(
+        fs::read(root.join("retry.png")).unwrap(),
+        expected.encoded_png
+    );
+}
+
+#[test]
 fn unreadable_pairs_fail_the_audit_but_count_as_skipped() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

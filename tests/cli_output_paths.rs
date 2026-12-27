@@ -3,6 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use pixelpatch::contact_sheet::{
+    ContactSheetOptions, build_contact_sheet_from_tiles, prepare_contact_sheet_tile,
+};
 use pixelpatch::fixture::generate_sample_png_bytes;
 use tempfile::TempDir;
 use walkdir::WalkDir;
@@ -78,6 +81,46 @@ fn succeed(root: &Path, args: &str) -> String {
         String::from_utf8_lossy(&result.stderr)
     );
     String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn contact_sheet_keeps_sorted_prefix_and_rejects_corruption_before_publishing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let options = ContactSheetOptions {
+        columns: 4,
+        tile_size: 64,
+        ..Default::default()
+    };
+    let mut tiles = Vec::new();
+    for i in (0..=255u8).rev() {
+        let image = image::RgbaImage::from_pixel(48, 48, image::Rgba([i, 80, 170, i]));
+        image.save(root.join(format!("src/{i:03}.png"))).unwrap();
+        tiles.push(prepare_contact_sheet_tile(&image, options.tile_size));
+    }
+    tiles.reverse();
+    fs::write(root.join("src/256.png"), b"outside the limit").unwrap();
+    let args = "contact-sheet -i src -o sheet.png --tile-size 64 --overwrite";
+    let result = run(root, args);
+    assert!(result.status.success());
+    assert_eq!(
+        String::from_utf8(result.stderr).unwrap().trim(),
+        "note: found 257 images in src; contact sheet includes the first 256 sorted files"
+    );
+    let expected = build_contact_sheet_from_tiles(&tiles, &options).unwrap();
+    assert_eq!(
+        fs::read(root.join("sheet.png")).unwrap(),
+        expected.encoded_png
+    );
+
+    fs::write(root.join("src/255.png"), b"inside the limit").unwrap();
+    reject(root, args, &["failed to decode image", "255.png"]);
+    reject(
+        root,
+        "contact-sheet -i src -o src/256.png --overwrite",
+        &["256.png"],
+    );
 }
 
 #[test]

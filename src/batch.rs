@@ -8,10 +8,7 @@ use crate::audit::{
     AuditPolicy, AuditSummary, audit_decoded_bytes, audit_existing_source, audit_failed_item,
     audit_processed_item_with_bytes, summarize_audit,
 };
-use crate::contact_sheet::{
-    ContactSheetOptions, MAX_CONTACT_SHEET_TILES, build_contact_sheet_from_tiles,
-    prepare_contact_sheet_tile,
-};
+use crate::contact_sheet::{ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes};
@@ -176,7 +173,15 @@ pub fn run_batch_with_outputs(
     let mut failed = 0usize;
     let mut total_before = 0usize;
     let mut total_after = 0usize;
-    let mut sheet_tiles = Vec::new();
+    let mut sheet = if options.contact_sheet.is_some() {
+        let capacity = files.len().min(MAX_CONTACT_SHEET_TILES);
+        Some(ContactSheetBuilder::new(
+            &ContactSheetOptions::for_batch(capacity),
+            capacity,
+        )?)
+    } else {
+        None
+    };
     let mut sheet_candidates = 0usize;
 
     for (input_path, output_path) in files.into_iter().zip(jobs) {
@@ -233,14 +238,9 @@ pub fn run_batch_with_outputs(
                     continue;
                 }
             };
-            if options.contact_sheet.is_some() {
+            if let Some(builder) = &mut sheet {
                 sheet_candidates += 1;
-                if sheet_tiles.len() < MAX_CONTACT_SHEET_TILES {
-                    sheet_tiles.push(prepare_contact_sheet_tile(
-                        &img,
-                        ContactSheetOptions::BATCH_TILE_SIZE,
-                    ));
-                }
+                builder.add_image(&img);
             }
             let mut audit = audit_decoded_bytes(
                 rel_display,
@@ -291,14 +291,9 @@ pub fn run_batch_with_outputs(
                     &processed.report,
                     audit_policy,
                 ));
-                if options.contact_sheet.is_some() {
+                if let Some(builder) = &mut sheet {
                     sheet_candidates += 1;
-                    if sheet_tiles.len() < MAX_CONTACT_SHEET_TILES {
-                        sheet_tiles.push(prepare_contact_sheet_tile(
-                            &processed.image,
-                            ContactSheetOptions::BATCH_TILE_SIZE,
-                        ));
-                    }
+                    builder.add_image(&processed.image);
                 }
                 items.push(BatchItemResult {
                     input: input_path.display().to_string(),
@@ -341,13 +336,10 @@ pub fn run_batch_with_outputs(
     let mut contact_sheet_written = None;
     let mut contact_sheet_tiles = None;
     let mut contact_sheet_omitted = None;
-    if let Some(sheet_path) = &options.contact_sheet
-        && !sheet_tiles.is_empty()
+    if let (Some(sheet_path), Some(builder)) = (&options.contact_sheet, sheet)
+        && sheet_candidates > 0
     {
-        let sheet = build_contact_sheet_from_tiles(
-            &sheet_tiles,
-            &ContactSheetOptions::for_batch(sheet_tiles.len()),
-        )?;
+        let sheet = builder.finish()?;
         tx.stage(sheet_path, &sheet.encoded_png)?;
         contact_sheet_written = Some(sheet_path.display().to_string());
         contact_sheet_tiles = Some(sheet.tiles);

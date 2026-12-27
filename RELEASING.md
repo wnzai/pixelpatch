@@ -9,6 +9,7 @@ cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --locked --all-targets
 python3 scripts/check_assets.py
+python3 -m unittest discover -s tests -p test_readme_preview.py
 python3 -m unittest discover -s tests -p test_pages.py
 cargo build --release --locked
 node tests/studio.cjs
@@ -27,6 +28,10 @@ Verify the compiled binary end to end:
 ./target/release/pixelpatch audit --input /tmp/pp-pack --profile balanced --json
 ./target/release/pixelpatch suggest --prompt "清理产品图，提亮，稍微锐化，导出 1200px"
 ```
+
+### Updating the README preview revision
+
+For a new preview, use the same full commit SHA in both README checkout commands. Verify that the commit is reachable from `main` or will remain reachable through a merge commit. In a fresh temporary directory, run each preview example from the public repository and confirm the help flag, both delivery labels and the Studio controls. After verification, update `VERIFIED_PREVIEW_REVISION` in `scripts/check_assets.py` in the same change and run the asset and preview checks above. These checks compare the documented revision with the recorded one offline.
 
 ## Automated GitHub Release Workflow
 

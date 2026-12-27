@@ -2053,6 +2053,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await el("ctrlJpegQuality").fill("85");
     await surface("batch");
     assert.ok(await el("batchResults").isVisible());
+    assert.equal(await standaloneResults.textContent(), auditText);
     await el("exportFormat").selectOption("jpeg");
     await invalidated();
     const jpeg = await submit();
@@ -2068,6 +2069,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.ok(await el("batchResults").isVisible());
     await el("auditProfileSelect").selectOption("strict");
     await invalidated();
+    assert.ok(await standaloneResults.isHidden());
+    assert.match(await el("auditSummary").innerText(), /Run the audit again/);
     await el("auditMaxKbInput").fill("100");
     assert.equal((await submit()).audit.policy.max_bytes, 102400);
     await retain();
@@ -2088,7 +2091,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await invalidated();
     assert.deepEqual((await submit()).audit, current.audit);
     await probe();
-    assert.equal(await standaloneResults.textContent(), auditText);
+    assert.ok(await standaloneResults.isHidden());
     assert.ok(await next.isVisible());
     assert.equal(await el("batchQueueInfo").locator(".queue-advance").count(), 1);
     console.log("Batch delivery validity, history, effective settings and late responses passed");
@@ -2197,6 +2200,9 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   const unavailable = async () => {
     assert.ok(await el("standaloneAuditResults").isHidden());
     assert.equal(await el("standaloneAuditList").textContent(), "");
+    for (const id of ["standaloneAuditStatus", "standaloneAuditCounts", "standaloneAuditMeta"]) {
+      assert.equal(await el(id).textContent(), "");
+    }
     assert.ok(await report.isDisabled());
   };
   const submit = async expectedWidths => {
@@ -2273,6 +2279,58 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await unavailable();
   assert.equal(await submit([56]), second);
   assert.match(await el("standaloneAuditList").innerText(), /^#25 same.png/);
+
+  const budget = el("auditMaxKbInput");
+  const profile = el("auditProfileSelect");
+  const old = await report.elementHandle();
+  let requests = 0;
+  page.on("request", req => { if (req.url().endsWith("/api/audit")) requests++; });
+  await profile.selectOption("ecommerce");
+  await unavailable();
+  assert.ok(await toast.isHidden());
+  assert.match(await summary.innerText(), /Processed 24.*Run the audit again/s);
+  await submit([56]);
+  await budget.fill("500");
+  assert.ok(await report.isEnabled());
+  await budget.fill("0");
+  assert.ok(await report.isEnabled());
+  await budget.fill("2");
+  await unavailable();
+  const limited = await submit([56]);
+  await budget.fill("20");
+  await unavailable();
+  assert.ok(await budget.evaluate(input => input === document.activeElement));
+  assert.ok(await toast.isHidden());
+  assert.equal(requests, 2);
+  await el("studioLanguageBtn").click();
+  assert.match(await summary.innerText(), /已处理 24.*重新运行审计/s);
+  await el("studioLanguageBtn").click();
+  const updated = await submit([56]);
+  assert.notEqual(updated, limited);
+  const links = await page.evaluate(() => window.downloadLinks.length);
+  await old.evaluate(button => button.click());
+  assert.equal(await page.evaluate(() => window.downloadLinks.length), links);
+  const lateBudget = await hold(200, "/api/audit", run);
+  await budget.fill("2");
+  await budget.fill("20");
+  await unavailable();
+  assert.ok(await run.isEnabled());
+  assert.equal(await submit([56]), updated);
+  await lateBudget();
+  assert.ok(await report.isEnabled());
+  await page.route("**/api/audit", route => route.fulfill({
+    status: 500, json: {error: "Superseded audit"}
+  }), {times: 1});
+  const lateFailure = await hold(500, "/api/audit", run);
+  await profile.selectOption("strict");
+  await profile.selectOption("ecommerce");
+  await unavailable();
+  await lateFailure();
+  assert.doesNotMatch(await summary.innerText(), /Superseded audit/);
+  assert.equal(requests, 6);
+  await budget.fill("");
+  await profile.selectOption("balanced");
+  console.log("Standalone audit effective policy, budget and continuation validity passed");
 
   await select([large, small]);
   assert.ok(await toast.isHidden());

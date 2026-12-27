@@ -128,6 +128,12 @@ pub struct OutputPlan {
     writes: Vec<PathBuf>,
 }
 
+enum Destination<'a> {
+    Image { input: &'a Path, resume: bool },
+    Output,
+    VerifiedAuxiliary,
+}
+
 impl OutputPlan {
     /// An explicitly selected root may itself be a link. Reject redirects
     /// below it, including those on a sheet or report path.
@@ -160,21 +166,56 @@ impl OutputPlan {
         overwrite: bool,
         resume: bool,
     ) -> Result<()> {
-        self.reserve(path, "image", overwrite, resume, Some(input))
+        self.reserve(
+            path,
+            "image",
+            overwrite,
+            Destination::Image { input, resume },
+        )?;
+        Ok(())
     }
 
     pub fn output(&mut self, path: &Path, label: &str, overwrite: bool) -> Result<()> {
-        self.reserve(path, label, overwrite, false, None)
+        self.reserve(path, label, overwrite, Destination::Output)?;
+        Ok(())
     }
 
+    /// Check both destinations through the normal alias and link checks before
+    /// reporting occupied names. Never allow a verified batch to reuse them.
+    pub(crate) fn verified_auxiliaries(
+        &mut self,
+        sheet: Option<&Path>,
+        report: Option<&Path>,
+    ) -> Result<()> {
+        let mut occupied = Vec::new();
+        for (flag, path) in [("--contact-sheet", sheet), ("--audit-report", report)] {
+            if let Some(path) = path
+                && self.reserve(path, flag, false, Destination::VerifiedAuxiliary)?
+            {
+                occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)));
+            }
+        }
+        if !occupied.is_empty() {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "{}. To keep existing files, choose new paths for the listed options and retry with --verify-existing",
+                occupied.join("; ")
+            )));
+        }
+        Ok(())
+    }
+
+    /// Returns whether the destination already exists.
     fn reserve(
         &mut self,
         path: &Path,
         label: &str,
         overwrite: bool,
-        resume: bool,
-        input: Option<&Path>,
-    ) -> Result<()> {
+        kind: Destination<'_>,
+    ) -> Result<bool> {
+        let (input, resume) = match kind {
+            Destination::Image { input, resume } => (Some(input), resume),
+            Destination::Output | Destination::VerifiedAuxiliary => (None, false),
+        };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
         if !path
             .as_os_str()
@@ -286,7 +327,7 @@ impl OutputPlan {
             {
                 return Err(conflict(path, other));
             }
-            if !overwrite && !resume {
+            if !overwrite && !resume && !matches!(kind, Destination::VerifiedAuxiliary) {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} already exists: `{}` (pass --overwrite to replace)",
                     path.display()
@@ -294,11 +335,11 @@ impl OutputPlan {
             }
             self.existing.insert(id, path.to_owned());
         }
-        if overwrite || !resume || meta.is_none() {
+        if overwrite || meta.is_none() {
             self.writes.push(path.to_owned());
         }
         self.outputs.insert(key, path.to_owned());
-        Ok(())
+        Ok(meta.is_some())
     }
 }
 

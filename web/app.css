@@ -1242,6 +1242,21 @@ kbd {
   min-width: 0;
 }
 
+#batchZipParts {
+  flex: 1 0 100%;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 8px;
+}
+
+#batchZipParts:empty {
+  display: none;
+}
+
+#batchZipParts button {
+  min-width: 0;
+}
+
 .queue-selection {
   margin-top: 6px;
 }

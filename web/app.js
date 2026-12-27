@@ -171,6 +171,7 @@
     batchItemList: document.getElementById("batchItemList"),
     downloadBatchZipBtn: document.getElementById("downloadBatchZipBtn"),
     batchZipInfo: document.getElementById("batchZipInfo"),
+    batchZipParts: document.getElementById("batchZipParts"),
     downloadBatchAuditBtn: document.getElementById("downloadBatchAuditBtn"),
     downloadBatchSheetBtn: document.getElementById("downloadBatchSheetBtn"),
     auditFilesInput: document.getElementById("auditFilesInput"),
@@ -1041,7 +1042,7 @@
     });
 
     bindQueue(batch, els.pickBatchFilesBtn, els.batchFilesInput);
-    els.downloadBatchZipBtn.addEventListener("click", downloadBatchZip);
+    els.downloadBatchZipBtn.addEventListener("click", () => downloadBatchZip(0));
     bindQueue(standalone, els.pickAuditFilesBtn, els.auditFilesInput);
     els.downloadBatchSheetBtn.addEventListener("click", () => {
       const sheet = batch.result?.contact_sheet_base64;
@@ -2230,7 +2231,9 @@
       els.downloadBatchZipBtn.disabled = true;
       els.downloadBatchZipBtn.textContent = "";
       els.batchZipInfo.replaceChildren();
-      batch.zipError = false;
+      els.batchZipParts.replaceChildren();
+      batch.zipPlan = null;
+      batch.zipError = null;
       els.batchItemList.replaceChildren();
       renderBatchSheet();
     } else {
@@ -2393,6 +2396,7 @@
       queue.result = data;
       if (queue === batch) {
         clearError();
+        batch.zipPlan = batchZip.plan(data.items);
         renderBatchSheet();
         renderBatchItems();
         els.batchResults.classList.remove("hidden");
@@ -2498,42 +2502,84 @@
 
   function renderBatchZip(items) {
     const failed = items.filter(item => !item.ok);
-    const count = items.length - failed.length;
-    const size = batchZip.size(items);
+    const {parts, oversized, invalid} = batch.zipPlan;
+    const count = parts.reduce((sum, part) => sum + part.indices.length, 0);
     const button = els.downloadBatchZipBtn;
+    button.classList.toggle("hidden", parts.length > 1);
     button.textContent = count === 1
       ? t("Download current batch ZIP (1 image)")
       : t("Download current batch ZIP ({0} images)", count);
-    button.disabled = !(size > 0 && size <= batchZip.limit);
+    button.disabled = parts.length !== 1;
+    if (parts.length > 1) {
+      parts.forEach(({indices}, index) => {
+        let part = els.batchZipParts.children[index];
+        if (!part) {
+          part = document.createElement("button");
+          part.type = "button";
+          part.className = "btn-primary";
+          part.setAttribute("aria-describedby", "batchZipInfo");
+          part.addEventListener("click", () => {
+            if (part.isConnected) downloadBatchZip(index);
+          });
+          els.batchZipParts.appendChild(part);
+        }
+        const first = indices[0] + 1;
+        const last = indices.at(-1) + 1;
+        const range = first === last ? `#${first}` : `#${first}–#${last}`;
+        part.textContent = indices.length === 1
+          ? t("Download ZIP {0}/{1} · {2} · 1 image", index + 1, parts.length, range)
+          : t("Download ZIP {0}/{1} · {2} · {3} images", index + 1, parts.length, range, indices.length);
+      });
+    }
     const info = els.batchZipInfo;
-    info.textContent = t("All successful images in this batch, regardless of filters. Failed: {0}", failed.length);
+    info.textContent = oversized.length
+      ? t("Current batch · {0} images in ZIPs, regardless of filters. Failed: {1}", count, failed.length)
+      : t("All successful images in this batch, regardless of filters. Failed: {0}", failed.length);
     for (const item of failed) {
       const name = document.createElement("bdi");
       name.textContent = item.filename;
       info.append(" · ", name);
     }
-    if (button.disabled || batch.zipError) {
+    if (parts.length > 1) {
+      const hint = document.createElement("div");
+      hint.textContent = t("Download each ZIP separately (up to 64 MiB each). Numbers refer to positions in this batch.");
+      info.appendChild(hint);
+    }
+    if (oversized.length) {
+      const warning = document.createElement("div");
+      warning.className = "batch-warning";
+      warning.textContent = t("Over 64 MiB each. Download individually:");
+      for (const index of oversized) {
+        const name = document.createElement("bdi");
+        name.textContent = items[index].filename;
+        warning.append(` #${index + 1} `, name);
+      }
+      info.appendChild(warning);
+    }
+    if (failed.length === items.length || invalid || batch.zipError !== null) {
       const detail = document.createElement("div");
       detail.className = "batch-warning";
-      if (!count) detail.textContent = t("No successful images to download.");
-      else if (size > batchZip.limit) detail.textContent = t("ZIP limit: 64 MiB of images. Download images individually.");
+      if (failed.length === items.length) detail.textContent = t("No successful images to download.");
+      else if (parts.length > 1) detail.textContent = t("Could not create ZIP {0}. Try again or download images individually.", batch.zipError + 1);
       else detail.textContent = t("Could not create the ZIP. Try again or download images individually.");
       info.appendChild(detail);
     }
   }
 
-  function downloadBatchZip() {
-    if (!batch.result || els.downloadBatchZipBtn.disabled) return;
-    const filename = "pixelpatch-batch.zip";
+  function downloadBatchZip(index) {
+    const parts = batch.zipPlan?.parts;
+    if (!parts?.[index]) return;
+    const previousError = batch.zipError;
+    const filename = parts.length === 1 ? "pixelpatch-batch.zip" : `pixelpatch-batch-${index + 1}-of-${parts.length}.zip`;
     if (state.toast?.owner === batch) clearToast();
     try {
-      requestDownload(batchZip.create(batch.result.items), filename);
-      batch.zipError = false;
+      requestDownload(batchZip.create(batch.result.items, parts[index].indices), filename);
+      batch.zipError = null;
       showDownloadRequest(filename, batch);
     } catch {
-      batch.zipError = true;
+      batch.zipError = index;
     }
-    renderBatchZip(batch.result.items);
+    if (previousError !== batch.zipError) renderBatchZip(batch.result.items);
   }
 
   function showDownloadRequest(filename, owner) {

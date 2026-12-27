@@ -18,15 +18,35 @@ const batchZip = (() => {
     return new TextEncoder().encode(`${number}-${label}-pixelpatch.${extension}`);
   }
 
-  function size(items) {
-    return items.reduce((sum, item) => {
-      if (!item.ok) return sum;
-      const encoded = item.image_base64;
-      if (typeof encoded !== "string" || !encoded.length || encoded.length % 4) return NaN;
-      const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
-      const bytes = encoded.length / 4 * 3 - padding;
-      return bytes === item.report?.after?.bytes ? sum + bytes : NaN;
-    }, 0);
+  function imageSize(item) {
+    const encoded = item.image_base64;
+    if (typeof encoded !== "string" || !encoded.length || encoded.length % 4) return NaN;
+    const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+    const bytes = encoded.length / 4 * 3 - padding;
+    return bytes === item.report?.after?.bytes ? bytes : NaN;
+  }
+
+  // Keep only positions and sizes until a user requests one archive.
+  function plan(items) {
+    const parts = [];
+    const oversized = [];
+    let part;
+    for (const [index, item] of items.entries()) {
+      if (!item.ok) continue;
+      const bytes = imageSize(item);
+      if (!bytes) return {parts: [], oversized, invalid: true};
+      if (bytes > limit) {
+        oversized.push(index);
+        continue;
+      }
+      if (!part || part.bytes + bytes > limit) {
+        part = {indices: [], bytes: 0};
+        parts.push(part);
+      }
+      part.indices.push(index);
+      part.bytes += bytes;
+    }
+    return {parts, oversized};
   }
 
   const crcTable = Uint32Array.from({length: 256}, (_, value) => {
@@ -53,14 +73,18 @@ const batchZip = (() => {
     return {bytes, crc: crc ^ 0xffffffff};
   }
 
-  function create(items) {
-    const total = size(items);
+  function create(items, indices = items.map((_, index) => index)) {
+    const total = indices.reduce((sum, index) => {
+      const item = items[index];
+      return item.ok ? sum + imageSize(item) : sum;
+    }, 0);
     if (!(total > 0 && total <= limit) || items.length > 24) throw new Error("Invalid ZIP size");
     const parts = [];
     const directory = [];
     let offset = 0;
     let directorySize = 0;
-    items.forEach((item, index) => {
+    indices.forEach(index => {
+      const item = items[index];
       if (!item.ok) return;
       const name = entryName(item, index);
       const {bytes, crc} = decode(item);
@@ -100,5 +124,5 @@ const batchZip = (() => {
     return new Blob([...parts, ...directory, end], {type: "application/zip"});
   }
 
-  return {limit, size, create};
+  return {plan, create};
 })();

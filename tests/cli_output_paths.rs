@@ -809,6 +809,101 @@ fn links_inside_the_input_are_skipped_and_output_redirects_are_blocked() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn verified_resume_through_album_link_matches_real_path_and_skips_inner_links() {
+    use std::os::unix::fs::symlink;
+
+    let dir = fixture();
+    let root = dir.path();
+    fs::create_dir(root.join("src/sub")).unwrap();
+    fs::write(
+        root.join("src/sub/c.png"),
+        generate_sample_png_bytes(120, 80).unwrap(),
+    )
+    .unwrap();
+    fs::create_dir(root.join("external")).unwrap();
+    fs::copy(root.join("src/a.png"), root.join("external/hidden.png")).unwrap();
+    symlink("src", root.join("album")).unwrap();
+    symlink("../external/hidden.png", root.join("src/file.png")).unwrap();
+    symlink("../external", root.join("src/dir")).unwrap();
+    symlink("..", root.join("src/sub/loop")).unwrap();
+    symlink("missing.png", root.join("src/broken.png")).unwrap();
+
+    let originals = snapshot(root);
+    let read = |path: &str| fs::read(root.join(path)).unwrap();
+    for input in ["src", "album"] {
+        let result = succeed(
+            root,
+            &format!("contact-sheet -i {input} -o {input}.png --columns 2 --tile-size 240"),
+        );
+        assert!(result.contains("2 tiles"));
+    }
+    assert_eq!(read("src.png"), read("album.png"));
+    let audit = |input: &str| -> serde_json::Value {
+        serde_json::from_str(&succeed(
+            root,
+            &format!("audit -i {input} --recursive --json"),
+        ))
+        .unwrap()
+    };
+    let source_audit = audit("src");
+    assert_eq!(audit("album"), source_audit);
+    let ids = ["a.png", "b.png", "sub/c.png"];
+    assert_eq!(source_audit["total_items"], ids.len());
+    for (item, id) in source_audit["items"].as_array().unwrap().iter().zip(ids) {
+        assert_eq!(item["id"], id);
+    }
+
+    let batch = |input: &str, label: &str, brightness: &str| {
+        format!(
+            "batch -i {input} -o out --recursive --verify-existing --brightness {brightness} --json --audit-report {label}.json --contact-sheet {label}.png"
+        )
+    };
+    let first: serde_json::Value =
+        serde_json::from_str(&succeed(root, &batch("src", "first", "0.2"))).unwrap();
+    assert_eq!(first["succeeded"], 3);
+    assert_eq!(first["contact_sheet_tiles"], 3);
+    reject(
+        root,
+        &batch("album", "first", "0.2"),
+        &["first.png", "first.json"],
+    );
+
+    let exports = ids.map(|id| read(&format!("out/{id}")));
+    for (label, written) in [("full", 0), ("partial", 1), ("restored", 0)] {
+        if label == "partial" {
+            fs::remove_file(root.join("out/sub/c.png")).unwrap();
+        }
+        if label == "restored" {
+            let before = snapshot(root);
+            let changed = run(root, &batch("album", label, "0.4"));
+            assert_eq!(changed.status.code(), Some(1));
+            let failed: serde_json::Value = serde_json::from_slice(&changed.stdout).unwrap();
+            assert_eq!(failed["failed"], 3);
+            assert_eq!(failed["verified_existing"], 0);
+            assert_eq!(snapshot(root), before);
+        }
+        let retry: serde_json::Value =
+            serde_json::from_str(&succeed(root, &batch("album", label, "0.2"))).unwrap();
+        assert_eq!(retry["succeeded"], written);
+        assert_eq!(retry["verified_existing"], 3 - written);
+        assert_eq!(retry["audit"], first["audit"]);
+        assert_eq!(read(&format!("{label}.json")), read("first.json"));
+        assert_eq!(read(&format!("{label}.png")), read("first.png"));
+        for (index, item) in retry["items"].as_array().unwrap().iter().enumerate() {
+            let id = ids[index];
+            assert_eq!(item["input"], format!("album/{id}"));
+            assert_eq!(item["output"], format!("out/{id}"));
+            assert_eq!(read(&format!("out/{id}")), exports[index]);
+        }
+    }
+    let final_state = snapshot(root);
+    for (path, entry) in originals {
+        assert_eq!(final_state[&path], entry);
+    }
+}
+
 #[test]
 fn explicit_overwrite_and_resume_keep_their_intended_scope() {
     let tmp = fixture();

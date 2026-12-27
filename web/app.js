@@ -2320,7 +2320,12 @@
     const ready = queue === batch
       ? (queue.waiting ? "Run 24 & Audit" : "Run & Audit")
       : (queue.waiting ? "Audit 24 files" : "Audit Files");
-    setBusy(queue.run, ready, running ? (queue === batch ? "Running..." : "Auditing...") : undefined, blocked);
+    // Keep a running button focusable. runQueue guards all activation paths.
+    queue.run.disabled = blocked;
+    if (running) queue.run.setAttribute("aria-disabled", "true");
+    else queue.run.removeAttribute("aria-disabled");
+    busyButtons.set(queue.run, { ready, running: running && (queue === batch ? "Running..." : "Auditing...") });
+    renderBusyButton(queue.run);
   }
 
   function setQueueFiles(queue, files) {
@@ -2382,13 +2387,25 @@
       : "Selected {0} · Queued {1} · Waiting {2} · Removed {3}";
     counts.textContent = t(label, total, queued, queue.waiting, removed);
     if (finished) counts.textContent += t(" · Processed {0}", finished);
-    queue.summary.replaceChildren(counts);
+    const summary = queue.summary.cloneNode(false);
+    summary.appendChild(counts);
     const note = (text, warning = false) => {
       const line = document.createElement("div");
       line.textContent = text;
       if (warning) line.className = "batch-warning";
-      queue.summary.appendChild(line);
+      summary.appendChild(line);
     };
+    if (queue.result) {
+      if (queue === standalone) {
+        note(t("Audit complete. {0} files reviewed.", queue.result.total_items));
+      } else if (queue.result.succeeded) {
+        note(t("Batch complete. {0} succeeded, {1} failed.", queue.result.succeeded, queue.result.failed));
+      } else {
+        note(t("All files failed. Download Audit JSON or review files and retry."), true);
+      }
+    } else if (queue.controller) {
+      note(t(queue === batch ? "Running..." : "Auditing..."));
+    }
     if (queue.waiting) {
       note(t("Limit of 24 per run. Waiting files stay here until you queue the next batch."));
       if (queue.result) note(t("Check your browser downloads before clearing these results."));
@@ -2399,8 +2416,14 @@
       if (queue.bytes >= BATCH_BODY_LIMIT) {
         note(t("The files alone reach or exceed the limit. Remove files to run this batch."), true);
       } else if (queue.error) {
-        note(queue.error(), true);
+        const failure = t(queue === batch ? "Batch processing failed" : "Audit failed");
+        const detail = queue.error();
+        note(detail === failure ? failure : `${failure} · ${detail}`, true);
       }
+    }
+    // Keep the live region mounted and avoid announcing unchanged counts again.
+    if (!summary.isEqualNode(queue.summary)) {
+      queue.summary.replaceChildren(...summary.childNodes);
     }
     queue.selection.classList.remove("hidden");
     queue.advance.classList.toggle("hidden", !queue.result || !queue.waiting);
@@ -2435,6 +2458,9 @@
   }
 
   function renderQueuePage(queue) {
+    const active = document.activeElement;
+    const focusedRow = queue.list.contains(active) && active.closest("li");
+    const focusedIndex = focusedRow && [...queue.list.children].indexOf(focusedRow);
     queue.list.replaceChildren();
     if (!queue.details.open) return;
     const start = queue.page * BATCH_LIMIT;
@@ -2483,10 +2509,14 @@
     queue.range.textContent = `${start + 1}–${end} / ${queue.entries.length}`;
     queue.previous.disabled = start === 0;
     queue.next.disabled = end === queue.entries.length;
+    if (focusedRow) {
+      const action = active.matches(".queue-edit") ? ".queue-edit" : ".queue-preview";
+      queue.list.children[focusedIndex]?.querySelector(action)?.focus();
+    }
   }
 
   async function runQueue(queue, keyboard) {
-    if (queue.run.disabled) return;
+    if (queue.run.disabled || queue.controller) return;
     const seq = ++queue.seq;
     queue.controller = new AbortController();
     clearQueueResults(queue);
@@ -2537,12 +2567,10 @@
         queue.controller = null;
         setQueueBusy(queue);
         renderQueue(queue);
-        // Disabling the run button drops keyboard focus. Respect any intervening navigation.
-        const stillHere = document.activeElement === document.body || document.activeElement === queue.run;
-        if (keyboard && stillHere && !els.surfaceBatch.classList.contains("hidden")) {
-          const results = queue === batch ? els.batchResults : els.standaloneAuditResults;
-          const download = queue.result && results.querySelector("button:not(:disabled):not(.hidden)");
-          (download || queue.run).focus();
+        if (keyboard && queue.result && document.activeElement === queue.run) {
+          const download = queue === standalone ? els.downloadStandaloneAuditBtn
+            : els.batchResults.querySelector(".batch-zip button:not(:disabled):not(.hidden)") || els.downloadBatchAuditBtn;
+          download.focus();
         }
       }
     }
@@ -2585,6 +2613,7 @@
         button.addEventListener("click", () => {
           const filename = batch.files[idx]?.duplicate ? `#${position}-${item.output_filename}` : item.output_filename;
           downloadBase64(item.image_base64, item.mime_type, filename);
+          showDownloadRequest(filename, batch, button);
         });
       } else {
         tile.innerHTML = `

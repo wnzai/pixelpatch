@@ -658,6 +658,110 @@ async function checkToastFocus(browser, url) {
   }
 }
 
+async function checkQueueStatus(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator('[data-surface="batch"]').click();
+    const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+    const file = {name: "same.png", mimeType: "image/png", buffer: Buffer.from(png, "base64")};
+    const tab = browser.browserType().name() === "webkit" ? "Alt+Tab" : "Tab";
+    for (const audit of [false, true]) {
+      const endpoint = audit ? "/api/audit" : "/api/batch";
+      const picker = page.locator(audit ? "#auditFilesInput" : "#batchFilesInput");
+      const run = page.locator(audit ? "#runStandaloneAuditBtn" : "#runWebBatchBtn");
+      const summary = page.locator(audit ? "#auditSummary" : "#batchSummary");
+      const card = page.locator(".batch-card").filter({has: picker});
+      const focused = el => el.evaluate(node => node === document.activeElement);
+      await picker.setInputFiles([file, file]);
+      await card.locator("summary").press("Enter");
+      await summary.evaluate(node => {
+        window.queueLog = [];
+        new MutationObserver(() => window.queueLog.push(node.innerText))
+          .observe(node, {childList: true, subtree: true});
+      });
+      for (const status of [413, 500, 200]) {
+        let release, started;
+        const gate = new Promise(resolve => { release = resolve; });
+        const entered = new Promise(resolve => { started = resolve; });
+        let requests = 0;
+        const handler = async route => {
+          requests++;
+          started();
+          await gate;
+          if (status === 200) await route.continue();
+          else await route.fulfill({status, json: {error: "Rejected"}});
+        };
+        await page.route("**" + endpoint, handler);
+        await run.press("Enter");
+        await entered;
+        assert.ok(await focused(run));
+        assert.match(await run.ariaSnapshot(), /\[disabled\]/);
+        assert.match(await summary.ariaSnapshot(), audit ? /审计中/ : /Running/);
+        await page.keyboard.press("Enter");
+        await page.keyboard.press("Space");
+        await run.evaluate(button => button.click());
+        const row = card.locator(".queue-preview").first();
+        if (status === 500) {
+          const single = page.locator('[data-surface="single"]');
+          await single.press("Enter");
+          release();
+          await page.waitForFunction(id => !document.getElementById(id).hasAttribute("aria-disabled"), await run.getAttribute("id"));
+          assert.ok(await focused(single));
+          await page.locator('[data-surface="batch"]').press("Enter");
+        }
+        if (status === 200) {
+          for (let i = 0; i < 3; i++) await page.keyboard.press(tab);
+          assert.ok(await focused(row));
+        }
+        release();
+        await page.waitForFunction(id => !document.getElementById(id).hasAttribute("aria-disabled"), await run.getAttribute("id"));
+        await page.unroute("**" + endpoint, handler);
+        assert.equal(requests, 1);
+        if (status !== 500) assert.ok(await focused(status === 200 ? row : run));
+        const log = await page.evaluate(() => window.queueLog.splice(0));
+        assert.equal(log.length, 2);
+        assert.match(log[0], audit ? /审计中/ : /Running/);
+        assert.match(log[1], status === 200 ? (audit ? /审计完成/ : /Batch complete/) : (audit ? /审计失败/ : /Batch processing failed/));
+        if (status === 413) assert.match(log[1], /too large|体积超限/);
+      }
+      if (!audit) {
+        const toast = page.locator("#toast");
+        const zip = page.locator("#downloadBatchZipBtn");
+        const image = card.locator(".variant-tile button").first();
+        await toast.evaluate(node => {
+          window.requests = [];
+          new MutationObserver(() => {
+            if (!node.classList.contains("hidden")) window.requests.push(node.firstElementChild.textContent);
+          }).observe(node, {childList: true});
+        });
+        const names = [];
+        for (const control of [zip, image, image]) {
+          const file = page.waitForEvent("download");
+          await control.press("Enter");
+          const name = (await file).suggestedFilename();
+          names.push(name);
+          assert.ok((await toast.ariaSnapshot()).includes(name));
+          assert.ok(await focused(control));
+        }
+        assert.deepEqual(names, ["pixelpatch-batch.zip", "#1-same-pixelpatch.png", "#1-same-pixelpatch.png"]);
+        assert.deepEqual(await page.evaluate(() => window.requests),
+          names.map(name => `Download requested for ${name}. Check your browser downloads.`));
+      }
+      await page.locator("#studioLanguageBtn").click();
+    }
+    const run = page.locator("#runWebBatchBtn");
+    const zip = page.locator("#downloadBatchZipBtn");
+    await page.locator("#batchFilesInput").setInputFiles([{...file, buffer: Buffer.from("bad")}]);
+    await run.press("Enter");
+    await page.waitForFunction(() => document.activeElement.id === "downloadBatchAuditBtn");
+    assert.ok(await zip.isDisabled());
+    assert.match(await page.locator("#batchSummary").ariaSnapshot(), /All files failed.*Download Audit JSON/);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -1025,6 +1129,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await duplicate.press("Enter");
     const duplicateDownload = await imageFile;
     assert.equal(duplicateDownload.suggestedFilename(), "#4-image-pixelpatch.png");
+    assert.match(await el("toast").ariaSnapshot(), /Download requested for #4-image-pixelpatch.png.*Check/);
     assert.deepEqual(fs.readFileSync(await duplicateDownload.path()), Buffer.from(first.items[3].image_base64, "base64"));
     assert.ok(await next.isVisible());
     assert.match(await summary(), /Check your browser downloads/);
@@ -1797,6 +1902,7 @@ async function main() {
     await checkBatchResults(browser, url, binary);
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
+    await checkQueueStatus(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

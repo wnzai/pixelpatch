@@ -2228,6 +2228,7 @@ async function checkBatchDownloadNames(browser, url) {
         };
         const download = async (index, item) => {
           const pending = diskOnly ? null : page.waitForEvent("download");
+          const count = await page.evaluate(() => window.links.length);
           if (diskOnly) {
             const point = await page.evaluate(i => {
               const element = document.querySelectorAll("#batchItemList button")[i];
@@ -2240,6 +2241,7 @@ async function checkBatchDownloadNames(browser, url) {
             await buttons.nth(index).tap();
           }
           const file = pending && await pending;
+          await page.waitForFunction(before => window.links.length === before + 1, count);
           const name = await page.evaluate(() => window.links.at(-1));
           const bytes = Buffer.from(item.image_base64, "base64");
           if (file) {
@@ -4239,7 +4241,6 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
-    await checkBatchDownloadNames(browser, url);
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
     await checkExportNotice(browser, url);
@@ -4258,6 +4259,7 @@ async function main() {
     await checkComposition(browser, url);
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);
+    await checkBatchDownloadNames(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

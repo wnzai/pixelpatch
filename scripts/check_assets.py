@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+# Verified by running both preview guides. See RELEASING.md before changing this.
+VERIFIED_PREVIEW_REVISION = "b9ae342713e7b10670b255ad4f5e285a08f7e30a"
 
 
 def read_text(rel: str) -> str:
@@ -217,8 +219,10 @@ def check_install_guides(version: str, errors: list[str]) -> None:
             "grep -F -- '[skipped] a/cover.png'", "grep -F -- '[written] b/cover.png'",
             "./target/release/pixelpatch serve --port 0",
         )
-        if (not re.search(r"git checkout --detach [a-f0-9]{40}\b", code)
-                or not all(step in code for step in steps) or "cargo install" in code):
+        checkouts = [line.strip() for line in code.splitlines() if "git checkout" in line]
+        if checkouts != [f"git checkout --detach {VERIFIED_PREVIEW_REVISION} &&"]:
+            errors.append(f"[{rel}] expected verified preview revision {VERIFIED_PREVIEW_REVISION}")
+        if not all(step in code for step in steps) or "cargo install" in code:
             errors.append(f"[{rel}] expected an isolated, pinned main build and capability checks")
     if previews[0] != previews[1]:
         errors.append("README preview commands must match across languages")

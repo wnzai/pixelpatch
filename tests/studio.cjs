@@ -166,6 +166,7 @@ async function check(page, url) {
   await el("exportBtn").click();
   const file = await download;
   console.log("download", file.suggestedFilename(), errors);
+  assert.match(await el("toast").innerText(), /Download requested for .*jpg.*Check/);
   assert.match(file.suggestedFilename(), /\.jpg$/);
   const data = fs.readFileSync(await file.path());
   assert.equal(data.subarray(0, 2).toString("hex"), "ffd8");
@@ -481,6 +482,8 @@ async function checkBatchResults(browser, url, binary) {
   const run = el("runWebBatchBtn");
   const sheet = el("batchSheetImg");
   const download = el("downloadBatchSheetBtn");
+  const zip = el("downloadBatchZipBtn");
+  const zipInfo = el("batchZipInfo");
   const editor = el("recipeJsonArea");
   const draft = ' \t{\n  "名称": "未完成",\n  ';
   const stored = () => page.evaluate(key => sessionStorage.getItem(key), tabDraftKey);
@@ -512,6 +515,55 @@ async function checkBatchResults(browser, url, binary) {
     assert.ok(await sheet.locator("..").isHidden());
     assert.ok(await download.isHidden());
     assert.ok(await download.isDisabled());
+    if (await el("batchResults").isHidden()) {
+      assert.ok(await zip.isDisabled());
+      assert.equal(await zipInfo.textContent(), "");
+    }
+  };
+  const checkZip = async (data, keyboard = false) => {
+    const successful = data.items.filter(item => item.ok);
+    assert.ok(await zip.isEnabled());
+    assert.equal(await zip.innerText(), `Download current batch ZIP (${successful.length} image${successful.length === 1 ? "" : "s"})`);
+    assert.match(await zipInfo.innerText(), new RegExp(`Failed: ${data.failed}`));
+    const links = await page.evaluate(() => window.downloadLinks.length);
+    const before = requests;
+    const file = page.waitForEvent("download");
+    if (keyboard) {
+      await zip.focus();
+      await page.keyboard.press("Enter");
+    } else {
+      await zip.click();
+    }
+    const archive = await file;
+    assert.equal(archive.suggestedFilename(), "pixelpatch-batch.zip");
+    assert.equal(requests, before);
+    assert.deepEqual(await page.evaluate(start => window.downloadLinks.slice(start), links), ["pixelpatch-batch.zip"]);
+    assert.match(await el("toast").innerText(), /Download requested for pixelpatch-batch.zip.*Check/);
+    // Use an independent ZIP reader to verify CRC, UTF-8, entry order and bytes.
+    const entries = JSON.parse(execFileSync("python3", ["-c", `
+import hashlib, json, pathlib, re, sys, tempfile, unicodedata, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    assert archive.testzip() is None
+    assert all(info.flag_bits & 0x800 and info.compress_type == zipfile.ZIP_STORED
+               for info in archive.infolist())
+    names = archive.namelist()
+    for name in names:
+        assert len(name.encode()) <= 255
+        assert not re.match(r'(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])([.]|$)', name, re.I)
+        assert '/' not in name and chr(92) not in name and ':' not in name
+    for form in ('NFC', 'NFD', 'NFKC'):
+        assert len({unicodedata.normalize(form, name).casefold() for name in names}) == len(names)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive.extractall(tmp)
+        assert len(list(pathlib.Path(tmp).iterdir())) == len(names)
+        print(json.dumps([(name, hashlib.sha256((pathlib.Path(tmp) / name).read_bytes()).hexdigest())
+                          for name in names]))
+`, await archive.path()]));
+    assert.deepEqual(entries.map(([, digest]) => digest), successful.map(item =>
+      createHash("sha256").update(Buffer.from(item.image_base64, "base64")).digest("hex")));
+    const names = entries.map(([name]) => name);
+    for (const name of names) assert.match(name, /^\d{2}-[\p{L}\p{M}\p{N}_-]+-pixelpatch\.(png|jpg|webp)$/u);
+    return names;
   };
   // Pause after decoding the response so a replacement request can finish first.
   const hold = async (status, endpoint = "/api/batch", button = run) => {
@@ -541,8 +593,30 @@ async function checkBatchResults(browser, url, binary) {
     }, status);
   };
   try {
+    await page.addInitScript(() => {
+      window.downloadLinks = [];
+      document.addEventListener("click", event => {
+        if (event.target.download) window.downloadLinks.push(event.target.download);
+      }, true);
+    });
     await page.goto(url);
     await page.locator('[data-surface="batch"]').click();
+    // Reuse a single encoded string to test the aggregate cap without a large upload.
+    const limitCheck = await page.evaluate(() => {
+      const bytes = 4 * 1024 * 1024;
+      const item = {ok: true, report: {after: {bytes}}, image_base64: "AAAA".repeat((bytes - 1) / 3) + "AA=="};
+      const items = Array(16).fill(item);
+      const extra = {ok: true, report: {after: {bytes: 1}}, image_base64: "AA=="};
+      const oversized = [...items, extra];
+      let blocked = false;
+      try {
+        batchZip.create(oversized);
+      } catch (err) {
+        blocked = err.message === "Invalid ZIP size";
+      }
+      return [batchZip.size(items), batchZip.size(oversized), blocked];
+    });
+    assert.deepEqual(limitCheck, [64 * 1024 * 1024, 64 * 1024 * 1024 + 1, true]);
     const sample = await (await page.request.get(url + "/api/sample")).body();
     const good = {name: "good.png", mimeType: "image/png", buffer: sample};
     const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
@@ -592,19 +666,42 @@ async function checkBatchResults(browser, url, binary) {
     assert.deepEqual(await results(), beforeRestore);
     assert.equal(requests, 1);
     await checkSheet(mixed);
+    await page.locator('[data-batch-filter="attention"]').click();
+    assert.match(await zipInfo.innerText(), /regardless of filters.*bad.png/);
+    await page.setViewportSize({width: 320, height: 700});
+    await el("studioThemeBtn").click();
+    await el("studioLanguageBtn").click();
+    assert.equal(await zip.innerText(), "下载本批 ZIP（1 张）");
+    assert.match(await zipInfo.innerText(), /处理失败 1 张.*bad.png/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    assert.ok((await zip.boundingBox()).height >= 44);
+    await el("studioLanguageBtn").click();
+    await el("studioThemeBtn").click();
+    await page.setViewportSize({width: 390, height: 844});
+    await checkZip(mixed, true);
+    await el("studioLanguageBtn").click();
+    assert.match(await el("toast").innerText(), /已请求下载 pixelpatch-batch.zip.*确认/);
+    await el("studioLanguageBtn").click();
+    await page.locator('[data-batch-filter="all"]').click();
+    const imageDownload = page.waitForEvent("download");
+    await el("batchItemList").getByRole("button").click();
+    assert.deepEqual(fs.readFileSync(await (await imageDownload).path()), Buffer.from(mixed.items[0].image_base64, "base64"));
 
     await select([bad]);
     assert.ok(await el("batchResults").isHidden());
     await checkNoSheet();
     const failed = await submit();
     assert.equal(failed.succeeded, 0);
+    assert.ok(await zip.isDisabled());
+    assert.match(await zipInfo.innerText(), /Failed: 1.*bad.png.*No successful/s);
+    assert.ok(await el("toast").isHidden());
     assert.ok(await el("batchResults").isVisible());
     assert.match(await el("batchItemList").innerText(), /bad\.png.*FAIL.*recognized image/s);
     await checkNoSheet();
     const audit = page.waitForEvent("download");
     await el("downloadBatchAuditBtn").click();
     assert.deepEqual(JSON.parse(fs.readFileSync(await (await audit).path())), failed.audit);
-    assert.match(await el("toast").innerText(), /Downloaded pixelpatch-batch-audit/);
+    assert.match(await el("toast").innerText(), /Download requested for pixelpatch-batch-audit.*Check/);
 
     await select([good]);
     assert.ok(await el("toast").isHidden());
@@ -615,6 +712,7 @@ async function checkBatchResults(browser, url, binary) {
     await page.route("**/api/batch", route => route.fulfill({json: single}), {times: 1});
     assert.equal((await submit()).succeeded, 1);
     await checkNoSheet();
+    assert.ok(await zip.isEnabled());
     assert.ok(await el("batchItemList").getByRole("button").isVisible());
 
     await checkSheet(await submit());
@@ -636,6 +734,7 @@ async function checkBatchResults(browser, url, binary) {
     await submit();
     await releaseSuccess();
     await checkNoSheet();
+    assert.ok(await zip.isDisabled());
     assert.match(await el("batchItemList").innerText(), /bad\.png/);
 
     await page.route("**/api/batch", route => route.fulfill({
@@ -648,7 +747,19 @@ async function checkBatchResults(browser, url, binary) {
     assert.equal(recovered.succeeded, 2);
     await releaseError();
     assert.ok(await el("errorBanner").isHidden());
+    assert.ok(await zip.isEnabled());
     await checkSheet(recovered);
+    // A malformed payload must never trigger a partial ZIP or reuse an earlier one.
+    const corrupt = structuredClone(recovered);
+    corrupt.items[1].image_base64 = "!" + corrupt.items[1].image_base64.slice(1);
+    await page.route("**/api/batch", route => route.fulfill({json: corrupt}), {times: 1});
+    await submit();
+    const linkCount = await page.evaluate(() => window.downloadLinks.length);
+    await zip.click();
+    assert.match(await zipInfo.innerText(), /Could not create the ZIP/);
+    assert.equal(await page.evaluate(() => window.downloadLinks.length), linkCount);
+    assert.ok(await el("toast").isHidden());
+    assert.ok(await el("batchItemList").getByRole("button").first().isEnabled());
     console.log("Batch results, sheet downloads, errors and recovery passed");
 
     const image = (width, name) => {
@@ -656,7 +767,15 @@ async function checkBatchResults(browser, url, binary) {
       execFileSync(binary, ["sample", "--width", String(width), "--height", "24", "-o", file]);
       return {name, mimeType: "image/png", buffer: fs.readFileSync(file)};
     };
-    const files = Array.from({length: 25}, (_, i) => image(i + 32, i === 0 || i === 24 ? "same.png" : `${i}.png`));
+    // Different pixels even when names collide after sanitizing or truncation.
+    const longName = "长".repeat(90);
+    const inputs = [
+      "same.png", "SAME.png", "春天.png", "春天.png", "café.png", "cafe\u0301.png",
+      "A.png", "Ａ.png", "a b.png", "a?b.png", "a:b.png", "a*b.png",
+      longName + "甲.png", longName + "乙.png", "CON.png", "con.png", "NUL.png", "AUX.png",
+      "PRN.png", "COM1.png", "LPT9.png", "file.txt.png", "file\u202e.png", "…png", "same.png",
+    ];
+    const files = inputs.map((name, i) => image(i + 32, name));
     const summary = () => el("batchSummary").innerText();
     const review = async () => {
       await el("batchQueueInfo").locator(".queue-details").locator("summary").click();
@@ -693,23 +812,41 @@ async function checkBatchResults(browser, url, binary) {
     await edit(1);
     assert.ok(await el("batchResults").isHidden());
     await checkNoSheet();
-    assert.deepEqual(widths(await submit()), files.slice(0, 24).map((_, i) => i + 32));
+    const first = await submit();
+    assert.deepEqual(widths(first), files.slice(0, 24).map((_, i) => i + 32));
     assert.ok(await next.isVisible());
+    assert.match(await summary(), /Check your browser downloads/);
+    await el("batchQueueInfo").locator(".queue-next").click();
+    await edit(0);
+    assert.ok(await zip.isEnabled());
+    await edit(0);
+    await page.context().setOffline(true);
+    const names = await checkZip(first);
+    await page.context().setOffline(false);
+    assert.deepEqual(names.slice(2, 4), ["03-春天-pixelpatch.png", "04-春天-pixelpatch.png"]);
+    assert.equal(names[4].slice(3), names[5].slice(3));
+    assert.equal(names[12].slice(3), names[13].slice(3));
+    assert.ok(names.every(name => name.endsWith(".png")));
     await next.click();
+    assert.ok(await el("toast").isHidden());
     assert.equal(requests, before + 2);
     assert.match(await summary(), /Queued 1 · Waiting 0 · Removed 0 · Processed 24/);
     await review();
     assert.match(await rows.first().innerText(), /same.png.*#25.*Queued/s);
     await checkNoSheet();
-    assert.deepEqual(widths(await submit()), [56]);
+    const last = await submit();
+    assert.deepEqual(widths(last), [56]);
+    await checkZip(last);
 
     // A queue edit must supersede the held request even without a new picker event.
     await select(files.slice(0, 2));
     await review();
     const late = await hold(200);
     await edit(0);
-    assert.deepEqual(widths(await submit()), [33]);
+    const replacement = await submit();
+    assert.deepEqual(widths(replacement), [33]);
     await late();
+    await checkZip(replacement);
     assert.doesNotMatch(await el("batchItemList").innerText(), /same.png/);
     await edit(1);
     assert.ok(await run.isDisabled());
@@ -835,7 +972,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await el("studioLanguageBtn").click();
   await select([original, replacement]);
   const first = await submit([32, 56]);
-  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+  assert.match(await toast.innerText(), /Download requested for pixelpatch-audit-report.*Check/);
   await review();
   await rows.first().locator("button").click();
   assert.ok(await toast.isHidden());
@@ -918,11 +1055,11 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.equal(await warning.count(), 0);
   const recovered = await submit([32]);
   assert.notEqual(recovered, second);
-  assert.match(await toast.innerText(), /已下载 pixelpatch-audit-report/);
+  assert.match(await toast.innerText(), /已请求下载 pixelpatch-audit-report.*确认/);
   await el("batchFilesInput").setInputFiles(original);
   assert.ok(await toast.isVisible());
   await el("studioLanguageBtn").click();
-  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+  assert.match(await toast.innerText(), /Download requested for pixelpatch-audit-report.*Check/);
 
   // Exercise a delayed timeout deterministically, even if the browser canceled it.
   await page.evaluate(() => {
@@ -940,7 +1077,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.ok(await toast.isHidden());
   await submit([32]);
   await page.evaluate(() => window.previousToast());
-  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+  assert.match(await toast.innerText(), /Download requested for pixelpatch-audit-report.*Check/);
   await el("suggestBtn").click();
   assert.match(await toast.innerText(), /Enter a repair intent/);
   await select(replacement);

@@ -169,6 +169,8 @@
     batchMetaText: document.getElementById("batchMetaText"),
     batchSheetImg: document.getElementById("batchSheetImg"),
     batchItemList: document.getElementById("batchItemList"),
+    downloadBatchZipBtn: document.getElementById("downloadBatchZipBtn"),
+    batchZipInfo: document.getElementById("batchZipInfo"),
     downloadBatchAuditBtn: document.getElementById("downloadBatchAuditBtn"),
     downloadBatchSheetBtn: document.getElementById("downloadBatchSheetBtn"),
     auditFilesInput: document.getElementById("auditFilesInput"),
@@ -935,18 +937,9 @@
     });
 
     els.saveRecipeFileBtn.addEventListener("click", () => {
-      const json = JSON.stringify(state.recipe, null, 2);
-      const blob = new Blob([json], { type: "application/json" });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${state.sourceName}-recipe.json`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      logActivity(message("Saved recipe JSON ({0})", a.download));
-      showToast(message("Saved {0}", a.download));
+      const filename = `${state.sourceName}-recipe.json`;
+      downloadJson(state.recipe, filename);
+      logActivity(message("Download requested for {0}", filename));
     });
 
     els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
@@ -1035,7 +1028,7 @@
     });
     els.downloadPackAuditBtn.addEventListener("click", () => {
       if (state.lastPackData?.audit) {
-        downloadJson(state.lastPackData.audit, `${state.sourceName}-export-pack-audit.json`);
+        downloadJson(state.lastPackData.audit, `${state.sourceName}-export-pack-audit.json`, state.lastPackData);
       }
     });
 
@@ -1048,6 +1041,7 @@
     });
 
     bindQueue(batch, els.pickBatchFilesBtn, els.batchFilesInput);
+    els.downloadBatchZipBtn.addEventListener("click", downloadBatchZip);
     bindQueue(standalone, els.pickAuditFilesBtn, els.auditFilesInput);
     els.downloadBatchSheetBtn.addEventListener("click", () => {
       const sheet = batch.result?.contact_sheet_base64;
@@ -2012,17 +2006,11 @@
         throw new Error(err.error || "Export failed");
       }
       const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
       const ext = format === "jpeg" ? "jpg" : format;
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `${filename}-pixelpatch.${ext}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      logActivity(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
-      if (state.sourceUrl === source) showToast(message("Exported {0} ({1})", a.download, formatBytes(blob.size)));
+      const name = `${filename}-pixelpatch.${ext}`;
+      requestDownload(blob, name);
+      logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
+      if (state.sourceUrl === source) showDownloadRequest(name);
     } catch (err) {
       if (state.sourceUrl === source) showError(err.message);
     } finally {
@@ -2106,6 +2094,7 @@
       if (!res.ok) throw new Error(data.error || "Export pack failed");
       clearError();
 
+      if (state.toast?.owner === state.lastPackData) clearToast();
       state.lastPackData = data;
       const audit = data.audit;
       state.lastPackSheetB64 = data.contact_sheet_base64;
@@ -2238,6 +2227,10 @@
     queue.error = null;
     if (queue === batch) {
       els.batchResults.classList.add("hidden");
+      els.downloadBatchZipBtn.disabled = true;
+      els.downloadBatchZipBtn.textContent = "";
+      els.batchZipInfo.replaceChildren();
+      batch.zipError = false;
       els.batchItemList.replaceChildren();
       renderBatchSheet();
     } else {
@@ -2313,6 +2306,7 @@
     };
     if (queue.waiting) {
       note(t("Limit of 24 per run. Waiting files stay here until you queue the next batch."));
+      if (queue.result) note(t("Check your browser downloads before clearing these results."));
     }
     if (queued) {
       const size = (queue.bytes / (1024 * 1024)).toFixed(2);
@@ -2411,6 +2405,7 @@
       }
     } catch (err) {
       if (seq !== queue.seq) return;
+      clearQueueResults(queue);
       queue.error = () => errorText(err.message);
       if (queue === batch) showError(err.message);
     } finally {
@@ -2425,6 +2420,7 @@
   function renderBatchItems() {
     const data = batch.result;
     if (!data) return;
+    renderBatchZip(data.items);
     const audit = data.audit;
     applyAuditPill(els.batchAuditStatus, audit.overall_status);
     els.batchAuditCounts.textContent = auditCounts(audit);
@@ -2500,32 +2496,75 @@
     });
   }
 
+  function renderBatchZip(items) {
+    const failed = items.filter(item => !item.ok);
+    const count = items.length - failed.length;
+    const size = batchZip.size(items);
+    const button = els.downloadBatchZipBtn;
+    button.textContent = count === 1
+      ? t("Download current batch ZIP (1 image)")
+      : t("Download current batch ZIP ({0} images)", count);
+    button.disabled = !(size > 0 && size <= batchZip.limit);
+    const info = els.batchZipInfo;
+    info.textContent = t("All successful images in this batch, regardless of filters. Failed: {0}", failed.length);
+    for (const item of failed) {
+      const name = document.createElement("bdi");
+      name.textContent = item.filename;
+      info.append(" · ", name);
+    }
+    if (button.disabled || batch.zipError) {
+      const detail = document.createElement("div");
+      detail.className = "batch-warning";
+      if (!count) detail.textContent = t("No successful images to download.");
+      else if (size > batchZip.limit) detail.textContent = t("ZIP limit: 64 MiB of images. Download images individually.");
+      else detail.textContent = t("Could not create the ZIP. Try again or download images individually.");
+      info.appendChild(detail);
+    }
+  }
+
+  function downloadBatchZip() {
+    if (!batch.result || els.downloadBatchZipBtn.disabled) return;
+    const filename = "pixelpatch-batch.zip";
+    if (state.toast?.owner === batch) clearToast();
+    try {
+      requestDownload(batchZip.create(batch.result.items), filename);
+      batch.zipError = false;
+      showDownloadRequest(filename, batch);
+    } catch {
+      batch.zipError = true;
+    }
+    renderBatchZip(batch.result.items);
+  }
+
+  function showDownloadRequest(filename, owner) {
+    showToast(message("Download requested for {0}. Check your browser downloads.", filename), owner);
+  }
+
   function downloadJson(obj, filename, owner) {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+    requestDownload(blob, filename);
+    showDownloadRequest(filename, owner);
+  }
+
+  function requestDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
     a.download = filename;
     document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    showToast(message("Downloaded {0}", filename), owner);
+    try {
+      a.click();
+    } finally {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
   }
 
   function downloadBase64(b64, mime, filename) {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const blob = new Blob([bytes], { type: mime });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    requestDownload(new Blob([bytes], { type: mime }), filename);
   }
 
   function escapeHtml(str) {

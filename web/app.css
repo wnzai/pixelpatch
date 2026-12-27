@@ -1215,6 +1215,33 @@ kbd {
   font-weight: 550;
 }
 
+.batch-zip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.batch-zip button {
+  min-height: 44px;
+  height: auto;
+  padding-block: 8px;
+}
+
+.batch-zip button:disabled {
+  opacity: 1;
+  color: var(--ink-secondary);
+  background: var(--surface-subtle);
+  border-color: var(--border-strong);
+}
+
+#batchZipInfo {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
 .queue-selection {
   margin-top: 6px;
 }
@@ -1886,6 +1913,8 @@ input[type="range"] {
   position: fixed;
   bottom: 58px;
   left: 16px;
+  max-width: calc(100vw - 32px);
+  overflow-wrap: anywhere;
   transform: none;
   background: var(--accent);
   color: var(--accent-fg);

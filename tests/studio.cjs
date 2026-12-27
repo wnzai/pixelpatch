@@ -1,5 +1,6 @@
 // Run with Node and Playwright Chromium against a release build.
-const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
+// Pass a browser name after the binary path to run only the batch checks.
+const { chromium, firefox, webkit } = require(process.env.PLAYWRIGHT_PATH || "playwright");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -303,11 +304,17 @@ async function checkBatchResults(browser, url) {
   const sheet = el("batchSheetImg");
   const download = el("downloadBatchSheetBtn");
   const select = files => el("batchFilesInput").setInputFiles(files);
+  let requests = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/batch")) requests++;
+  });
   const submit = async () => {
+    const before = requests;
     const response = page.waitForResponse("**/api/batch");
     await run.click();
     const data = await (await response).json();
     await page.waitForSelector("#runWebBatchBtn:enabled");
+    assert.equal(requests, before + 1);
     return data;
   };
   const checkSheet = async data => {
@@ -344,6 +351,7 @@ async function checkBatchResults(browser, url) {
     });
     await run.click();
     await page.waitForFunction(status => window.heldBatch === status, status);
+    assert.ok(await run.isDisabled());
     return () => page.evaluate(() => {
       window.heldBatch = null;
       window.releaseBatch();
@@ -356,7 +364,19 @@ async function checkBatchResults(browser, url) {
     const sample = await (await page.request.get(url + "/api/sample")).body();
     const good = {name: "good.png", mimeType: "image/png", buffer: sample};
     const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
+    assert.ok(await run.isDisabled());
+    await select([good]);
+    assert.ok(await run.isEnabled());
+    await page.reload();
+    await page.locator('[data-surface="batch"]').click();
+    assert.equal(await el("batchFilesInput").evaluate(input => input.files.length), 0);
+    assert.match(await el("batchQueueInfo").innerText(), /No batch files selected/);
+    await run.evaluate(button => button.click());
+    assert.equal(requests, 0);
+    assert.ok(await run.isDisabled());
+    assert.ok(await el("batchResults").isHidden());
     await select([good, bad]);
+    assert.ok(await run.isEnabled());
     const mixed = await submit();
     assert.equal(mixed.succeeded, 1);
     assert.equal(mixed.failed, 1);
@@ -375,13 +395,11 @@ async function checkBatchResults(browser, url) {
     assert.deepEqual(JSON.parse(fs.readFileSync(await (await audit).path())), failed.audit);
 
     await select([good]);
-    await checkSheet(await submit());
-    await page.route("**/api/batch", async route => {
-      const response = await route.fetch();
-      const json = await response.json();
-      delete json.contact_sheet_base64;
-      await route.fulfill({response, json});
-    }, {times: 1});
+    const single = await submit();
+    await checkSheet(single);
+    // WebKit's route.fetch() can drop multipart file bytes. Replay the same batch without its sheet.
+    delete single.contact_sheet_base64;
+    await page.route("**/api/batch", route => route.fulfill({json: single}), {times: 1});
     assert.equal((await submit()).succeeded, 1);
     await checkNoSheet();
     assert.ok(await el("batchItemList").getByRole("button").isVisible());
@@ -390,6 +408,7 @@ async function checkBatchResults(browser, url) {
     await page.route("**/api/batch", route => route.abort("connectionrefused"), {times: 1});
     await run.click();
     await el("errorBanner").waitFor();
+    assert.ok(await run.isEnabled());
     assert.ok(await el("batchResults").isHidden());
     assert.equal(await el("batchItemList").textContent(), "");
     await checkNoSheet();
@@ -842,8 +861,12 @@ async function main() {
   try {
     const [data] = await once(server.stdout, "data");
     const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-    browser = await chromium.launch({headless: true});
+    const engine = process.argv[3];
+    const browserType = engine ? {chromium, firefox, webkit}[engine] : chromium;
+    browser = await browserType.launch({headless: true});
+    console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url);
+    if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);
     await checkLanguages(browser, url);

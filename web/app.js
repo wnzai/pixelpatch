@@ -286,8 +286,8 @@
     button.textContent = t(labels.running || labels.ready);
   }
 
-  function setBusy(button, ready, running) {
-    button.disabled = !!running;
+  function setBusy(button, ready, running, unavailable = false) {
+    button.disabled = !!running || unavailable;
     busyButtons.set(button, { ready, running });
     renderBusyButton(button);
   }
@@ -508,6 +508,8 @@
     applyTheme(resolveTheme(params.get("theme")));
     renderLanguage();
     bindEvents();
+    // Firefox can restore the button's disabled state before init, but the queue starts empty.
+    setBatchBusy();
     syncControlsFromRecipe();
     syncJson();
     // Without a saved choice, keep following the system setting live.
@@ -2117,6 +2119,10 @@
     renderBatchSheet();
   }
 
+  function setBatchBusy(running = false) {
+    setBusy(els.runWebBatchBtn, "Run & Audit", running ? "Running..." : undefined, state.batchFiles.length === 0);
+  }
+
   function setBatchFiles(files) {
     state.batchSeq++;
     clearBatchResults();
@@ -2124,14 +2130,14 @@
     state.batchTotal = files.length;
     renderQueues();
     notifyTruncation(files.length);
-    setBusy(els.runWebBatchBtn, "Run & Audit");
+    setBatchBusy();
   }
 
   async function runWebBatch() {
     if (state.batchFiles.length === 0) return;
     const seq = ++state.batchSeq;
     clearBatchResults();
-    setBusy(els.runWebBatchBtn, "Run & Audit", "Running...");
+    setBatchBusy(true);
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
@@ -2159,7 +2165,7 @@
     } catch (err) {
       if (seq === state.batchSeq) showError(err.message);
     } finally {
-      if (seq === state.batchSeq) setBusy(els.runWebBatchBtn, "Run & Audit");
+      if (seq === state.batchSeq) setBatchBusy();
     }
   }
 

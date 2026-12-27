@@ -354,16 +354,21 @@
     // Keep the download control clear even when focus moves during the request.
     // Leave space for the 2px outline, its 2px offset and rounding.
     const gap = 6;
-    const controls = [toast.trigger, document.activeElement]
+    const visibleRects = elements => elements
       .filter(el => el?.isConnected && el !== document.body && el !== document.documentElement)
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
+    const essential = visibleRects([toast.trigger, document.activeElement]);
+    const controls = toast.owner === state.pack?.data
+      ? [...essential, ...visibleRects([...els.packActions.children])]
+      : essential;
     const candidates = [preferred, top, bottom - box.height];
     for (const rect of controls) {
       candidates.push(rect.bottom + gap, rect.top - gap - box.height);
     }
-    const y = candidates.find(pos => pos >= top && pos + box.height <= bottom &&
-      controls.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap)) ?? preferred;
+    const findPosition = obstacles => candidates.find(pos => pos >= top && pos + box.height <= bottom &&
+      obstacles.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap));
+    const y = findPosition(controls) ?? findPosition(essential) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;
     if (toast.x !== dx || toast.y !== dy) {
@@ -2318,7 +2323,7 @@
       button.id = id;
       button.className = `${style} btn-sm`;
       button.addEventListener("click", () => {
-        if (currentPack(pack)) download();
+        if (currentPack(pack)) download(button);
       });
       els.packActions.appendChild(button);
     }
@@ -2330,12 +2335,14 @@
     const data = pack?.data;
     if (!data) return;
     const audit = data.audit;
-    packDownloadButton("downloadPackAuditBtn", "Audit JSON", "btn-ghost", () => {
-      downloadJson(audit, `${state.sourceName}-export-pack-audit.json`, data);
+    packDownloadButton("downloadPackAuditBtn", "Audit JSON", "btn-ghost", button => {
+      downloadJson(audit, `${state.sourceName}-export-pack-audit.json`, data, button);
     });
     if (data.contact_sheet_base64) {
-      packDownloadButton("downloadPackSheetBtn", "Contact Sheet", "btn-secondary", () => {
-        downloadBase64(data.contact_sheet_base64, "image/png", `${state.sourceName}-export-pack-sheet.png`);
+      packDownloadButton("downloadPackSheetBtn", "Contact Sheet", "btn-secondary", button => {
+        const filename = `${state.sourceName}-export-pack-sheet.png`;
+        downloadBase64(data.contact_sheet_base64, "image/png", filename);
+        showDownloadRequest(filename, data, button);
       });
     }
     applyAuditPill(els.packAuditStatus, audit.overall_status);
@@ -2371,9 +2378,11 @@
         ${formatFindingsHtml(auditItem)}
         <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">${escapeHtml(t("Download {0}", v.summary.format.toUpperCase()))}</button>
       `;
-      tile.querySelector("button").addEventListener("click", () => {
+      const button = tile.querySelector("button");
+      button.addEventListener("click", () => {
         if (tile.isConnected && currentPack(pack)) {
           downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+          showDownloadRequest(v.summary.filename, data, button);
         }
       });
       els.packVariantList.appendChild(tile);

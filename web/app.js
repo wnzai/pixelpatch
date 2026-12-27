@@ -51,11 +51,11 @@
     lastReport: null,
     lastPackData: null,
     lastPackFilter: "all",
+    batchSeq: 0,
     lastBatchData: null,
     lastBatchFilter: "all",
     lastStandaloneAudit: null,
     lastPackSheetB64: null,
-    lastBatchSheetB64: null,
     batchFiles: [],
     auditFiles: [],
   };
@@ -1015,8 +1015,9 @@
     });
     els.runWebBatchBtn.addEventListener("click", runWebBatch);
     els.downloadBatchSheetBtn.addEventListener("click", () => {
-      if (state.lastBatchSheetB64) {
-        downloadBase64(state.lastBatchSheetB64, "image/png", "pixelpatch-batch-contact-sheet.png");
+      const sheet = state.lastBatchData?.contact_sheet_base64;
+      if (sheet) {
+        downloadBase64(sheet, "image/png", "pixelpatch-batch-contact-sheet.png");
       }
     });
     els.downloadBatchAuditBtn.addEventListener("click", () => {
@@ -2097,16 +2098,39 @@
     if (total > 24) showToast(message("Selected first 24 of {0} files (web limit: 24)", total));
   }
 
+  function renderBatchSheet() {
+    const sheet = state.lastBatchData?.contact_sheet_base64;
+    if (sheet) {
+      els.batchSheetImg.src = `data:image/png;base64,${sheet}`;
+    } else {
+      els.batchSheetImg.removeAttribute("src");
+    }
+    els.batchSheetImg.parentElement.classList.toggle("hidden", !sheet);
+    els.downloadBatchSheetBtn.classList.toggle("hidden", !sheet);
+    els.downloadBatchSheetBtn.disabled = !sheet;
+  }
+
+  function clearBatchResults() {
+    state.lastBatchData = null;
+    els.batchResults.classList.add("hidden");
+    els.batchItemList.replaceChildren();
+    renderBatchSheet();
+  }
+
   function setBatchFiles(files) {
+    state.batchSeq++;
+    clearBatchResults();
     state.batchFiles = files.slice(0, 24);
     state.batchTotal = files.length;
     renderQueues();
     notifyTruncation(files.length);
-    els.runWebBatchBtn.disabled = state.batchFiles.length === 0;
+    setBusy(els.runWebBatchBtn, "Run & Audit");
   }
 
   async function runWebBatch() {
     if (state.batchFiles.length === 0) return;
+    const seq = ++state.batchSeq;
+    clearBatchResults();
     setBusy(els.runWebBatchBtn, "Run & Audit", "Running...");
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
@@ -2122,23 +2146,20 @@
 
       const res = await fetch("/api/batch", { method: "POST", body: form });
       const data = await res.json();
+      if (seq !== state.batchSeq) return;
       if (!res.ok) throw new Error(data.error || "Batch processing failed");
       clearError();
 
       state.lastBatchData = data;
       const audit = data.audit;
-      state.lastBatchSheetB64 = data.contact_sheet_base64;
-      if (data.contact_sheet_base64) {
-        els.batchSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
-      }
-
+      renderBatchSheet();
       renderBatchItems();
       els.batchResults.classList.remove("hidden");
       logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(audit.overall_status.toUpperCase())));
     } catch (err) {
-      showError(err.message);
+      if (seq === state.batchSeq) showError(err.message);
     } finally {
-      setBusy(els.runWebBatchBtn, "Run & Audit");
+      if (seq === state.batchSeq) setBusy(els.runWebBatchBtn, "Run & Audit");
     }
   }
 

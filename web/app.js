@@ -52,6 +52,7 @@
     importSeq: 0,
     pendingEdit: null,
     processStatus: "READY",
+    previewFailure: null,
     lastReport: null,
     lastPackData: null,
     lastPackFilter: "all",
@@ -94,6 +95,9 @@
     errorBanner: document.getElementById("errorBanner"),
     errorBannerText: document.getElementById("errorBannerText"),
     errorDismissBtn: document.getElementById("errorDismissBtn"),
+    previewRecovery: document.getElementById("previewRecovery"),
+    previewRetryStatus: document.getElementById("previewRetryStatus"),
+    retryPreviewBtn: document.getElementById("retryPreviewBtn"),
     surfaceSingle: document.getElementById("surfaceSingle"),
     surfaceBatch: document.getElementById("surfaceBatch"),
     viewModesBar: document.getElementById("viewModesBar"),
@@ -775,6 +779,7 @@
     });
 
     els.errorDismissBtn.addEventListener("click", clearError);
+    els.retryPreviewBtn.addEventListener("click", retryPreview);
 
     // Inspector tabs
     document.querySelectorAll(".itab").forEach((btn) => {
@@ -981,7 +986,7 @@
           return;
         }
         try {
-          await processRecipe(suggestion.recipe);
+          await processRecipe(suggestion.recipe, undefined, state, "Retry Apply Suggestion.");
         } catch (err) {
           if (revision === state.processSeq && suggestion === state.pendingSuggestion) showError(err.recovery || err.message);
           return;
@@ -1450,6 +1455,12 @@
   }
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
+    // Invalidate an outstanding retry as soon as a replacement is chosen.
+    if (state.previewFailure && state.processStatus === "RUNNING") {
+      cancelProcess();
+      state.processStatus = "ERROR";
+      renderProcessStatus();
+    }
     state.sourceRequest?.abort();
     const request = new AbortController();
     state.sourceRequest = request;
@@ -1936,6 +1947,23 @@
 
   function renderProcessStatus() {
     els.applyStateBadge.textContent = t(state.processStatus);
+    const retrying = state.processStatus === "RUNNING";
+    const visible = !!state.previewFailure;
+    if (!visible && document.activeElement === els.retryPreviewBtn) {
+      els.viewModesBar.querySelector('[aria-selected="true"]').focus({ preventScroll: true });
+    }
+    els.previewRecovery.classList.toggle("hidden", !visible);
+    els.retryPreviewBtn.setAttribute("aria-disabled", String(retrying));
+    els.previewRetryStatus.textContent = visible
+      ? t(retrying ? "Retrying preview…" : "Showing the last successful preview.") : "";
+  }
+
+  function retryPreview() {
+    if (!state.previewFailure || state.processStatus !== "ERROR" || state.sourceRequest) return;
+    state.processSeq++;
+    state.processStatus = "RUNNING";
+    renderProcessStatus();
+    runProcess();
   }
 
   function cancelProcess() {
@@ -1952,6 +1980,7 @@
   function scheduleProcess(immediate, edit = null) {
     cancelProcess();
     if (!state.sourceBlob) return;
+    state.previewFailure = null;
     state.pendingEdit = edit;
     state.processStatus = "RUNNING";
     renderProcessStatus();
@@ -1960,7 +1989,7 @@
     state.debounceTimer = setTimeout(runProcess, delay);
   }
 
-  async function processRecipe(recipe, signal, source = state, action = "Adjust an export setting to retry the preview.") {
+  async function processRecipe(recipe, signal, source = state, action = "Choose Retry preview.") {
     const { quality, targetKb } = getValidatedCompressionParams();
     const form = new FormData();
     form.append("image", source.sourceBlob, source.sourceFilename);
@@ -1973,7 +2002,9 @@
   }
 
   function displayPreview(data, previousError = state.error) {
-    if (state.error === previousError && previousError !== batch.error && previousError !== exportError) clearError();
+    if (state.error === previousError && previousError !== batch.error && previousError !== exportError &&
+        (!state.previewFailure || previousError === state.previewFailure)) clearError();
+    state.previewFailure = null;
     els.afterImg.src = `data:${data.mime_type};base64,${data.image_base64}`;
     state.lastReport = data.report;
     renderReport(data.report);
@@ -2006,9 +2037,15 @@
         syncControlsFromRecipe();
         renderHistory();
       }
+      const retrying = !!state.previewFailure;
+      const ownError = previousError === state.previewFailure;
+      state.previewFailure = err instanceof SingleTransferError ? err.recovery : null;
       state.processStatus = "ERROR";
       renderProcessStatus();
-      if (state.error === previousError) showError(err.recovery || err.message);
+      if (state.error === previousError && (!previousError ||
+          (previousError !== batch.error && previousError !== exportError && (!retrying || ownError)))) {
+        showError(err.recovery || err.message);
+      }
     } finally {
       if (state.processAbortController === controller) {
         state.processAbortController = null;

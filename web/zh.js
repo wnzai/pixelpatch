@@ -276,7 +276,7 @@ const zh = {
   "No successful images to download.": "本批没有处理成功的图片可供下载。",
   "Download ZIP {0}/{1} · {2} · {3} images": "下载 ZIP {0}/{1} · {2} · {3} 张",
   "Download ZIP {0}/{1} · {2} · 1 image": "下载 ZIP {0}/{1} · {2} · 1 张",
-  "Download each ZIP separately (up to 64 MiB each). Numbers refer to positions in this batch.": "请分别下载每个 ZIP（每包最多 64 MiB）。序号对应本批文件顺序。",
+  "Download each ZIP separately (up to 64 MiB each). Numbers refer to the original selection.": "请分别下载每个 ZIP（每包最多 64 MiB）。序号对应最初选图顺序。",
   "Current batch · {0} images in ZIPs, regardless of filters. Failed: {1}": "本批 ZIP 包含 {0} 张图片，不受筛选影响。处理失败 {1} 张",
   "Over 64 MiB each. Download individually:": "以下图片单张超过 64 MiB，请逐张下载：",
   "Could not create ZIP {0}. Try again or download images individually.": "无法创建第 {0} 个 ZIP，请重试或逐张下载。",

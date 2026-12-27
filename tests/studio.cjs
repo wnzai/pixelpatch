@@ -1489,13 +1489,20 @@ async function checkBatchResults(browser, url, binary) {
       assert.equal(await zipInfo.textContent(), "");
     }
   };
-  const checkZip = async (data, keyboard = false) => {
+  const checkZip = async (data, keyboard = false, round = 1) => {
     const successful = data.items.filter(item => item.ok);
     assert.ok(await zip.isEnabled());
-    assert.equal(await zip.innerText(), `Download current batch ZIP (${successful.length} image${successful.length === 1 ? "" : "s"})`);
-    assert.match(await zipInfo.innerText(), new RegExp(`Failed: ${data.failed}`));
-    return checkArchive(zip, "pixelpatch-batch.zip", successful, keyboard);
+    if (await page.locator("html").getAttribute("lang") === "zh-CN") {
+      assert.equal(await zip.innerText(), `下载本批 ZIP（${successful.length} 张）`);
+      assert.match(await zipInfo.innerText(), new RegExp(`处理失败 ${data.failed} 张`));
+    } else {
+      assert.equal(await zip.innerText(), `Download current batch ZIP (${successful.length} image${successful.length === 1 ? "" : "s"})`);
+      assert.match(await zipInfo.innerText(), new RegExp(`Failed: ${data.failed}`));
+    }
+    const suffix = round === 1 ? "" : "-run-" + round;
+    return checkArchive(zip, "pixelpatch-batch" + suffix + ".zip", successful, keyboard);
   };
+  const archives = [];
   const checkArchive = async (button, filename, successful, keyboard = false) => {
     const links = await page.evaluate(() => window.downloadLinks.length);
     const before = requests;
@@ -1512,6 +1519,7 @@ async function checkBatchResults(browser, url, binary) {
     assert.deepEqual(await page.evaluate(start => window.downloadLinks.slice(start), links), [filename]);
     assert.ok((await el("toast").innerText()).includes(filename));
     // Use an independent ZIP reader to verify CRC, UTF-8, entry order and bytes.
+    const filePath = await archive.path();
     const entries = JSON.parse(execFileSync("python3", ["-c", `
 import hashlib, json, pathlib, re, stat, subprocess, sys, tempfile, unicodedata, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
@@ -1543,12 +1551,28 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
                 mode = file.lstat().st_mode
                 assert stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o600, (name, oct(mode))
                 assert file.read_bytes() == archive.read(name)
-`, await archive.path()]));
+`, filePath]));
     assert.deepEqual(entries.map(([, digest]) => digest), successful.map(item =>
       createHash("sha256").update(Buffer.from(item.image_base64, "base64")).digest("hex")));
     const names = entries.map(([name]) => name);
-    for (const name of names) assert.match(name, /^\d{2}-[\p{L}\p{M}\p{N}_-]+-pixelpatch\.(png|jpg|webp)$/u);
+    for (const name of names) assert.match(name, /^\d{2,}-[\p{L}\p{M}\p{N}_-]+-pixelpatch\.(png|jpg|webp)$/u);
+    archives.push({filePath, entries});
     return names;
+  };
+  const checkCombined = () => {
+    const entries = archives.flatMap(archive => archive.entries);
+    assert.equal(new Set(entries.map(([name]) => name)).size, entries.length);
+    for (const order of [archives, [...archives].reverse()]) {
+      const output = fs.mkdtempSync(path.join(dir, "combined-"));
+      for (const {filePath} of order) {
+        execFileSync("unzip", ["-n", "-q", filePath, "-d", output]);
+      }
+      assert.equal(fs.readdirSync(output).length, entries.length);
+      for (const [name, digest] of entries) {
+        assert.equal(createHash("sha256").update(fs.readFileSync(path.join(output, name))).digest("hex"), digest);
+      }
+    }
+    archives.length = 0;
   };
   // Pause after decoding the response so a replacement request can finish first.
   const hold = async (status, endpoint = "/api/batch", button = run) => {
@@ -1819,6 +1843,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.ok(await zip.isEnabled());
     await edit(0);
     await page.context().setOffline(true);
+    archives.length = 0;
     const names = await checkZip(first);
     await page.context().setOffline(false);
     assert.deepEqual(names.slice(2, 4), ["03-春天-pixelpatch.png", "04-春天-pixelpatch.png"]);
@@ -1839,7 +1864,40 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     const lastDownload = page.waitForEvent("download");
     await el("batchItemList").getByRole("button").press("Enter");
     assert.equal((await lastDownload).suggestedFilename(), "#25-same-pixelpatch.png");
-    await checkZip(last);
+    assert.deepEqual(await checkZip(last, false, 2), ["25-same-pixelpatch.png"]);
+    checkCombined();
+
+    // Same names with different pixels, a restored slot, a removed slot and
+    // one failed image must keep their original positions across three runs.
+    const repeated = Array.from({length: 53}, (_, i) => image(100 + i, "同名.png"));
+    for (const n of [2, 25, 51]) repeated[n - 1] = {...bad, name: "同名.png"};
+    await select(repeated);
+    await review();
+    await edit(4);
+    await edit(4);
+    await edit(6);
+    await el("batchQueueInfo").locator(".queue-next").click();
+    await edit(1);
+    await edit(1);
+    await el("batchQueueInfo").locator(".queue-next").click();
+    await edit(0);
+    const expected = Array.from({length: 53}, (_, i) => i + 1).filter(n => ![2, 7, 25, 49, 51].includes(n));
+    const extracted = [];
+    for (let round = 1; round <= 3; round++) {
+      if (round > 1) {
+        const links = await page.evaluate(() => window.downloadLinks.length);
+        await next.press("Enter");
+        assert.equal(await page.evaluate(() => window.downloadLinks.length), links);
+      }
+      const result = await submit();
+      assert.equal(result.failed, [2, 0, 1][round - 1]);
+      if (round === 2) await toggle();
+      extracted.push(...await checkZip(result, true, round));
+      if (round === 2) await toggle();
+    }
+    assert.deepEqual(extracted, expected.map(n => String(n).padStart(2, "0") + "-同名-pixelpatch.png"));
+    checkCombined();
+    console.log("Three batches extracted in both orders with original positions and exact bytes");
 
     // A queue edit must supersede the held request even without a new picker event.
     await select(files.slice(0, 2));
@@ -2049,9 +2107,9 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await page.evaluate(() => {
       window.builtZips = [];
       const create = batchZip.create;
-      batchZip.create = (items, indices) => {
+      batchZip.create = (items, indices, positions) => {
         window.builtZips.push(indices);
-        return create(items, indices);
+        return create(items, indices, positions);
       };
     });
     const parts = el("batchZipParts").getByRole("button");
@@ -2101,6 +2159,19 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     const links = await page.evaluate(() => window.downloadLinks.length);
     await stale.evaluate(button => button.click());
     assert.equal(await page.evaluate(() => window.downloadLinks.length), links);
+    archives.length = 0;
+    await select([...Array(24).fill(files[2]), files[2], bad, files[3], {...files[4], name: "春天.png"}]);
+    await submit();
+    await next.click();
+    const continuation = await submit();
+    await toggle();
+    assert.match(await parts.first().innerText(), /#25–#27/);
+    assert.match(await zipInfo.innerText(), /最初选图顺序/);
+    const firstPart = await checkArchive(parts.first(), "pixelpatch-batch-run-2-1-of-2.zip",
+      [continuation.items[0], continuation.items[2]]);
+    const secondPart = await checkArchive(parts.last(), "pixelpatch-batch-run-2-2-of-2.zip", [continuation.items[3]]);
+    assert.deepEqual([...firstPart, ...secondPart], ["25-春天-pixelpatch.png", "27-春天-pixelpatch.png", "28-春天-pixelpatch.png"]);
+    checkCombined();
     console.log("Split ZIPs, oversized images, offline clicks and stale controls passed");
     assert.deepEqual(errors, []);
   } finally {

@@ -45,9 +45,20 @@ async function check(url, dir, images, format, ext) {
   assert.equal(new Set(expected.values()).size, fixtures.length);
   const archive = batchZip.create(batch.items);
   fs.writeFileSync(path.join(dir, format + ".zip"), Buffer.from(await archive.arrayBuffer()));
+  const nextForm = new FormData();
+  nextForm.set("format", format);
+  nextForm.append("images", images[1], fixtures[0][0] + ".png");
+  const nextResponse = await fetch(url + "/api/batch", {method: "POST", body: nextForm});
+  assert.equal(nextResponse.status, 200);
+  const next = await nextResponse.json();
+  assert.equal(next.succeeded, 1);
+  const continuation = batchZip.create(next.items, [0], [25]);
+  fs.writeFileSync(path.join(dir, format + "-next.zip"), Buffer.from(await continuation.arrayBuffer()));
+  expected.set("25-春天-pixelpatch." + ext, hash(Buffer.from(next.items[0].image_base64, "base64")));
   execFileSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command",
     "$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath " + format +
-    ".zip -DestinationPath " + format], {cwd: dir, stdio: "inherit"});
+    ".zip -DestinationPath " + format + "; Expand-Archive -LiteralPath " + format +
+    "-next.zip -DestinationPath " + format], {cwd: dir, stdio: "inherit"});
   const output = path.join(dir, format);
   const names = fs.readdirSync(output);
   assert.deepEqual(names.sort(), [...expected.keys()].sort());

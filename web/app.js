@@ -2456,6 +2456,7 @@
     queue.previous.addEventListener("click", event => changePage(-1, event));
     queue.next.addEventListener("click", event => changePage(1, event));
     queue.advance.addEventListener("click", event => {
+      if (queue === batch) batch.round++;
       for (const entry of queue.files) entry.status = "finished";
       queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
       queue.details.open = false;
@@ -2572,6 +2573,7 @@
   }
 
   function setQueueFiles(queue, files) {
+    if (queue === batch) batch.round = 1;
     // Match the server's ASCII stem before the output format is known. Count
     // the entire selection so waiting and restored files keep their identity.
     const counts = new Map();
@@ -2940,8 +2942,8 @@
           });
           els.batchZipParts.appendChild(part);
         }
-        const first = indices[0] + 1;
-        const last = indices.at(-1) + 1;
+        const first = batch.files[indices[0]].position;
+        const last = batch.files[indices.at(-1)].position;
         const range = first === last ? `#${first}` : `#${first}–#${last}`;
         part.textContent = indices.length === 1
           ? t("Download ZIP {0}/{1} · {2} · 1 image", index + 1, parts.length, range)
@@ -2959,7 +2961,7 @@
     }
     if (parts.length > 1) {
       const hint = document.createElement("div");
-      hint.textContent = t("Download each ZIP separately (up to 64 MiB each). Numbers refer to positions in this batch.");
+      hint.textContent = t("Download each ZIP separately (up to 64 MiB each). Numbers refer to the original selection.");
       info.appendChild(hint);
     }
     if (oversized.length) {
@@ -2969,7 +2971,7 @@
       for (const index of oversized) {
         const name = document.createElement("bdi");
         name.textContent = items[index].filename;
-        warning.append(` #${index + 1} `, name);
+        warning.append(` #${batch.files[index].position} `, name);
       }
       info.appendChild(warning);
     }
@@ -2987,10 +2989,13 @@
     const parts = batch.zipPlan?.parts;
     if (!parts?.[index]) return;
     const previousError = batch.zipError;
-    const filename = parts.length === 1 ? "pixelpatch-batch.zip" : `pixelpatch-batch-${index + 1}-of-${parts.length}.zip`;
+    const round = batch.round === 1 ? "" : `-run-${batch.round}`;
+    const part = parts.length === 1 ? "" : `-${index + 1}-of-${parts.length}`;
+    const filename = `pixelpatch-batch${round}${part}.zip`;
     if (state.toast?.owner === batch) clearToast();
     try {
-      requestDownload(batchZip.create(batch.result.items, parts[index].indices), filename);
+      const positions = batch.files.map(entry => entry.position);
+      requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename);
       batch.zipError = null;
       showDownloadRequest(filename, batch, trigger);
     } catch {

@@ -2323,6 +2323,51 @@
 
   let activeExport = null;
   let exportNumber = 0;
+  // Counters restart on reload. Keep a separate, non-persistent discriminator
+  // for each document without deriving it from the image or the user.
+  const pageExportId = Array.from(crypto.getRandomValues(new Uint8Array(6)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+
+  function nameKey(stem) {
+    return stem.normalize("NFC").toLowerCase();
+  }
+
+  function imageDownloadName(stem, suffix, ext) {
+    // Firefox can truncate names beyond 252 bytes (250 for WebP).
+    // Reserve the ASCII ending first and keep whole user-visible characters.
+    const ending = `-pixelpatch${suffix}.${ext}`;
+    const encoder = new TextEncoder();
+    const budget = (ext === "webp" ? 250 : 252) - ending.length;
+    if (encoder.encode(stem).length <= budget) return stem + ending;
+
+    // A 64-bit FNV-1a digest of the full stem distinguishes names whose
+    // only difference would be omitted, even when exported independently.
+    let hash = 0xcbf29ce484222325n;
+    for (const byte of encoder.encode(nameKey(stem))) {
+      hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+    }
+    const marker = `…${hash.toString(16).padStart(16, "0")}…`;
+    let remaining = budget - encoder.encode(marker).length;
+    const parts = Array.from(new Intl.Segmenter().segment(stem), part => part.segment);
+    let head = "";
+    let tail = "";
+    const headBudget = Math.floor(remaining / 2);
+    let used = 0;
+    for (const part of parts) {
+      const size = encoder.encode(part).length;
+      if (used + size > headBudget) break;
+      head += part;
+      used += size;
+    }
+    remaining -= used;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const size = encoder.encode(parts[i]).length;
+      if (size > remaining) break;
+      tail = parts[i] + tail;
+      remaining -= size;
+    }
+    return head + marker + tail + ending;
+  }
 
   function exportSettings(previous = null) {
     const { quality, targetKb } = getValidatedCompressionParams(previous);
@@ -2381,11 +2426,11 @@
       const previous = state.sourceUrl !== source;
       const earlier = earlierVersion();
       // Compare only the stems: the captured output format supplies both extensions.
-      const nameKey = stem => stem.normalize("NFC").toLowerCase();
       let suffix = "";
       if (previous && nameKey(state.sourceName) === nameKey(filename)) suffix = `-source-${sourceNumber}`;
       if (earlier && format === els.exportFormat.value) suffix = `-version-${activeExport.number}`;
-      const name = `${filename}-pixelpatch${suffix}.${ext}`;
+      if (suffix) suffix += `-${pageExportId}`;
+      const name = imageDownloadName(filename, suffix, ext);
       requestDownload(blob, name);
       if (previous) {
         notifyExport(message("Download requested for previous image: {0}. Check your browser downloads.", name),

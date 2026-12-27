@@ -1116,6 +1116,211 @@ async function checkPreviewRetry(browser, url) {
   }
 }
 
+async function checkPackValidity(browser, url, binary) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 780}});
+  const el = id => page.locator("#" + id);
+  const surface = name => page.locator('[data-surface="' + name + '"]').click();
+  const run = el("runExportPackBtn");
+  const results = el("packResults");
+  const editor = el("recipeJsonArea");
+  const template = el("exportTemplateSelect");
+  const policy = el("auditProfileSelect");
+  const banner = el("errorBannerText");
+  const endpoint = "**/api/export-pack";
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-pack-"));
+  const source = path.join(dir, "sample.png");
+  const draft = '  {"version":1,"operations":[{"op":"grayscale"}]}\n  ';
+  const errors = [];
+  page.on("pageerror", err => errors.push(err.message));
+  let requests = 0;
+  page.on("request", req => { if (req.url().endsWith("/api/export-pack")) requests++; });
+  const generate = async () => {
+    const response = page.waitForResponse(endpoint);
+    await run.click();
+    const data = await (await response).json();
+    await results.waitFor();
+    await page.waitForSelector("#runExportPackBtn:enabled");
+    assert.equal(await el("packSheetImg").getAttribute("src"), "data:image/png;base64," + data.contact_sheet_base64);
+    assert.equal(await el("packVariantList").locator("button").count(), data.variants.length);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    return data;
+  };
+  const retain = () => page.evaluate(() => {
+    window.oldPackButtons = [...document.querySelectorAll("#packVariantList button, #downloadPackSheetBtn, #downloadPackAuditBtn")];
+    if (!window.oldPackButtons.length) throw new Error("Missing download controls");
+  });
+  const stale = async () => {
+    assert.ok(await results.isHidden());
+    assert.equal(await el("packSheetImg").getAttribute("src"), null);
+    assert.equal(await el("packMetaText").textContent(), "");
+    assert.equal(await page.locator("#packVariantList button, #downloadPackSheetBtn, #downloadPackAuditBtn").count(), 0);
+    await page.evaluate(() => window.oldPackButtons.forEach(button => button.click()));
+    assert.equal(await page.evaluate(() => window.packDownloads), 0);
+  };
+  try {
+    execFileSync(binary, ["sample", "--width", "320", "--height", "240", "-o", source]);
+    await page.goto(url + "?theme=light");
+    await el("fileInput").setInputFiles(source);
+    await page.waitForSelector("#exportBtn:enabled");
+    await surface("batch");
+    await template.locator("option").first().waitFor({state: "attached"});
+    await template.selectOption("web-responsive");
+    await page.evaluate(() => {
+      window.packDownloads = 0;
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) window.packDownloads++;
+        return click.call(this);
+      };
+    });
+    const original = await generate();
+    await retain();
+    await surface("single");
+    await page.locator('[data-tab="history"]').click();
+    await editor.fill(draft);
+    await surface("batch");
+    assert.ok(await results.isVisible());
+    assert.equal(requests, 1);
+    const regenerated = await generate();
+    assert.equal(regenerated.contact_sheet_base64, original.contact_sheet_base64);
+    assert.deepEqual(regenerated.audit, original.audit);
+    assert.equal(await editor.inputValue(), draft);
+    await page.evaluate(() => window.oldPackButtons.forEach(button => button.click()));
+    assert.equal(await page.evaluate(() => window.packDownloads), 0);
+    await template.selectOption("ecommerce-pack");
+    await stale();
+    const color = await generate();
+    await retain();
+    await surface("single");
+    await el("applyJsonBtn").click();
+    await page.waitForFunction(() => document.querySelectorAll(".history-entry").length === 2);
+    await surface("batch");
+    await stale();
+    const mono = await generate();
+    assert.notEqual(mono.contact_sheet_base64, color.contact_sheet_base64);
+    for (const [id, expected] of [["undoBtn", color], ["redoBtn", mono]]) {
+      await retain();
+      await el(id).click();
+      await stale();
+      assert.equal((await generate()).contact_sheet_base64, expected.contact_sheet_base64);
+    }
+    await retain();
+    await el("auditMaxKbInput").fill("100");
+    await stale();
+    assert.equal((await generate()).audit.policy.max_bytes, 102400);
+    assert.match(await el("packMetaText").innerText(), /Balanced Review.*100 KB/);
+    await retain();
+    await policy.selectOption("strict");
+    await stale();
+    await template.selectOption("document-pack");
+    const strict = await generate();
+    assert.match(await el("packMetaText").innerText(), /Strict Zero-Upscale.*100 KB/);
+    await el("studioLanguageBtn").click();
+    assert.match(await el("packMetaText").innerText(), /策略：严格禁止放大.*100 KB/);
+    await el("studioLanguageBtn").click();
+    assert.ok(await results.isVisible());
+
+    // Simulate a transport that delivers an already buffered response despite abort.
+    const hold = async status => {
+      await page.evaluate(status => {
+        window.releasePack = null;
+        window.packDelivered = false;
+        const request = window.fetch;
+        window.fetch = async (url, options) => {
+          if (url !== "/api/export-pack") return request(url, options);
+          window.fetch = request;
+          const response = await request(url, {...options, signal: null});
+          const body = await response.text();
+          await new Promise(resolve => { window.releasePack = resolve; });
+          const held = new Response(body, {status});
+          held.json = async () => {
+            setTimeout(() => { window.packDelivered = true; }, 0);
+            return JSON.parse(body);
+          };
+          return held;
+        };
+      }, status);
+      await run.click();
+      await page.waitForFunction(() => !!window.releasePack);
+    };
+    const release = async () => {
+      await page.evaluate(() => window.releasePack());
+      await page.waitForFunction(() => window.packDelivered);
+    };
+    await retain();
+    await hold(200);
+    await stale();
+    assert.ok(await run.isDisabled());
+    await policy.selectOption("balanced");
+    await policy.selectOption("strict");
+    assert.ok(await run.isEnabled());
+    await generate();
+    const meta = await el("packMetaText").innerText();
+    await release();
+    assert.equal(await el("packMetaText").innerText(), meta);
+    assert.ok(await el("errorBanner").isHidden());
+
+    await retain();
+    await hold(500);
+    await template.selectOption("web-responsive");
+    await template.selectOption("document-pack");
+    await generate();
+    await release();
+    assert.ok(await el("errorBanner").isHidden());
+    assert.ok(await results.isVisible());
+
+    for (const status of [413, 500, 200, 0]) {
+      await retain();
+      const count = requests;
+      if (status === 200) {
+        await page.evaluate(() => {
+          const request = window.fetch;
+          window.fetch = async (url, options) => {
+            if (url !== "/api/export-pack") return request(url, options);
+            window.fetch = request;
+            const response = await request(url, options);
+            response.json = async () => { throw new TypeError("Load failed"); };
+            return response;
+          };
+        });
+      } else {
+        await page.route(endpoint, route => status
+          ? route.fulfill({status, json: {error: "Controlled HTTP failure"}})
+          : route.abort("connectionrefused"), {times: 1});
+      }
+      await run.click();
+      await el("errorBanner").waitFor();
+      await stale();
+      assert.equal(requests, count + 1);
+      const error = await banner.innerText();
+      assert.match(error, /Keep this page open.*Retry Generate & Audit/);
+      assert.doesNotMatch(error, /reload/);
+      if (status === 0) assert.match(error, /same address/);
+      else {
+        assert.doesNotMatch(error, /Restart/);
+        assert.ok(error.includes(status === 200 ? "interrupted" : "HTTP " + status));
+      }
+      await el("studioLanguageBtn").click();
+      assert.match(await banner.innerText(), /保留本页.*生成并审计/);
+      assert.doesNotMatch(await banner.innerText(), /刷新/);
+      await el("studioLanguageBtn").click();
+      const retry = await generate();
+      assert.equal(retry.contact_sheet_base64, strict.contact_sheet_base64);
+      assert.deepEqual(retry.audit, strict.audit);
+      assert.ok(await el("errorBanner").isHidden());
+      assert.equal(requests, count + 2);
+    }
+    await retain();
+    await el("fileInput").setInputFiles(source);
+    await stale();
+    assert.deepEqual(errors, []);
+    console.log("Export pack validity passed", requests);
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -2260,6 +2465,7 @@ async function main() {
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);
     await checkPreviewRetry(browser, url);
+    await checkPackValidity(browser, url, binary);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

@@ -1,5 +1,6 @@
 // Run with Node and Playwright Chromium against a release build.
-const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
+// Pass a browser name after the binary path to run only the batch checks.
+const { chromium, firefox, webkit } = require(process.env.PLAYWRIGHT_PATH || "playwright");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -294,6 +295,147 @@ async function checkDynamicLabels(browser, url) {
   await page.locator('[data-batch-filter="attention"]').click();
   assert.match(await el("batchItemList").innerText(), /sample.png/);
   await page.close();
+}
+
+async function checkBatchResults(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
+  const el = id => page.locator("#" + id);
+  const run = el("runWebBatchBtn");
+  const sheet = el("batchSheetImg");
+  const download = el("downloadBatchSheetBtn");
+  const select = files => el("batchFilesInput").setInputFiles(files);
+  let requests = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/batch")) requests++;
+  });
+  const submit = async () => {
+    const before = requests;
+    const response = page.waitForResponse("**/api/batch");
+    await run.click();
+    const data = await (await response).json();
+    await page.waitForSelector("#runWebBatchBtn:enabled");
+    assert.equal(requests, before + 1);
+    return data;
+  };
+  const checkSheet = async data => {
+    await sheet.evaluate(img => img.decode());
+    const bytes = Buffer.from(data.contact_sheet_base64, "base64");
+    assert.deepEqual(Buffer.from((await sheet.getAttribute("src")).split(",")[1], "base64"), bytes);
+    const file = page.waitForEvent("download");
+    await download.click();
+    assert.deepEqual(fs.readFileSync(await (await file).path()), bytes);
+  };
+  const checkNoSheet = async () => {
+    assert.equal(await sheet.evaluate(img => img.hasAttribute("src")), false);
+    assert.ok(await sheet.locator("..").isHidden());
+    assert.ok(await download.isHidden());
+    assert.ok(await download.isDisabled());
+  };
+  // Pause after decoding the response so the next batch can finish first.
+  const holdBatch = async status => {
+    await page.evaluate(() => {
+      const request = window.fetch;
+      window.fetch = async (...args) => {
+        if (args[0] !== "/api/batch") return request(...args);
+        window.fetch = request;
+        const response = await request(...args);
+        const json = response.json.bind(response);
+        response.json = async () => {
+          const data = await json();
+          window.heldBatch = response.status;
+          await new Promise(resolve => { window.releaseBatch = resolve; });
+          return data;
+        };
+        return response;
+      };
+    });
+    await run.click();
+    await page.waitForFunction(status => window.heldBatch === status, status);
+    assert.ok(await run.isDisabled());
+    return () => page.evaluate(() => {
+      window.heldBatch = null;
+      window.releaseBatch();
+      return new Promise(resolve => setTimeout(resolve, 0));
+    });
+  };
+  try {
+    await page.goto(url);
+    await page.locator('[data-surface="batch"]').click();
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const good = {name: "good.png", mimeType: "image/png", buffer: sample};
+    const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
+    assert.ok(await run.isDisabled());
+    await select([good]);
+    assert.ok(await run.isEnabled());
+    await page.reload();
+    await page.locator('[data-surface="batch"]').click();
+    assert.equal(await el("batchFilesInput").evaluate(input => input.files.length), 0);
+    assert.match(await el("batchQueueInfo").innerText(), /No batch files selected/);
+    await run.evaluate(button => button.click());
+    assert.equal(requests, 0);
+    assert.ok(await run.isDisabled());
+    assert.ok(await el("batchResults").isHidden());
+    await select([good, bad]);
+    assert.ok(await run.isEnabled());
+    const mixed = await submit();
+    assert.equal(mixed.succeeded, 1);
+    assert.equal(mixed.failed, 1);
+    await checkSheet(mixed);
+
+    await select([bad]);
+    assert.ok(await el("batchResults").isHidden());
+    await checkNoSheet();
+    const failed = await submit();
+    assert.equal(failed.succeeded, 0);
+    assert.ok(await el("batchResults").isVisible());
+    assert.match(await el("batchItemList").innerText(), /bad\.png.*FAIL.*recognized image/s);
+    await checkNoSheet();
+    const audit = page.waitForEvent("download");
+    await el("downloadBatchAuditBtn").click();
+    assert.deepEqual(JSON.parse(fs.readFileSync(await (await audit).path())), failed.audit);
+
+    await select([good]);
+    const single = await submit();
+    await checkSheet(single);
+    // WebKit's route.fetch() can drop multipart file bytes. Replay the same batch without its sheet.
+    delete single.contact_sheet_base64;
+    await page.route("**/api/batch", route => route.fulfill({json: single}), {times: 1});
+    assert.equal((await submit()).succeeded, 1);
+    await checkNoSheet();
+    assert.ok(await el("batchItemList").getByRole("button").isVisible());
+
+    await checkSheet(await submit());
+    await page.route("**/api/batch", route => route.abort("connectionrefused"), {times: 1});
+    await run.click();
+    await el("errorBanner").waitFor();
+    assert.ok(await run.isEnabled());
+    assert.ok(await el("batchResults").isHidden());
+    assert.equal(await el("batchItemList").textContent(), "");
+    await checkNoSheet();
+
+    const releaseSuccess = await holdBatch(200);
+    await select([bad]);
+    assert.ok(await el("batchResults").isHidden());
+    await submit();
+    await releaseSuccess();
+    await checkNoSheet();
+    assert.match(await el("batchItemList").innerText(), /bad\.png/);
+
+    await page.route("**/api/batch", route => route.fulfill({
+      status: 400, json: {error: "Old request failed"}
+    }), {times: 1});
+    const releaseError = await holdBatch(400);
+    await select([good, {...good, name: "second.png"}]);
+    assert.ok(await run.isEnabled());
+    const recovered = await submit();
+    assert.equal(recovered.succeeded, 2);
+    await releaseError();
+    assert.ok(await el("errorBanner").isHidden());
+    await checkSheet(recovered);
+    console.log("Batch results, sheet downloads, errors and recovery passed");
+  } finally {
+    await page.close();
+  }
 }
 
 // Hold a real response after the server has processed the request.
@@ -719,7 +861,12 @@ async function main() {
   try {
     const [data] = await once(server.stdout, "data");
     const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-    browser = await chromium.launch({headless: true});
+    const engine = process.argv[3];
+    const browserType = engine ? {chromium, firefox, webkit}[engine] : chromium;
+    browser = await browserType.launch({headless: true});
+    console.log(browserType.name(), browser.version());
+    await checkBatchResults(browser, url);
+    if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);
     await checkLanguages(browser, url);

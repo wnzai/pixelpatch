@@ -311,8 +311,11 @@
 
   function clearToast() {
     clearTimeout(state.toast?.timer);
+    state.toast?.positioning?.abort();
     state.toast = null;
     els.toast.classList.add("hidden");
+    els.toast.style.translate = "";
+    els.toast.style.maxWidth = "";
     els.toast.textContent = "";
   }
 
@@ -331,12 +334,61 @@
     els.toast.replaceChildren(detail, compact);
   }
 
-  function showToast(msg, owner = null) {
+  function positionDownloadToast(toast) {
+    // Follow scroll, focus and visual viewport changes only while the notice lives.
+    // Touch activation in WebKit can leave focus on a different element.
+    const viewport = window.visualViewport;
+    const left = viewport.offsetLeft + 12;
+    const top = viewport.offsetTop + 12;
+    const right = left + viewport.width - 24;
+    const bottom = top + viewport.height - 24;
+    const maxWidth = viewport.scale > 1 ? `${viewport.width - 24}px` : "";
+    if (els.toast.style.maxWidth !== maxWidth) els.toast.style.maxWidth = maxWidth;
+    const box = els.toast.getBoundingClientRect();
+    const x = Math.max(left, Math.min(box.left - toast.x, right - box.width));
+    const base = box.top - toast.y;
+    let y = Math.max(top, Math.min(base, bottom - box.height));
+    const control = toast.trigger || document.activeElement;
+    if (control?.isConnected) {
+      const rect = control.getBoundingClientRect();
+      // Leave space for the 2px outline, its 2px offset and rounding.
+      const gap = 6;
+      if (x < rect.right + gap && x + box.width > rect.left - gap &&
+          y < rect.bottom + gap && y + box.height > rect.top - gap) {
+        y = rect.top - gap - box.height >= top ? top : bottom - box.height;
+      }
+    }
+    const dx = x - (box.left - toast.x);
+    const dy = y - base;
+    if (toast.x !== dx || toast.y !== dy) {
+      els.toast.style.translate = `${dx}px ${dy}px`;
+      toast.x = dx;
+      toast.y = dy;
+    }
+  }
+
+  function trackDownloadToast(toast) {
+    toast.positioning = new AbortController();
+    const options = { signal: toast.positioning.signal };
+    const update = () => positionDownloadToast(toast);
+    window.addEventListener("focusin", event => {
+      toast.trigger = event.target;
+      update();
+    }, options);
+    window.addEventListener("scroll", update, { ...options, capture: true });
+    window.addEventListener("resize", update, options);
+    window.visualViewport.addEventListener("resize", update, options);
+    window.visualViewport.addEventListener("scroll", update, options);
+    update();
+  }
+
+  function showToast(msg, owner = null, trigger = null) {
     clearToast();
-    const toast = { message: msg, owner };
+    const toast = { message: msg, owner, trigger, x: 0, y: 0 };
     state.toast = toast;
     renderToast();
     els.toast.classList.remove("hidden");
+    if (owner === batch || owner === standalone) trackDownloadToast(toast);
     toast.timer = setTimeout(() => {
       if (state.toast === toast) clearToast();
     }, 2400);
@@ -1060,7 +1112,7 @@
     });
 
     bindQueue(batch, els.pickBatchFilesBtn, els.batchFilesInput);
-    els.downloadBatchZipBtn.addEventListener("click", () => downloadBatchZip(0));
+    els.downloadBatchZipBtn.addEventListener("click", () => downloadBatchZip(0, els.downloadBatchZipBtn));
     bindQueue(standalone, els.pickAuditFilesBtn, els.auditFilesInput);
     els.downloadBatchSheetBtn.addEventListener("click", () => {
       const sheet = batch.result?.contact_sheet_base64;
@@ -1070,7 +1122,7 @@
     });
     els.downloadBatchAuditBtn.addEventListener("click", () => {
       if (batch.result?.audit) {
-        downloadJson(batch.result.audit, "pixelpatch-batch-audit.json", batch);
+        downloadJson(batch.result.audit, "pixelpatch-batch-audit.json", batch, els.downloadBatchAuditBtn);
       }
     });
 
@@ -1084,7 +1136,7 @@
 
     els.downloadStandaloneAuditBtn.addEventListener("click", () => {
       if (standalone.result) {
-        downloadJson(standalone.result, "pixelpatch-audit-report.json", standalone);
+        downloadJson(standalone.result, "pixelpatch-audit-report.json", standalone, els.downloadStandaloneAuditBtn);
       }
     });
   }
@@ -2599,7 +2651,7 @@
           part.className = "btn-primary";
           part.setAttribute("aria-describedby", "batchZipInfo");
           part.addEventListener("click", () => {
-            if (part.isConnected) downloadBatchZip(index);
+            if (part.isConnected) downloadBatchZip(index, part);
           });
           els.batchZipParts.appendChild(part);
         }
@@ -2646,7 +2698,7 @@
     }
   }
 
-  function downloadBatchZip(index) {
+  function downloadBatchZip(index, trigger) {
     const parts = batch.zipPlan?.parts;
     if (!parts?.[index]) return;
     const previousError = batch.zipError;
@@ -2655,21 +2707,21 @@
     try {
       requestDownload(batchZip.create(batch.result.items, parts[index].indices), filename);
       batch.zipError = null;
-      showDownloadRequest(filename, batch);
+      showDownloadRequest(filename, batch, trigger);
     } catch {
       batch.zipError = index;
     }
     if (previousError !== batch.zipError) renderBatchZip(batch.result.items);
   }
 
-  function showDownloadRequest(filename, owner) {
-    showToast(message("Download requested for {0}. Check your browser downloads.", filename), owner);
+  function showDownloadRequest(filename, owner, trigger) {
+    showToast(message("Download requested for {0}. Check your browser downloads.", filename), owner, trigger);
   }
 
-  function downloadJson(obj, filename, owner) {
+  function downloadJson(obj, filename, owner, trigger) {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
     requestDownload(blob, filename);
-    showDownloadRequest(filename, owner);
+    showDownloadRequest(filename, owner, trigger);
   }
 
   function requestDownload(blob, filename) {

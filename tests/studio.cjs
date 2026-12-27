@@ -596,6 +596,68 @@ async function checkQueueKeyboard(browser, url) {
   }
 }
 
+async function checkToastFocus(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
+  try {
+    await page.goto(url + "?theme=light");
+    await page.locator('[data-surface="batch"]').click();
+    await page.addStyleTag({content: `
+      .batch-queue, .variant-tile-head, .toast { font-size: 24px }
+      .batch-queue button, .batch-controls button, .batch-results button { font-size: 25px }
+    `});
+    const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+    const buffer = Buffer.from(png, "base64");
+    await page.locator("#auditFilesInput").setInputFiles([{name: "sample.png", mimeType: "image/png", buffer}]);
+    await page.locator("#auditQueueInfo summary").press("Enter");
+    await page.locator("#runStandaloneAuditBtn").press("Enter");
+    const report = page.locator("#downloadStandaloneAuditBtn");
+    await page.waitForFunction(() => document.activeElement.id === "downloadStandaloneAuditBtn");
+    const download = async () => {
+      const file = page.waitForEvent("download");
+      await page.keyboard.press("Enter");
+      assert.equal((await file).suggestedFilename(), "pixelpatch-audit-report.json");
+    };
+    const check = async target => {
+      const result = await target.evaluate(async button => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const toast = document.querySelector("#toast");
+        const box = toast.getBoundingClientRect();
+        const rect = button.getBoundingClientRect();
+        const gap = 4;
+        return {
+          focused: document.activeElement === button,
+          visible: box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
+            box.left >= 0 && box.right <= innerWidth,
+          overlaps: box.left < rect.right + gap && box.right > rect.left - gap &&
+            box.top < rect.bottom + gap && box.bottom > rect.top - gap,
+          pointer: getComputedStyle(toast).pointerEvents,
+        };
+      });
+      assert.deepEqual(result, {focused: true, visible: true, overlaps: false, pointer: "none"});
+    };
+    await download();
+    await check(report);
+    await page.keyboard.press("End");
+    await page.waitForFunction(() => window.scrollY + innerHeight >= document.documentElement.scrollHeight - 1);
+    await check(report);
+    const modifier = browser.browserType().name() === "webkit" ? "Alt+" : "";
+    await page.keyboard.press(modifier + "Shift+Tab");
+    await check(page.locator("#auditQueueInfo .queue-edit"));
+    await page.keyboard.press(modifier + "Tab");
+    await check(report);
+    await download();
+    await check(report);
+    await report.evaluate(button => button.scrollIntoView({block: "end"}));
+    await check(report);
+    await page.setViewportSize({width: 390, height: 650});
+    await check(report);
+    await page.locator("#toast").waitFor({state: "hidden"});
+    assert.ok(await report.evaluate(button => button === document.activeElement));
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -1734,6 +1796,7 @@ async function main() {
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
     await checkQueueKeyboard(browser, url);
+    await checkToastFocus(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

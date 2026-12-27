@@ -632,6 +632,29 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
   flex-direction: column;
 }
 
+.preview-recovery {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.preview-recovery button {
+  min-height: 36px;
+  max-width: 100%;
+  height: auto;
+  padding-block: 6px;
+}
+
+.preview-recovery button[aria-disabled="true"] {
+  cursor: wait;
+}
+
 .canvas-frame {
   flex: 1;
   min-height: 0;

@@ -952,7 +952,7 @@ async function checkSingleRecovery(browser, url) {
       assert.doesNotMatch(await banner.innerText(), /Restart|reload|Recipe JSON error/);
     }
     const previewError = await banner.innerText();
-    assert.match(previewError, /retry the preview/);
+    assert.match(previewError, /Retry preview/);
     await download();
     assert.equal(await banner.innerText(), previewError);
     assert.equal(await editor.inputValue(), draft);
@@ -962,7 +962,7 @@ async function checkSingleRecovery(browser, url) {
     await run.click();
     await el("errorBanner").getByText(/Retry Export/).waitFor();
     const exportError = await banner.innerText();
-    await el("ctrlJpegQuality").press("ArrowUp");
+    await el("retryPreviewBtn").press("Enter");
     await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "APPLIED");
     assert.equal(await banner.innerText(), exportError);
     await download();
@@ -999,6 +999,117 @@ async function checkSingleRecovery(browser, url) {
       await page.waitForSelector("#exportBtn:enabled");
       assert.equal(await banner.innerText(), queueError);
       await page.locator('[data-surface="single"]').click();
+    }
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkPreviewRetry(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 780}});
+  const el = id => page.locator("#" + id);
+  const retry = el("retryPreviewBtn");
+  const draft = '  {"version":1,"strip_metadata":true,"operations":[{"op":"brightness","delta":0.16}]}\n  ';
+  const snapshot = () => page.evaluate(key => ({
+    history: document.querySelector("#historyList").textContent,
+    editor: document.querySelector("#recipeJsonArea").value,
+    stored: sessionStorage.getItem(key),
+    quality: document.querySelector("#ctrlJpegQuality").value,
+    format: document.querySelector("#exportFormat").value,
+    target: document.querySelector("#ctrlTargetKb").value,
+    image: document.querySelector("#afterImg").src,
+  }), tabDraftKey);
+  const failPreview = async format => {
+    await page.route("**/api/process", route => route.abort("connectionrefused"), {times: 1});
+    await el("exportFormat").selectOption(format);
+    await retry.waitFor();
+  };
+  const release = () => page.evaluate(() => {
+    window.releaseResponse();
+    return new Promise(resolve => setTimeout(resolve, 0));
+  });
+  try {
+    await page.goto(url + "?theme=dark");
+    await el("sampleBtn").click();
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-tab="history"]').click();
+    await el("enableTabDraft").click();
+    await el("recipeJsonArea").fill(draft);
+    await page.addStyleTag({content: ".preview-recovery, .preview-recovery button, .error-banner { font-size: 24px }"});
+    const requests = [];
+    page.on("request", request => {
+      if (request.method() === "POST") requests.push(new URL(request.url()).pathname);
+    });
+    await failPreview("jpeg");
+    assert.match(await retry.ariaSnapshot(), /Retry preview/);
+    await el("studioLanguageBtn").click();
+    assert.match(await retry.ariaSnapshot(), /重试预览/);
+    const before = await snapshot();
+    assert.equal(before.editor, draft);
+    assert.equal(JSON.parse(before.stored), draft);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await el("errorDismissBtn").click();
+    await holdNextProcess(page);
+    await retry.press("Enter");
+    await page.waitForFunction(() => window.heldResponse === 200);
+    assert.ok(await retry.isDisabled());
+    assert.match(await el("previewRetryStatus").ariaSnapshot(), /正在重试预览/);
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await retry.evaluate(button => button.click());
+    assert.deepEqual(requests, ["/api/process", "/api/process"]);
+    assert.deepEqual(await snapshot(), before);
+    await release();
+    await retry.waitFor({state: "hidden"});
+    const after = await snapshot();
+    assert.match(after.image, /^data:image\/jpeg/);
+    assert.deepEqual({...after, image: before.image}, before);
+    assert.ok(await el("errorBanner").isHidden());
+
+    // Re-selecting the current history entry is a retry, even with tab drafts off.
+    const current = page.locator(".history-entry.current");
+    for (const enabled of [false, true]) {
+      await el(enabled ? "enableTabDraft" : "clearTabDraft").click();
+      await failPreview(enabled ? "jpeg" : "png");
+      const before = await snapshot();
+      const count = requests.length;
+      await holdNextProcess(page);
+      await current.press("Enter");
+      await page.waitForFunction(() => window.heldResponse === 200);
+      await current.press("Enter");
+      assert.equal(requests.length, count + 1);
+      assert.deepEqual(await snapshot(), before);
+      const text = before.editor + "\t  ";
+      await el("recipeJsonArea").fill(text);
+      await release();
+      await retry.waitFor({state: "hidden"});
+      const after = await snapshot();
+      assert.deepEqual(after, {
+        ...before, editor: text, stored: enabled ? JSON.stringify(text) : null, image: after.image,
+      });
+      assert.match(after.image, enabled ? /^data:image\/jpeg/ : /^data:image\/png/);
+      assert.ok(await el("recipeJsonArea").evaluate(node => node === document.activeElement));
+      assert.equal(await page.locator("#savedDrafts button").count(), 0);
+    }
+
+    // A newer edit and a replacement image each supersede a held retry.
+    for (const change of ["edit", "image"]) {
+      await failPreview("png");
+      await holdNextProcess(page);
+      await retry.press("Enter");
+      await page.waitForFunction(() => window.heldResponse === 200);
+      if (change === "edit") {
+        await el("exportFormat").selectOption("jpeg");
+        await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "已应用");
+      } else {
+        const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+        await el("fileInput").setInputFiles({name: "new.png", mimeType: "image/png", buffer: Buffer.from(png, "base64")});
+        await page.waitForFunction(() => document.querySelector("#fileMeta").textContent.startsWith("new.png"));
+      }
+      const latest = await snapshot();
+      await release();
+      assert.deepEqual(await snapshot(), latest);
+      assert.ok(await retry.isHidden());
     }
   } finally {
     await page.close();
@@ -2148,6 +2259,7 @@ async function main() {
     await checkExportNotice(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);
+    await checkPreviewRetry(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

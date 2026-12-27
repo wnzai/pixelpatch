@@ -176,6 +176,10 @@
 
         <!-- Surface 1: Single Image Deterministic Editor -->
         <div class="surface-single" id="surfaceSingle" role="tabpanel">
+          <div class="preview-recovery hidden" id="previewRecovery">
+            <span id="previewRetryStatus" role="status"></span>
+            <button type="button" class="btn-secondary" id="retryPreviewBtn" aria-describedby="previewRetryStatus">Retry preview</button>
+          </div>
           <div class="canvas-frame" id="canvasFrame">
             <div class="empty-stage" id="emptyStage">
               <div class="empty-card">

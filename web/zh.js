@@ -7,7 +7,7 @@ const zh = {
   "Export": "导出",
   "Export the whole image?": "导出整张图片？",
   "The crop exceeded this image’s bounds. Export will include the entire image without cropping.": "裁剪区域超出当前图片边界。继续导出将包含整张图片，不做裁剪。",
-  "Cancel and edit": "取消并返回编辑",
+  "Cancel": "取消",
   "Export uncropped": "导出未裁剪图片",
   "Generate an uncropped pack?": "生成未裁剪的套图？",
   "The crop exceeded this image’s bounds. The pack will use the whole image without cropping.": "裁剪区域超出当前图片边界。套图将使用整张图片，不做裁剪。",

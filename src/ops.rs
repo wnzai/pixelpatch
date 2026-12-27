@@ -111,6 +111,12 @@ fn check_decode_dimensions((width, height): (u32, u32)) -> Result<()> {
 }
 
 pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
+    let (image, format) = decode_image(bytes)?;
+    Ok((image.into_rgba8(), format))
+}
+
+/// Decode and apply orientation while retaining the decoder's pixel format.
+pub fn decode_image(bytes: &[u8]) -> Result<(DynamicImage, Option<ImageFormat>)> {
     if bytes.is_empty() {
         return Err(PixelPatchError::InvalidParameter {
             name: "input",
@@ -140,7 +146,7 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
     if orientation != Orientation::NoTransforms {
         dyn_img.apply_orientation(orientation);
     }
-    Ok((dyn_img.into_rgba8(), guessed))
+    Ok((dyn_img, guessed))
 }
 
 /// Human-readable reason for a known-but-unsupported container, shared by the

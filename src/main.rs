@@ -9,8 +9,7 @@ use pixelpatch::audit::{
 };
 use pixelpatch::batch::{BatchOptions, run_batch_with_outputs, scan_images};
 use pixelpatch::contact_sheet::{
-    ContactSheetOptions, MAX_CONTACT_SHEET_TILES, build_contact_sheet_from_tiles,
-    prepare_contact_sheet_tile,
+    ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
 use pixelpatch::export_pack::{
     builtin_export_templates, find_export_template, write_export_pack_with_outputs,
@@ -19,7 +18,8 @@ use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
-    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes, render_file,
+    EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
+    render_file,
 };
 use pixelpatch::outputs::{OutputPlan, SourceGuard};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
@@ -1142,23 +1142,28 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         );
     }
 
-    let mut tiles = Vec::new();
-    for path in entries.into_iter().take(MAX_CONTACT_SHEET_TILES) {
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("failed to read image {}", path.display()))?;
-        let (img, _) = decode_rgba(&bytes)
-            .with_context(|| format!("failed to decode image {}", path.display()))?;
-        tiles.push(prepare_contact_sheet_tile(&img, args.tile_size));
-    }
-
-    let sheet = build_contact_sheet_from_tiles(
-        &tiles,
+    let mut sheet = ContactSheetBuilder::new(
         &ContactSheetOptions {
             columns: args.columns,
             tile_size: args.tile_size,
             ..ContactSheetOptions::default()
         },
-    )?;
+        entries.len().min(MAX_CONTACT_SHEET_TILES),
+    );
+    for path in entries.into_iter().take(MAX_CONTACT_SHEET_TILES) {
+        let bytes = std::fs::read(&path)
+            .with_context(|| format!("failed to read image {}", path.display()))?;
+        let (img, _) = decode_image(&bytes)
+            .with_context(|| format!("failed to decode image {}", path.display()))?;
+        // Preserve the first read/decode error even for an oversized layout.
+        if let Ok(builder) = &mut sheet {
+            match img {
+                image::DynamicImage::ImageRgb8(rgb) => builder.add_rgb_image(&rgb),
+                other => builder.add_image(&other.into_rgba8()),
+            }
+        }
+    }
+    let sheet = sheet?.finish()?;
 
     if let Some(parent) = args.output.parent()
         && !parent.as_os_str().is_empty()

@@ -213,6 +213,8 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         steps = (
             "mktemp -d", "cargo build --release --locked",
             "./target/release/pixelpatch batch --help", "grep -F -- '--verify-existing'",
+            './target/release/pixelpatch batch -i "$work/input" -o "$work/out" --recursive',
+            "grep -F -- '[skipped] a/cover.png'", "grep -F -- '[written] b/cover.png'",
             "./target/release/pixelpatch serve --port 0",
         )
         if (not re.search(r"git checkout --detach [a-f0-9]{40}\b", code)

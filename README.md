@@ -137,13 +137,20 @@ On macOS or Linux, use Git and Rust 1.88+ to build this pinned main commit in a 
 work=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
 cd "$work/source" &&
-git checkout --detach a3ee8bd22a11a82e562ae89c75ed2070e9fac42c &&
+git checkout --detach b9ae342713e7b10670b255ad4f5e285a08f7e30a &&
 cargo build --release --locked --target-dir target &&
 ./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
+mkdir -p "$work/input/a" "$work/input/b" "$work/out/a" &&
+./target/release/pixelpatch sample -o "$work/input/a/cover.png" --width 96 --height 72 &&
+cp "$work/input/a/cover.png" "$work/input/b/cover.png" &&
+cp "$work/input/a/cover.png" "$work/out/a/cover.png" &&
+./target/release/pixelpatch batch -i "$work/input" -o "$work/out" --recursive > "$work/batch.txt" &&
+grep -F -- '[skipped] a/cover.png' "$work/batch.txt" &&
+grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 ./target/release/pixelpatch serve --port 0
 ```
 
-Check that help lists `--verify-existing`, then open the address printed by Studio. Look for **Enable tab drafts** in History. In Standalone File Audit, select a file and run the audit to see **Audit JSON with positions**.
+Check that help lists `--verify-existing` and the batch shows `[skipped] a/cover.png` and `[written] b/cover.png`. The example copies the same sample into both input folders and pre-fills only the first output. Then open the address printed by Studio. Look for **Enable tab drafts** in History. In Standalone File Audit, select a file and run the audit to see **Audit JSON with positions**.
 
 ### Verify existing exports
 
@@ -154,7 +161,7 @@ Check that help lists `--verify-existing`, then open the address printed by Stud
 **Recover from an output mismatch** by keeping the old album and rerunning the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes. A mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
 
 ```sh
-pixelpatch batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
+"$work/source/target/release/pixelpatch" batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
 ```
 
 ### Tab drafts

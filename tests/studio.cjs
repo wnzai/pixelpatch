@@ -259,6 +259,107 @@ async function checkLanguages(browser, url) {
 
 const tabDraftKey = "pixelpatch_studio_tab_draft";
 
+async function checkComposition(browser, url) {
+  for (const [locale, theme, width] of [["zh-CN", "dark", 320], ["en-US", "light", 1440]]) {
+    const page = await browser.newPage({locale, viewport: {width, height: 844}});
+    const el = id => page.locator("#" + id);
+    const prompt = el("intentInput");
+    const editor = el("recipeJsonArea");
+    const warning = el("errorBanner");
+    const suggestion = el("suggestionBox");
+    const stored = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), tabDraftKey);
+    const draft = '{"名称":"海报", "operations": [';
+    const candidate = "春日候选";
+    const requests = [];
+    page.on("request", r => {
+      if (r.url().endsWith("/api/suggest")) requests.push(r.postDataJSON().prompt);
+    });
+    try {
+      await page.goto(url + "?theme=" + theme);
+      const cdp = browser.browserType().name() === "chromium" ? await page.context().newCDPSession(page) : null;
+      // CDP exercises native defaults. Other engines can only simulate DOM events.
+      const begin = async field => {
+        await field.focus();
+        await field.evaluate(node => node.setSelectionRange(node.value.length, node.value.length));
+        if (cdp) {
+          await cdp.send("Input.imeSetComposition", {text: candidate, selectionStart: candidate.length, selectionEnd: candidate.length});
+        } else {
+          await field.evaluate((node, text) => {
+            node.dispatchEvent(new CompositionEvent("compositionstart", {bubbles: true}));
+            node.value += text;
+            node.dispatchEvent(new InputEvent("input", {bubbles: true, isComposing: true, inputType: "insertCompositionText", data: text}));
+          }, candidate);
+        }
+      };
+      const finish = async (field, text) => {
+        if (cdp) {
+          if (text) await cdp.send("Input.insertText", {text});
+          else await cdp.send("Input.imeSetComposition", {text: "", selectionStart: 0, selectionEnd: 0});
+        } else {
+          await field.evaluate((node, data) => node.dispatchEvent(new CompositionEvent("compositionend", {bubbles: true, data})), text);
+        }
+      };
+      await page.locator('[data-tab="history"]').click();
+      await editor.fill(draft);
+      await begin(editor);
+      await finish(editor, candidate);
+      assert.equal(await stored(), null);
+      await editor.fill(draft);
+      await el("enableTabDraft").click();
+      await el("applyJsonBtn").click();
+      await warning.waitFor();
+      await prompt.fill("提亮 ");
+      await begin(prompt);
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Escape");
+      assert.ok(await warning.isVisible());
+      assert.ok(await suggestion.isHidden());
+      assert.deepEqual(requests, []);
+      await finish(prompt, "");
+      assert.equal(await prompt.inputValue(), "提亮 ");
+      await begin(prompt);
+      await finish(prompt, candidate);
+      await page.keyboard.press("Enter");
+      await suggestion.waitFor();
+      assert.deepEqual(requests, ["提亮 " + candidate]);
+      await begin(prompt);
+      await page.keyboard.press("Escape");
+      assert.ok(await suggestion.isVisible());
+      await finish(prompt, "");
+      await page.keyboard.press("Escape");
+      assert.ok(await suggestion.isHidden());
+      await el("applyJsonBtn").click();
+      await warning.waitFor();
+      await begin(editor);
+      assert.equal(await stored(), draft);
+      await page.keyboard.press("Escape");
+      assert.ok(await warning.isVisible());
+      await finish(editor, "");
+      assert.equal(await editor.inputValue(), draft);
+      await begin(editor);
+      await finish(editor, candidate);
+      assert.equal(await stored(), draft + candidate);
+      await begin(editor);
+      assert.equal(await stored(), draft + candidate);
+      await page.reload();
+      await el("restoreTabDraft").click();
+      assert.equal(await editor.inputValue(), draft + candidate);
+      await prompt.fill("去灰");
+      // Missing compositionend on focus transfer must not leak the candidate.
+      await prompt.evaluate(node => {
+        node.dispatchEvent(new CompositionEvent("compositionstart"));
+        node.value += "候选";
+      });
+      await editor.focus();
+      await prompt.press("Enter");
+      await suggestion.waitFor();
+      assert.deepEqual(requests, ["提亮 " + candidate, "去灰"]);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function checkTabDraft(browser, url, locale, theme, width) {
   const context = await browser.newContext({locale, viewport: {width, height: 844}});
   const page = await context.newPage();
@@ -3190,6 +3291,7 @@ async function main() {
     await checkPackValidity(browser, url, binary);
     await checkCropFallback(browser, url, binary);
     await checkSourceDetails(browser, url);
+    await checkComposition(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

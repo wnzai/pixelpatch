@@ -228,3 +228,59 @@ fn resumed_content_scale_accounts_for_crop_padding_and_budget() {
         }
     }
 }
+
+#[test]
+fn verified_warning_gate_reports_published_sheet_in_json_and_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    growth_inputs(root);
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args([
+                "batch",
+                "-i",
+                "src",
+                "-o",
+                "out",
+                "--brightness",
+                "0.1",
+                "--verify-existing",
+                "--fail-on",
+                "warn",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&result.stderr).contains("quality audit gate"));
+        result.stdout
+    };
+    let json = run(&[
+        "--json",
+        "--contact-sheet",
+        "first.png",
+        "--audit-report",
+        "first.json",
+    ]);
+    let data: Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(data["failed"], 0);
+    assert_eq!(data["audit"]["warned"], 2);
+    assert_eq!(data["contact_sheet"], "first.png");
+    assert_eq!(data["contact_sheet_tiles"], 2);
+    let human = run(&[
+        "--contact-sheet",
+        "retry.png",
+        "--audit-report",
+        "retry.json",
+    ]);
+    let text = String::from_utf8(human).unwrap();
+    assert!(text.contains("Contact sheet: retry.png (2 tiles)"));
+    assert!(text.contains("Audit report : retry.json"));
+    for ext in ["png", "json"] {
+        assert_eq!(
+            fs::read(root.join(format!("first.{ext}"))).unwrap(),
+            fs::read(root.join(format!("retry.{ext}"))).unwrap()
+        );
+    }
+}

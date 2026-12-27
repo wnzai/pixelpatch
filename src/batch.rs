@@ -363,6 +363,10 @@ pub fn run_batch_with_resume(
             }
             Err(err) => {
                 failed += 1;
+                if verify {
+                    // Keep collecting diagnostics, but stop drawing discarded tiles.
+                    sheet = None;
+                }
                 let msg = if existing {
                     format!(
                         "Cannot verify existing output `{}` against `{}`: {err}",
@@ -412,21 +416,20 @@ pub fn run_batch_with_resume(
     let mut contact_sheet_written = None;
     let mut contact_sheet_tiles = None;
     let mut contact_sheet_omitted = None;
-    if let (Some(sheet_path), Some(builder)) = (&options.contact_sheet, sheet)
-        && sheet_candidates > 0
-    {
-        let sheet = builder.finish()?;
-        tx.stage(sheet_path, &sheet.encoded_png)?;
-        contact_sheet_written = Some(sheet_path.display().to_string());
-        contact_sheet_tiles = Some(sheet.tiles);
-        let omitted = sheet_candidates.saturating_sub(sheet.tiles);
-        if omitted > 0 {
-            contact_sheet_omitted = Some(omitted);
-        }
-    }
-
     let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
     if !abort {
+        if let (Some(sheet_path), Some(builder)) = (&options.contact_sheet, sheet)
+            && sheet_candidates > 0
+        {
+            let sheet = builder.finish()?;
+            tx.stage(sheet_path, &sheet.encoded_png)?;
+            contact_sheet_written = Some(sheet_path.display().to_string());
+            contact_sheet_tiles = Some(sheet.tiles);
+            let omitted = sheet_candidates.saturating_sub(sheet.tiles);
+            if omitted > 0 {
+                contact_sheet_omitted = Some(omitted);
+            }
+        }
         if let Some(path) = report_path {
             tx.stage(path, serde_json::to_vec_pretty(&audit)?)?;
         }

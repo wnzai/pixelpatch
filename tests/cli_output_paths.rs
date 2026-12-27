@@ -999,6 +999,99 @@ fn verify_existing_matches_bytes_and_rejects_changed_inputs_and_recipes() {
     );
 }
 
+fn assert_cancelled_delivery(
+    root: &Path,
+    expected_skipped: usize,
+    expected_failed: usize,
+) -> serde_json::Value {
+    let command = "batch -i src -o out --verify-existing --audit-report report.json --contact-sheet sheet.png";
+    let before = snapshot(root);
+    let result = run(root, &format!("{command} --json"));
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["succeeded"], 0);
+    assert_eq!(data["skipped"], expected_skipped);
+    assert_eq!(data["verified_existing"], expected_skipped);
+    assert_eq!(data["failed"], expected_failed);
+    for key in [
+        "contact_sheet",
+        "contact_sheet_tiles",
+        "contact_sheet_omitted",
+    ] {
+        assert!(data.get(key).is_none(), "unexpected {key}");
+    }
+    assert_eq!(snapshot(root), before);
+
+    let human = run(root, command);
+    assert_eq!(human.status.code(), Some(1));
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(stderr.contains("no outputs published"));
+    assert!(stderr.contains("output bytes differ"));
+    for text in [&stdout, &stderr] {
+        assert!(!text.contains("sheet.png") && !text.contains("report.json"));
+        assert!(!text.contains("contact sheet includes"));
+    }
+    assert_eq!(snapshot(root), before);
+    data
+}
+
+#[test]
+fn verify_existing_mixed_abort_and_same_path_recovery() {
+    for (bad, missing) in [("a.png", "c.png"), ("c.png", "a.png")] {
+        let dir = fixture();
+        let root = dir.path();
+        fs::copy(root.join("src/a.png"), root.join("src/c.png")).unwrap();
+        succeed(root, "batch -i src -o out --verify-existing");
+        fs::remove_file(root.join("out").join(missing)).unwrap();
+        fs::write(root.join("out").join(bad), b"broken").unwrap();
+        let data = assert_cancelled_delivery(root, 1, 2);
+        let items = data["items"].as_array().unwrap();
+        assert_eq!(items[1]["skipped"], true);
+        for (name, message) in [(bad, "output bytes differ"), (missing, "Not published")] {
+            let item = items
+                .iter()
+                .find(|item| item["input"].as_str().unwrap().ends_with(name))
+                .unwrap();
+            assert!(item["error"].as_str().unwrap().contains(message));
+        }
+        fs::remove_file(root.join("out").join(bad)).unwrap();
+        let output = succeed(
+            root,
+            "batch -i src -o out --verify-existing --audit-report report.json --contact-sheet sheet.png",
+        );
+        assert!(output.contains("2 written · 1 skipped"));
+        assert!(output.contains("Contact sheet: sheet.png (3 tiles)"));
+        assert!(output.contains("Audit report : report.json"));
+        succeed(root, "batch -i src -o fresh --contact-sheet fresh.png");
+        for name in ["a.png", "b.png", "c.png"] {
+            assert_eq!(
+                fs::read(root.join("out").join(name)).unwrap(),
+                fs::read(root.join("fresh").join(name)).unwrap()
+            );
+        }
+        assert_eq!(
+            fs::read(root.join("sheet.png")).unwrap(),
+            fs::read(root.join("fresh.png")).unwrap()
+        );
+    }
+}
+
+#[test]
+fn verify_existing_abort_omits_truncation_details_above_sheet_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let image = generate_sample_png_bytes(64, 64).unwrap();
+    let count = pixelpatch::contact_sheet::MAX_CONTACT_SHEET_TILES + 2;
+    for i in 0..count {
+        fs::write(root.join(format!("src/{i:03}.png")), &image).unwrap();
+    }
+    succeed(root, "batch -i src -o out");
+    fs::write(root.join(format!("out/{:03}.png", count - 1)), b"broken").unwrap();
+    assert_cancelled_delivery(root, count - 1, 1);
+}
+
 #[test]
 fn verify_existing_cancels_staged_outputs_on_any_error() {
     let dir = fixture();
@@ -1013,16 +1106,7 @@ fn verify_existing_cancels_staged_outputs_on_any_error() {
     // A trailing byte leaves the decoded pixels identical.
     different.push(0);
     fs::write(&b, different).unwrap();
-    let before = snapshot(root);
-    let result = run(
-        root,
-        &format!("{base} --audit-report report.json --contact-sheet sheet.png"),
-    );
-    assert_eq!(result.status.code(), Some(1));
-    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(data["succeeded"], 0);
-    assert_eq!(data["failed"], 2);
-    assert_eq!(data["verified_existing"], 0);
+    let data = assert_cancelled_delivery(root, 0, 2);
     assert!(
         data["items"][0]["error"]
             .as_str()
@@ -1035,8 +1119,6 @@ fn verify_existing_cancels_staged_outputs_on_any_error() {
             .unwrap()
             .contains("output bytes differ")
     );
-    assert_eq!(snapshot(root), before);
-
     fs::write(&b, &original).unwrap();
     let partial: serde_json::Value = serde_json::from_str(&succeed(
         root,

@@ -2439,10 +2439,14 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
 
 // Hold a real response after the server has processed the request.
 async function holdNextProcess(page, importing = false) {
-  await page.evaluate(importing => {
+  await holdNextResponse(page, "/api/process", importing);
+}
+
+async function holdNextResponse(page, endpoint, importing = false) {
+  await page.evaluate(({endpoint, importing}) => {
     const request = window.fetch;
     window.fetch = async (...args) => {
-      if (args[0] !== "/api/process" || (importing && args[1].signal)) return request(...args);
+      if (args[0] !== endpoint || (importing && args[1].signal)) return request(...args);
       window.fetch = request;
       const response = await request(...args);
       await new Promise(resolve => {
@@ -2454,7 +2458,199 @@ async function holdNextProcess(page, importing = false) {
       });
       return response;
     };
-  }, importing);
+  }, {endpoint, importing});
+}
+
+async function checkCropFallback(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-fallback-"));
+  const sample = (name, width, height) => {
+    const input = path.join(dir, name + ".png");
+    execFileSync(binary, ["sample", "--width", String(width), "--height", String(height), "-o", input]);
+    return input;
+  };
+  try {
+    const edge = sample("edge", 96, 72);
+    const short = sample("照片-" + "a".repeat(120) + "-short", 95, 72);
+    const low = sample("low", 96, 71);
+    const recipe = width => JSON.stringify({version: 1, strip_metadata: true,
+      operations: [{op: "crop", x: 16, y: 12, width, height: 60}]});
+    for (const locale of ["en-US", "zh-CN"]) {
+      const chinese = locale === "zh-CN";
+      const page = await browser.newPage({locale, viewport: {width: 320, height: 780}});
+      const el = id => page.locator("#" + id);
+      const dialog = el("cropExportDialog");
+      const editor = el("recipeJsonArea");
+      const run = el("exportBtn");
+      const confirm = el("confirmCropExport");
+      const cancel = el("cancelCropExport");
+      let requests = 0;
+      let downloads = 0;
+      const deliveries = [];
+      page.on("request", r => {
+        if (r.url().endsWith("/api/export")) requests++;
+        if (/\/api\/(batch|export-pack)$/.test(r.url())) deliveries.push(new URL(r.url()).pathname);
+      });
+      page.on("download", () => downloads++);
+      const load = async file => {
+        await el("fileInput").setInputFiles(file);
+        await page.waitForFunction(name => document.querySelector("#fileMeta").textContent.startsWith(name + " ·"),
+          path.basename(file));
+      };
+      const apply = async width => {
+        await editor.fill(recipe(width));
+        await el("applyJsonBtn").click();
+        await page.waitForFunction(width => document.querySelector("#metricDims").textContent.includes("→ " + width + "×60"), width);
+      };
+      const checkCancel = async (trigger, surface) => {
+        const before = [requests, deliveries.length, downloads];
+        const queue = await el("batchSummary").textContent();
+        const draft = await editor.inputValue();
+        for (const key of ["Escape", "Enter", null]) {
+          await trigger.click();
+          await dialog.waitFor();
+          assert.equal(await cancel.innerText(), chinese ? "Cancel" : "取消");
+          assert.ok(await cancel.evaluate(button => button === document.activeElement));
+          if (key) await page.keyboard.press(key);
+          else await cancel.click();
+          assert.ok(await dialog.isHidden());
+          assert.equal(await page.locator('[data-surface][aria-selected="true"]').getAttribute("data-surface"), surface);
+          assert.ok(await trigger.evaluate(button => button === document.activeElement));
+          assert.deepEqual([requests, deliveries.length, downloads], before);
+          assert.equal(await el("batchSummary").textContent(), queue);
+          assert.equal(await editor.inputValue(), draft);
+        }
+      };
+      const approve = async endpoint => {
+        // Keep the real response pending across the second key press, even on fast local servers.
+        await holdNextResponse(page, endpoint);
+        await confirm.press("Enter");
+        await page.waitForFunction(() => window.heldResponse === 200);
+        const before = [requests, deliveries.length, downloads];
+        await page.keyboard.press("Enter");
+        assert.ok(await dialog.isHidden());
+        assert.deepEqual([requests, deliveries.length, downloads], before);
+        await page.evaluate(() => window.releaseResponse());
+      };
+      const exportFile = async button => {
+        const event = page.waitForEvent("download");
+        if (button === confirm) await approve("/api/export");
+        else await button.press("Enter");
+        const file = await event;
+        const bytes = fs.readFileSync(await file.path());
+        assert.deepEqual(bytes, Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64"));
+        await page.waitForSelector("#exportBtn:enabled");
+      };
+      try {
+        await page.goto(url + "?theme=" + (chinese ? "dark" : "light"));
+        await page.locator('[data-tab="history"]').click();
+        await load(edge);
+        await apply(80);
+        await exportFile(run);
+        const draft = '{"unfinished": ';
+        await editor.fill(draft);
+        await load(short);
+        await el("errorDismissBtn").click();
+        await el("studioLanguageBtn").click();
+        await run.press("Enter");
+        await dialog.waitFor();
+        assert.equal(await el("cropExportFilename").innerText(), path.basename(short));
+        assert.match(await dialog.innerText(), chinese ? /95 × 72.*without cropping/s : /95 × 72.*不做裁剪/s);
+        assert.equal(await cancel.innerText(), chinese ? "Cancel" : "取消");
+        assert.ok(await cancel.evaluate(button => button === document.activeElement));
+        assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth));
+        await page.keyboard.press("Control+z");
+        await page.keyboard.press("Escape");
+        assert.ok(await dialog.isHidden());
+        assert.ok(await run.evaluate(button => button === document.activeElement));
+        await checkCancel(run, "single");
+        assert.equal(requests, 1);
+        assert.equal(downloads, 1);
+        assert.equal(await editor.inputValue(), draft);
+        assert.equal(await el("historyCounter").innerText(), "1/1");
+        await run.click();
+        await exportFile(confirm);
+        assert.equal(requests, 2);
+        assert.equal(downloads, 2);
+        await page.locator('[data-surface="batch"]').click();
+        await el("batchFilesInput").setInputFiles([edge, short, low]);
+        await el("exportTemplateSelect").selectOption("document-pack");
+        const pack = el("runExportPackBtn");
+        const batch = el("runWebBatchBtn");
+        await checkCancel(pack, "batch");
+        await checkCancel(batch, "batch");
+        await pack.press("Enter");
+        assert.match(await dialog.innerText(), chinese ? /Document Delivery Pack/ : /文档交付套图/);
+        assert.equal(await el("cropExportFilename").innerText(), path.basename(short));
+        const previousPack = await confirm.elementHandle();
+        await el("exportTemplateSelect").evaluate(select => {
+          select.value = "social-pack";
+          select.dispatchEvent(new Event("change"));
+        });
+        assert.ok(await dialog.isHidden());
+        await pack.press("Enter");
+        await previousPack.evaluate(button => button.click());
+        assert.ok(await dialog.isVisible());
+        await page.keyboard.press("Enter");
+        assert.ok(await dialog.isHidden());
+        assert.deepEqual(deliveries, []);
+        await el("exportTemplateSelect").selectOption("document-pack");
+        await pack.click();
+        await approve("/api/export-pack");
+        await el("packResults").waitFor();
+        assert.deepEqual(deliveries, ["/api/export-pack"]);
+        await batch.press("Enter");
+        assert.match(await dialog.innerText(), chinese ? /Current batch: 3 files/ : /本批共 3 个文件/);
+        assert.doesNotMatch(await dialog.innerText(), /short.png/);
+        await page.keyboard.press("Enter");
+        assert.ok(await dialog.isHidden());
+        assert.deepEqual(deliveries, ["/api/export-pack"]);
+        await batch.click();
+        const previousBatch = await confirm.elementHandle();
+        await el("batchFilesInput").setInputFiles([low, short]);
+        assert.ok(await dialog.isHidden());
+        await batch.click();
+        await previousBatch.evaluate(button => button.click());
+        assert.ok(await dialog.isVisible());
+        await approve("/api/batch");
+        await el("batchResults").waitFor();
+        assert.deepEqual(deliveries, ["/api/export-pack", "/api/batch"]);
+        assert.equal(await el("batchItemList").locator("button").count(), 2);
+        assert.equal(downloads, 2);
+        await el("auditFilesInput").setInputFiles([short]);
+        await el("runStandaloneAuditBtn").click();
+        await el("standaloneAuditResults").waitFor();
+        assert.ok(await dialog.isHidden());
+        await page.locator('[data-surface="single"]').click();
+        assert.equal(await editor.inputValue(), draft);
+        await run.click();
+        const old = await confirm.elementHandle();
+        await load(low);
+        assert.ok(await dialog.isHidden());
+        await old.evaluate(button => button.click());
+        assert.equal(requests, 2);
+        await exportFile(run);
+        await load(edge);
+        await apply(80);
+        await load(short);
+        await run.click();
+        const stale = await confirm.elementHandle();
+        await page.keyboard.press("Escape");
+        await apply(79);
+        await stale.evaluate(button => button.click());
+        assert.equal(requests, 3);
+        await exportFile(run);
+        await el("resetRecipeBtn").click();
+        await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "95×72");
+        await exportFile(run);
+        assert.equal(requests, 5);
+        assert.equal(downloads, 5);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
 }
 
 async function checkSourceChange(browser, url, binary, locale) {
@@ -2491,7 +2687,7 @@ async function checkSourceChange(browser, url, binary, locale) {
     await page.waitForFunction(name => document.querySelector("#fileMeta").textContent.startsWith(name + " ·") &&
       ["APPLIED", "已应用"].includes(document.querySelector("#applyStateBadge").textContent), path.basename(input));
   };
-  const checkBytes = async (input, json, dims, history) => {
+  const checkBytes = async (input, json, dims, history, fallback = false) => {
     const current = await state();
     const [target, quality, format] = current.settings;
     const ext = format === "jpeg" ? "jpg" : format;
@@ -2512,6 +2708,7 @@ async function checkSourceChange(browser, url, binary, locale) {
     }), dims.split(" → ")[0].split("×").map(Number));
     const download = page.waitForEvent("download");
     await click("exportBtn");
+    if (fallback) await click("confirmCropExport");
     const saved = await download;
     assert.equal(saved.suggestedFilename(), path.parse(input).name + "-pixelpatch." + ext);
     assert.deepEqual(fs.readFileSync(await saved.path()), expected);
@@ -2549,14 +2746,14 @@ async function checkSourceChange(browser, url, binary, locale) {
     assert.ok(await el("redoBtn").isDisabled());
     assert.deepEqual(JSON.parse((await state()).draft).operations, [crop]);
     assert.deepEqual((await state()).settings, cropped.settings);
-    await checkBytes(small, original, "32×32", "1/1");
+    await checkBytes(small, original, "32×32", "1/1", true);
     await click("studioLanguageBtn");
     assert.match(await el("errorBannerText").innerText(), chinese ? /draft/ : /草稿/);
     assert.match(await el("restoreRecipeBtn").innerText(), chinese ? /Restore previous recipe/ : /恢复上一个配方/);
     await click("studioLanguageBtn");
     await click("applyJsonBtn");
     await page.waitForFunction(() => /Recipe JSON error|配方 JSON 错误/.test(document.querySelector("#errorBannerText").textContent));
-    await checkBytes(small, original, "32×32", "1/1");
+    await checkBytes(small, original, "32×32", "1/1", true);
     await load(large);
     await el("recipeJsonArea").fill("new draft");
     await click("restoreRecipeBtn");
@@ -2632,7 +2829,7 @@ async function checkSourceChange(browser, url, binary, locale) {
     await load(small);
     assert.equal((await state()).draft, "unfinished JSON");
     assert.deepEqual((await state()).settings, ["20", "82", "jpeg"]);
-    await checkBytes(small, original, "32×32", "1/1");
+    await checkBytes(small, original, "32×32", "1/1", true);
     // A late recipe import cannot apply a crop validated against the old image.
     await load(large);
     await holdNextProcess(page, true);
@@ -2688,7 +2885,7 @@ async function checkSourceChange(browser, url, binary, locale) {
         await restoreDraft(draft);
         await click("studioLanguageBtn");
         assert.deepEqual(await state(), before);
-        await checkBytes(small, original, "32×32", "1/1");
+        await checkBytes(small, original, "32×32", "1/1", true);
       }
       await applyFor("32×32 → 16×12");
       await checkBytes(small, shortCrop, "32×32 → 16×12", "2/2");
@@ -2873,6 +3070,7 @@ async function main() {
     await checkPreviewRetry(browser, url);
     await checkPackNotice(browser, url, binary);
     await checkPackValidity(browser, url, binary);
+    await checkCropFallback(browser, url, binary);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

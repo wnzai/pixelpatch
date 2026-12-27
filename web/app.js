@@ -16,6 +16,7 @@
     sourceBlob: null,
     sourceRequest: null,
     recoveryRecipe: null,
+    cropFallback: false,
     editorText: "",
     savedDrafts: [],
     sourceName: "sample",
@@ -242,6 +243,8 @@
   const standalone = createQueue(els.auditQueueInfo, els.runStandaloneAuditBtn, "/api/audit");
   const preview = document.getElementById("queuePreview");
   const previewImage = preview.querySelector("img");
+  const cropExportDialog = document.getElementById("cropExportDialog");
+  let cropConfirmation = null;
 
   // Capture only the original UI labels. Text nodes keep their surrounding
   // controls, icons, keyboard shortcuts and nested counters intact.
@@ -270,6 +273,7 @@
     els.studioLanguageBtn.setAttribute("aria-label", chinese ? "切换到英文" : "Switch to Chinese");
     els.dropStage.dataset.dropLabel = t("Drop image to open locally (zero upload)");
     staticLabels.forEach(update => update());
+    if (cropExportDialog.open) renderCropConfirmation();
     renderThemeLabels();
     renderProcessStatus();
     renderHistory();
@@ -649,6 +653,7 @@
   }
 
   function setSurface(surface) {
+    if (surface !== state.surface) cropExportDialog.close();
     if (surface !== "batch" && state.pack?.data && state.toast?.owner === state.pack.data) clearToast();
     state.surface = surface;
     document.querySelectorAll(".mode-btn").forEach((b) => {
@@ -899,7 +904,7 @@
 
     // Global keyboard shortcuts: Escape, Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
     window.addEventListener("keydown", (e) => {
-      if (preview.open) return;
+      if (preview.open || cropExportDialog.open) return;
       if (e.key === "Escape") {
         state.suggestionSeq++;
         if (!els.aiDrawer.classList.contains("hidden")) {
@@ -1022,6 +1027,7 @@
         if (revision !== state.processSeq || suggestion !== state.pendingSuggestion) return;
       }
       state.recipe = structuredClone(suggestion.recipe);
+      state.cropFallback = false;
       state.activePresetId = null;
       els.ctrlTargetKb.value = suggestion.suggested_target_kb ?? "";
       if (suggestion.suggested_format && ["png", "jpeg", "webp"].includes(suggestion.suggested_format)) {
@@ -1091,6 +1097,7 @@
     });
 
     els.resetRecipeBtn.addEventListener("click", () => {
+      state.cropFallback = false;
       clearTimeout(state.historyCommitTimer);
       state.historyCommitTimer = null;
       state.activePresetId = null;
@@ -1154,7 +1161,8 @@
     els.ctrlTargetKb.addEventListener("change", commitExportSettings);
     els.ctrlJpegQuality.addEventListener("input", () => scheduleProcess(false, state.pendingEdit));
     els.ctrlJpegQuality.addEventListener("change", commitExportSettings);
-    els.exportBtn.addEventListener("click", exportImage);
+    els.exportBtn.addEventListener("click", () => confirmUncropped(els.exportBtn, exportImage));
+    document.getElementById("cancelCropExport").addEventListener("click", () => cropExportDialog.close());
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
     els.auditProfileSelect.addEventListener("input", checkPackInputs);
@@ -1236,6 +1244,7 @@
   }
 
   function commitRecipe(recipe, label) {
+    state.cropFallback = false;
     state.recipe = recipe;
     state.activePresetId = null;
     pushHistory(label, recipe);
@@ -1261,6 +1270,7 @@
       btn.addEventListener("click", () => {
         state.activePresetId = preset.id;
         state.recipe = structuredClone(preset.recipe);
+        state.cropFallback = false;
         pushHistory(message("Preset: {0}", () => t(preset.label)), state.recipe, preset.id);
         renderPresets();
         syncControlsFromRecipe();
@@ -1472,6 +1482,7 @@
   }
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
+    cropExportDialog.close();
     clearPack();
     // Invalidate an outstanding retry as soon as a replacement is chosen.
     if (state.previewFailure && state.processStatus === "RUNNING") {
@@ -1572,6 +1583,7 @@
   }
 
   function commitSourceImage(blob, filename, tempUrl, { preview, incompatibility }) {
+    state.cropFallback = !!incompatibility?.startsWith("invalid crop rectangle ");
     cancelProcess();
     state.suggestionSeq++;
     state.pendingSuggestion = null;
@@ -1624,6 +1636,7 @@
       return;
     }
     state.recipe = recipe;
+    if (recipe.operations.length) state.cropFallback = false;
     state.activePresetId = null;
     renderPresets();
     els.undoBtn.disabled = els.panelUndoBtn.disabled = false;
@@ -1984,6 +1997,7 @@
   }
 
   function cancelProcess() {
+    cropExportDialog.close();
     clearTimeout(state.debounceTimer);
     state.processSeq++;
     state.processAbortController?.abort();
@@ -2147,6 +2161,57 @@
 
   let exportError = null;
 
+  function renderCropConfirmation() {
+    const { trigger } = cropConfirmation;
+    const isBatch = trigger === batch.run;
+    const isPack = trigger === els.runExportPackBtn;
+    document.getElementById("cropExportTitle").textContent = t(isBatch ? "Run the batch without cropping?"
+      : isPack ? "Generate an uncropped pack?" : "Export the whole image?");
+    document.getElementById("cropExportFilename").textContent = isBatch
+      ? t("Current batch: {0} files", batch.files.length) : state.sourceFilename;
+    document.getElementById("cropExportRange").textContent = isBatch ? ""
+      : `${state.sourceWidth} × ${state.sourceHeight} px` +
+        (isPack ? ` · ${els.exportTemplateSelect.selectedOptions[0]?.textContent || ""}` : "");
+    document.getElementById("cropExportWarning").textContent = t(isBatch
+      ? "The editor crop exceeded the image bounds. Each file in this batch will be processed in full without cropping."
+      : isPack ? "The crop exceeded this image’s bounds. The pack will use the whole image without cropping."
+      : "The crop exceeded this image’s bounds. Export will include the entire image without cropping.");
+    document.getElementById("confirmCropExport").textContent = t(isBatch ? "Run without cropping"
+      : isPack ? "Generate uncropped pack" : "Export uncropped");
+  }
+
+  function confirmationInputs(trigger) {
+    const settings = [state.sourceUrl, state.recipe, state.processSeq];
+    if (trigger === els.runExportPackBtn) settings.push(els.exportTemplateSelect.value);
+    if (trigger !== els.exportBtn) settings.push(els.auditProfileSelect.value, els.auditMaxKbInput.value);
+    if (trigger !== els.runExportPackBtn) {
+      settings.push(els.exportFormat.value, els.ctrlJpegQuality.value, els.ctrlTargetKb.value);
+    }
+    if (trigger === batch.run) settings.push(batch.seq);
+    return JSON.stringify(settings);
+  }
+
+  function confirmUncropped(trigger, action) {
+    if (trigger.disabled || cropExportDialog.open) return;
+    if (!state.cropFallback) return action();
+
+    const inputs = confirmationInputs(trigger);
+    cropConfirmation = { trigger, inputs };
+    // Use a fresh control for each confirmation so an old reference cannot
+    // approve a later export, even when the same file is opened again.
+    const previous = document.getElementById("confirmCropExport");
+    const button = previous.cloneNode(true);
+    previous.replaceWith(button);
+    button.addEventListener("click", () => {
+      if (!cropExportDialog.open || !button.isConnected) return;
+      cropExportDialog.close();
+      if (state.cropFallback && inputs === confirmationInputs(trigger)) action();
+    });
+    renderCropConfirmation();
+    trigger.focus({ preventScroll: true });
+    cropExportDialog.showModal();
+  }
+
   async function exportImage() {
     if (!state.sourceBlob || els.exportBtn.disabled) return;
     setBusy(els.exportBtn, "Export", "Exporting...");
@@ -2250,6 +2315,9 @@
   }
 
   function checkPackInputs() {
+    if (cropExportDialog.open && cropConfirmation.inputs !== confirmationInputs(cropConfirmation.trigger)) {
+      cropExportDialog.close();
+    }
     if (state.pack && state.pack.inputs !== packInputs()) clearPack();
   }
 
@@ -2285,7 +2353,10 @@
   async function runExportPack() {
     if (state.pack?.controller || state.sourceRequest) return;
     if (!state.sourceBlob && !await loadSampleImage()) return;
+    return confirmUncropped(els.runExportPackBtn, generatePack);
+  }
 
+  async function generatePack() {
     clearPack();
     const controller = new AbortController();
     const pack = { inputs: packInputs(), controller };
@@ -2443,7 +2514,12 @@
       input.value = "";
       if (files.length) setQueueFiles(queue, files);
     });
-    queue.run.addEventListener("click", event => runQueue(queue, event.detail === 0));
+    queue.run.addEventListener("click", event => {
+      const keyboard = event.detail === 0;
+      if (queue === batch) {
+        if (!queue.controller) confirmUncropped(queue.run, () => runQueue(queue, keyboard));
+      } else runQueue(queue, keyboard);
+    });
     queue.details.addEventListener("toggle", () => renderQueuePage(queue));
     const changePage = (delta, event) => {
       queue.page += delta;
@@ -2580,6 +2656,7 @@
   }
 
   function cancelQueue(queue) {
+    if (queue === batch && cropConfirmation?.trigger === queue.run) cropExportDialog.close();
     queue.seq++;
     queue.controller?.abort();
     queue.controller = null;

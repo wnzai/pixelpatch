@@ -1317,7 +1317,7 @@ kbd {
   max-width: 100%;
 }
 
-#queuePreview {
+#queuePreview, #cropExportDialog {
   width: min(540px, 90vw);
   max-height: 90vh;
   padding: 14px;
@@ -1328,8 +1328,42 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-#queuePreview::backdrop {
+#queuePreview::backdrop, #cropExportDialog::backdrop {
   background: rgb(0 0 0 / 50%);
+}
+
+#cropExportDialog {
+  width: min(420px, 90vw);
+  padding: 20px;
+  line-height: 1.5;
+}
+
+#cropExportDialog h2 {
+  font-size: 1.2em;
+  margin: 0 0 12px;
+}
+
+#cropExportFilename {
+  display: block;
+  font-weight: 600;
+}
+
+#cropExportDetails p {
+  margin: 8px 0;
+}
+
+.crop-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.crop-export-actions button {
+  height: auto;
+  min-height: 44px;
+  padding-block: 8px;
 }
 
 #queuePreview form {

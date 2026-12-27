@@ -1281,9 +1281,56 @@ kbd {
   border-top: 1px solid var(--border-strong);
 }
 
-.queue-list li > div {
+.queue-file {
   flex: 1 1 10em;
   min-width: 0;
+}
+
+.queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+#queuePreview {
+  width: min(540px, 90vw);
+  max-height: 90vh;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#queuePreview::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+#queuePreview form {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+#queuePreview button {
+  height: auto;
+  min-height: 40px;
+}
+
+#queuePreview img {
+  display: block;
+  max-width: 100%;
+  max-height: 55vh;
+  margin: 10px auto 0;
+  object-fit: contain;
+}
+
+#queuePreviewName {
+  display: block;
+  max-height: 18vh;
+  overflow-y: auto;
 }
 
 .queue-list li {
@@ -1956,6 +2003,10 @@ input[type="range"] {
 }
 
 /* Toast — anchored cleanly above the 44px telemetry bar so it never occludes metrics */
+.compact-toast {
+  display: none;
+}
+
 .toast {
   position: fixed;
   bottom: 58px;
@@ -1998,6 +2049,21 @@ input[type="range"] {
     transform: translateX(-50%);
     max-width: calc(100vw - 24px);
     text-align: center;
+  }
+  .toast:has(.compact-toast) {
+    top: auto;
+    bottom: 12px;
+    width: max-content;
+  }
+  .toast:has(.compact-toast) span:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .compact-toast {
+    display: block;
   }
   .brand-group {
     flex-wrap: wrap;

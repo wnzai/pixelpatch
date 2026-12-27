@@ -84,6 +84,38 @@ fn succeed(root: &Path, args: &str) -> String {
 }
 
 #[test]
+fn rgb_contact_sheet_matches_explicit_rgba_conversion() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let options = ContactSheetOptions {
+        columns: 3,
+        tile_size: 64,
+        ..Default::default()
+    };
+    let mut tiles = Vec::new();
+    // Exercise downsampling, upsampling and the exact-size copy path.
+    for (name, width, height) in [("a.jpg", 321, 217), ("b.png", 15, 22), ("c.png", 48, 48)] {
+        let image = image::RgbImage::from_fn(width, height, |x, y| {
+            image::Rgb([x as u8, y as u8, (x * 3 + y * 7) as u8])
+        });
+        let path = root.join("src").join(name);
+        image.save(&path).unwrap();
+        let (rgba, _) = pixelpatch::ops::decode_rgba(&fs::read(path).unwrap()).unwrap();
+        tiles.push(prepare_contact_sheet_tile(&rgba, options.tile_size));
+    }
+    let expected = build_contact_sheet_from_tiles(&tiles, &options).unwrap();
+    succeed(
+        root,
+        "contact-sheet -i src -o sheet.png --tile-size 64 --columns 3",
+    );
+    assert_eq!(
+        fs::read(root.join("sheet.png")).unwrap(),
+        expected.encoded_png
+    );
+}
+
+#[test]
 fn contact_sheet_keeps_sorted_prefix_and_rejects_corruption_before_publishing() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

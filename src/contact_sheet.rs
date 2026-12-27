@@ -1,4 +1,4 @@
-use image::{Rgba, RgbaImage, imageops::FilterType};
+use image::{GenericImageView, RgbImage, Rgba, RgbaImage, imageops::FilterType};
 
 use crate::error::{PixelPatchError, Result};
 use crate::ops::{EncodeOptions, MAX_DECODE_PIXELS, OutputFormat, encode_image};
@@ -86,9 +86,30 @@ fn max_thumb_for_tile(tile_size: u32) -> u32 {
     clamped.saturating_sub(inner_pad * 2).max(16)
 }
 
+/// Supply opaque alpha on demand, keeping the same four-channel resize math
+/// without expanding the full source to RGBA.
+struct OpaqueRgb<'a>(&'a RgbImage);
+
+impl GenericImageView for OpaqueRgb<'_> {
+    type Pixel = Rgba<u8>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let [r, g, b] = self.0.get_pixel(x, y).0;
+        Rgba([r, g, b, 255])
+    }
+}
+
 /// Downscales one RGBA image into a contact-sheet tile thumbnail so callers can
 /// immediately drop the full-resolution image buffer while collecting tiles.
 pub fn prepare_contact_sheet_tile(src: &RgbaImage, tile_size: u32) -> ContactSheetTile {
+    prepare_tile(src, tile_size)
+}
+
+fn prepare_tile(src: &impl GenericImageView<Pixel = Rgba<u8>>, tile_size: u32) -> ContactSheetTile {
     let clamped_tile = tile_size.clamp(64, 1024);
     let (sw, sh) = src.dimensions();
     if sw == 0 || sh == 0 {
@@ -189,8 +210,17 @@ impl ContactSheetBuilder {
 
     /// Draws one image, ignoring candidates beyond the allotted capacity.
     pub fn add_image(&mut self, image: &RgbaImage) {
+        self.add_view(image);
+    }
+
+    /// Draws an opaque RGB source directly from its decoded pixels.
+    pub fn add_rgb_image(&mut self, image: &RgbImage) {
+        self.add_view(&OpaqueRgb(image));
+    }
+
+    fn add_view(&mut self, image: &impl GenericImageView<Pixel = Rgba<u8>>) {
         if self.count < self.capacity {
-            self.draw_tile(&prepare_contact_sheet_tile(image, self.tile_size));
+            self.draw_tile(&prepare_tile(image, self.tile_size));
         }
     }
 

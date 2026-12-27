@@ -18,7 +18,8 @@ use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
-    EncodeOptions, OutputFormat, decode_rgba, is_animated_image, process_bytes, render_file,
+    EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
+    render_file,
 };
 use pixelpatch::outputs::{OutputPlan, SourceGuard};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
@@ -1152,11 +1153,14 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
     for path in entries.into_iter().take(MAX_CONTACT_SHEET_TILES) {
         let bytes = std::fs::read(&path)
             .with_context(|| format!("failed to read image {}", path.display()))?;
-        let (img, _) = decode_rgba(&bytes)
+        let (img, _) = decode_image(&bytes)
             .with_context(|| format!("failed to decode image {}", path.display()))?;
         // Preserve the first read/decode error even for an oversized layout.
         if let Ok(builder) = &mut sheet {
-            builder.add_image(&img);
+            match img {
+                image::DynamicImage::ImageRgb8(rgb) => builder.add_rgb_image(&rgb),
+                other => builder.add_image(&other.into_rgba8()),
+            }
         }
     }
     let sheet = sheet?.finish()?;

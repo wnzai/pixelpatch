@@ -801,6 +801,115 @@ async function checkQueueStatus(browser, url) {
   }
 }
 
+async function checkSingleRecovery(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 780}});
+  const el = id => page.locator("#" + id);
+  const banner = el("errorBannerText");
+  const run = el("exportBtn");
+  const editor = el("recipeJsonArea");
+  const draft = '  {"version":1,"strip_metadata":true,"operations":[{"op":"brightness","delta":0.16}]}\n  ';
+  const fail = endpoint => page.route("**/api/" + endpoint, route => route.abort("connectionrefused"), {times: 1});
+  const download = async () => {
+    const file = page.waitForEvent("download");
+    await run.click();
+    const result = await file;
+    await run.waitFor();
+    return fs.readFileSync(await result.path());
+  };
+  try {
+    await page.goto(url + "?theme=dark");
+    await el("sampleBtn").click();
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-tab="history"]').click();
+    await el("enableTabDraft").click();
+    await editor.fill(draft);
+    const preview = await el("afterImg").getAttribute("src");
+    const history = await el("historyCounter").innerText();
+    await fail("recipe/validate");
+    await el("applyJsonBtn").click();
+    await el("errorBanner").getByText(/Retry Validate & Apply JSON/).waitFor();
+    assert.match(await banner.innerText(), /same address/);
+    assert.doesNotMatch(await banner.innerText(), /Recipe JSON error|reload/);
+    await el("studioLanguageBtn").click();
+    assert.match(await banner.innerText(), /原地址.*校验并应用 JSON/);
+    await el("studioLanguageBtn").click();
+    assert.equal(await editor.inputValue(), draft);
+    assert.equal(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), tabDraftKey), draft);
+    assert.equal(await el("historyCounter").innerText(), history);
+    assert.equal(await el("afterImg").getAttribute("src"), preview);
+    await fail("export");
+    await run.click();
+    await el("errorBanner").getByText(/Retry Export/).waitFor();
+    assert.deepEqual(await download(), Buffer.from(preview.split(",")[1], "base64"));
+    assert.ok(await el("errorBanner").isHidden());
+
+    // The headers arrived, but the body could not be read.
+    for (const endpoint of ["recipe/validate", "export", "process"]) {
+      await page.evaluate(endpoint => {
+        const request = window.fetch;
+        window.fetch = async (...args) => {
+          if (args[0] !== "/api/" + endpoint) return request(...args);
+          window.fetch = request;
+          const response = await request(...args);
+          const method = endpoint === "export" ? "blob" : "json";
+          response[method] = async () => { throw new TypeError("Load failed"); };
+          return response;
+        };
+      }, endpoint);
+      if (await el("errorDismissBtn").isVisible()) await el("errorDismissBtn").click();
+      if (endpoint === "recipe/validate") await el("applyJsonBtn").click();
+      if (endpoint === "export") await run.click();
+      if (endpoint === "process") {
+        await page.locator('[data-tab="adjust"]').click();
+        await el("ctrlJpegQuality").press("ArrowDown");
+      }
+      await el("errorBanner").getByText(/response was interrupted/).waitFor();
+      assert.doesNotMatch(await banner.innerText(), /Restart|reload|Recipe JSON error/);
+    }
+    const previewError = await banner.innerText();
+    assert.match(previewError, /retry the preview/);
+    await download();
+    assert.equal(await banner.innerText(), previewError);
+    assert.equal(await editor.inputValue(), draft);
+    assert.equal(await el("afterImg").getAttribute("src"), preview);
+
+    // A later queue error owns the banner even if an earlier export completes last.
+    const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);
+    for (const success of [true, false]) {
+      await page.evaluate(success => {
+        const request = window.fetch;
+        window.fetch = async (...args) => {
+          if (args[0] !== "/api/export") return request(...args);
+          window.fetch = request;
+          const response = await request(...args);
+          await new Promise(resolve => { window.releaseExport = resolve; });
+          if (!success) throw new TypeError("Failed to fetch");
+          return response;
+        };
+      }, success);
+      const result = success && page.waitForEvent("download");
+      await run.click();
+      await page.waitForFunction(() => window.releaseExport);
+      await page.locator('[data-surface="batch"]').click();
+      await el("batchFilesInput").setInputFiles({name: "batch.png", mimeType: "image/png", buffer: Buffer.from(png, "base64")});
+      await fail("batch");
+      await el("runWebBatchBtn").click();
+      await el("errorBanner").getByText(/retry this batch/).waitFor();
+      const queueError = await banner.innerText();
+      await page.evaluate(() => {
+        window.releaseExport();
+        window.releaseExport = null;
+      });
+      if (success) await result;
+      await page.waitForSelector("#exportBtn:enabled");
+      assert.equal(await banner.innerText(), queueError);
+      await page.locator('[data-surface="single"]').click();
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -1942,6 +2051,7 @@ async function main() {
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
     await checkQueueStatus(browser, url);
+    await checkSingleRecovery(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

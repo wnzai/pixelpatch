@@ -320,8 +320,8 @@
   }
 
   function renderToast() {
-    const { message, owner } = state.toast;
-    if (owner !== batch && owner !== standalone) {
+    const { message, trigger } = state.toast;
+    if (!trigger) {
       els.toast.textContent = message();
       return;
     }
@@ -332,6 +332,7 @@
     compact.setAttribute("aria-hidden", "true");
     compact.textContent = t("Download requested");
     els.toast.replaceChildren(detail, compact);
+    if (state.toast.positioning) positionDownloadToast(state.toast);
   }
 
   function positionDownloadToast(toast) {
@@ -347,17 +348,20 @@
     const box = els.toast.getBoundingClientRect();
     const x = Math.max(left, Math.min(box.left - toast.x, right - box.width));
     const base = box.top - toast.y;
-    let y = Math.max(top, Math.min(base, bottom - box.height));
-    const control = toast.trigger || document.activeElement;
-    if (control?.isConnected) {
-      const rect = control.getBoundingClientRect();
-      // Leave space for the 2px outline, its 2px offset and rounding.
-      const gap = 6;
-      if (x < rect.right + gap && x + box.width > rect.left - gap &&
-          y < rect.bottom + gap && y + box.height > rect.top - gap) {
-        y = rect.top - gap - box.height >= top ? top : bottom - box.height;
-      }
+    const preferred = Math.max(top, Math.min(base, bottom - box.height));
+    // Keep the download control clear even when focus moves during the request.
+    // Leave space for the 2px outline, its 2px offset and rounding.
+    const gap = 6;
+    const controls = [toast.trigger, document.activeElement]
+      .filter(el => el?.isConnected && el !== document.body && el !== document.documentElement)
+      .map(el => el.getBoundingClientRect())
+      .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
+    const candidates = [preferred, top, bottom - box.height];
+    for (const rect of controls) {
+      candidates.push(rect.bottom + gap, rect.top - gap - box.height);
     }
+    const y = candidates.find(pos => pos >= top && pos + box.height <= bottom &&
+      controls.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap)) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;
     if (toast.x !== dx || toast.y !== dy) {
@@ -371,10 +375,7 @@
     toast.positioning = new AbortController();
     const options = { signal: toast.positioning.signal };
     const update = () => positionDownloadToast(toast);
-    window.addEventListener("focusin", event => {
-      toast.trigger = event.target;
-      update();
-    }, options);
+    window.addEventListener("focusin", update, options);
     window.addEventListener("scroll", update, { ...options, capture: true });
     window.addEventListener("resize", update, options);
     window.visualViewport.addEventListener("resize", update, options);
@@ -388,7 +389,7 @@
     state.toast = toast;
     renderToast();
     els.toast.classList.remove("hidden");
-    if (owner === batch || owner === standalone) trackDownloadToast(toast);
+    if (trigger) trackDownloadToast(toast);
     toast.timer = setTimeout(() => {
       if (state.toast === toast) clearToast();
     }, 2400);
@@ -2121,7 +2122,7 @@
       logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
       if (state.sourceUrl === source) {
         if (previousError && state.error === previousError && previousError === exportError) clearError();
-        if (!state.toast || state.toast === previousToast) showDownloadRequest(name);
+        if (!state.toast || state.toast === previousToast) showDownloadRequest(name, null, els.exportBtn);
       }
     } catch (err) {
       if (state.sourceUrl === source && state.error === previousError &&

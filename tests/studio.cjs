@@ -2183,22 +2183,24 @@ async function checkBatchDownloadNames(browser, url) {
         viewport: {width: chinese ? 320 : 390, height: 844},
       });
       try {
-        await page.addInitScript(() => {
+        // Firefox can navigate to the downloaded WebP without a download
+        // event. Read the requested blob before the app revokes its URL.
+        const firefoxWebp = format === "webp" && browser.browserType().name() === "firefox";
+        await page.addInitScript(intercept => {
           window.links = [];
           document.addEventListener("click", event => {
-            if (event.target.download) window.links.push(event.target.download);
+            if (!event.target.download) return;
+            window.links.push(event.target.download);
+            if (intercept) {
+              event.preventDefault();
+              window.downloadBytes = fetch(event.target.href).then(response => response.arrayBuffer())
+                .then(bytes => Array.from(new Uint8Array(bytes)));
+            }
           }, true);
-        });
-        // Firefox saves WebP without a download event and leaves a pending
-        // navigation. Start a fresh document for the next file selection.
-        const diskOnly = format === "webp" && browser.browserType().name() === "firefox";
-        const open = async () => {
-          if (diskOnly) await page.goto("about:blank");
-          await page.goto(url + (chinese ? "?theme=dark" : "?theme=light"));
-          await page.locator("#exportFormat").selectOption(format);
-          await page.locator('[data-surface="batch"]').click();
-        };
-        await open();
+        }, firefoxWebp);
+        await page.goto(url + (chinese ? "?theme=dark" : "?theme=light"));
+        await page.locator("#exportFormat").selectOption(format);
+        await page.locator('[data-surface="batch"]').click();
         const picker = page.locator("#batchFilesInput");
         const buttons = page.locator("#batchItemList button");
         const toast = page.locator("#toast");
@@ -2215,10 +2217,7 @@ async function checkBatchDownloadNames(browser, url) {
           name: stem(letter) + ".png", mimeType: "image/png", buffer: Buffer.from(inputs[i], "base64"),
         }));
         const submit = async selection => {
-          if (selection) {
-            if (diskOnly && await page.evaluate(() => window.links.length)) await open();
-            await picker.setInputFiles(selection);
-          }
+          if (selection) await picker.setInputFiles(selection);
           assert.ok(await toast.isHidden());
           const response = page.waitForResponse("**/api/batch");
           await page.locator("#runWebBatchBtn").tap();
@@ -2227,30 +2226,16 @@ async function checkBatchDownloadNames(browser, url) {
           return items;
         };
         const download = async (index, item) => {
-          const pending = diskOnly ? null : page.waitForEvent("download");
+          const pending = firefoxWebp ? null : page.waitForEvent("download");
           const count = await page.evaluate(() => window.links.length);
-          if (diskOnly) {
-            const point = await page.evaluate(i => {
-              const element = document.querySelectorAll("#batchItemList button")[i];
-              element.scrollIntoView({block: "center"});
-              const box = element.getBoundingClientRect();
-              return [box.x + box.width / 2, box.y + box.height / 2];
-            }, index);
-            await page.mouse.click(...point);
-          } else {
-            await buttons.nth(index).tap();
-          }
+          await buttons.nth(index).tap();
           const file = pending && await pending;
           await page.waitForFunction(before => window.links.length === before + 1, count);
           const name = await page.evaluate(() => window.links.at(-1));
-          const bytes = Buffer.from(item.image_base64, "base64");
-          if (file) {
-            assert.equal(file.suggestedFilename().normalize("NFC"), name.normalize("NFC"));
-            assert.deepEqual(fs.readFileSync(await file.path()), bytes);
-          }
-          const notice = diskOnly ? await page.evaluate(() => document.querySelector("#toast").textContent)
-            : await toast.ariaSnapshot();
-          assert.ok(notice.includes(name));
+          if (file) assert.equal(file.suggestedFilename().normalize("NFC"), name.normalize("NFC"));
+          const bytes = file ? fs.readFileSync(await file.path()) : Buffer.from(await page.evaluate(() => window.downloadBytes));
+          assert.deepEqual(bytes, Buffer.from(item.image_base64, "base64"));
+          assert.ok((await toast.ariaSnapshot()).includes(name));
           assert.ok(Buffer.byteLength(name) <= (format === "webp" ? 250 : 252));
           assert.ok(name.endsWith("-pixelpatch." + ext));
           return {name, bytes};
@@ -2273,13 +2258,13 @@ async function checkBatchDownloadNames(browser, url) {
           for (const file of order) fs.writeFileSync(path.join(folder, file.name), file.bytes, {flag: "wx"});
           for (const file of order) assert.deepEqual(fs.readFileSync(path.join(folder, file.name)), file.bytes);
         }
-        const old = diskOnly ? null : await buttons.first().elementHandle();
+        const old = await buttons.first().elementHandle();
         const mixed = {...files[0], name: "独立 A.01 (收).png"};
         const items = await submit([files[0], {...files[0], buffer: Buffer.from("bad")}, files[1], mixed]);
         assert.equal(items[1].ok, false);
         assert.equal(await buttons.count(), 3);
-        if (old) await old.evaluate(button => button.click());
-        assert.equal(await page.evaluate(() => window.links.length), diskOnly ? 0 : 2);
+        await old.evaluate(button => button.click());
+        assert.equal(await page.evaluate(() => window.links.length), 2);
         assert.ok(await toast.isHidden());
         for (const [i, index] of [0, 2].entries()) {
           const result = await download(i, items[index]);

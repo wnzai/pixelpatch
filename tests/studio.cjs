@@ -525,20 +525,23 @@ async function checkBatchResults(browser, url, binary) {
     assert.ok(await zip.isEnabled());
     assert.equal(await zip.innerText(), `Download current batch ZIP (${successful.length} image${successful.length === 1 ? "" : "s"})`);
     assert.match(await zipInfo.innerText(), new RegExp(`Failed: ${data.failed}`));
+    return checkArchive(zip, "pixelpatch-batch.zip", successful, keyboard);
+  };
+  const checkArchive = async (button, filename, successful, keyboard = false) => {
     const links = await page.evaluate(() => window.downloadLinks.length);
     const before = requests;
     const file = page.waitForEvent("download");
     if (keyboard) {
-      await zip.focus();
+      await button.focus();
       await page.keyboard.press("Enter");
     } else {
-      await zip.click();
+      await button.click();
     }
     const archive = await file;
-    assert.equal(archive.suggestedFilename(), "pixelpatch-batch.zip");
+    assert.equal(archive.suggestedFilename(), filename);
     assert.equal(requests, before);
-    assert.deepEqual(await page.evaluate(start => window.downloadLinks.slice(start), links), ["pixelpatch-batch.zip"]);
-    assert.match(await el("toast").innerText(), /Download requested for pixelpatch-batch.zip.*Check/);
+    assert.deepEqual(await page.evaluate(start => window.downloadLinks.slice(start), links), [filename]);
+    assert.ok((await el("toast").innerText()).includes(filename));
     // Use an independent ZIP reader to verify CRC, UTF-8, entry order and bytes.
     const entries = JSON.parse(execFileSync("python3", ["-c", `
 import hashlib, json, pathlib, re, stat, subprocess, sys, tempfile, unicodedata, zipfile
@@ -627,9 +630,12 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
       } catch (err) {
         blocked = err.message === "Invalid ZIP size";
       }
-      return [batchZip.size(items), batchZip.size(oversized), blocked];
+      const plan = batchZip.plan(oversized);
+      const large = {ok: true, report: {after: {bytes: bytes * 16 + 1}}, image_base64: "AAAA".repeat(Math.floor(bytes * 16 / 3)) + "AAA="};
+      return [plan.parts.map(p => p.bytes), plan.parts[1].indices, blocked,
+        batchZip.plan([large, extra]).oversized];
     });
-    assert.deepEqual(limitCheck, [64 * 1024 * 1024, 64 * 1024 * 1024 + 1, true]);
+    assert.deepEqual(limitCheck, [[64 * 1024 * 1024, 1], [16], true, [0]]);
     const sample = await (await page.request.get(url + "/api/sample")).body();
     const good = {name: "good.png", mimeType: "image/png", buffer: sample};
     const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
@@ -941,6 +947,68 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await el("clearTabDraft").click();
     assert.equal(await stored(), null);
     assert.equal(await editor.inputValue(), " \n审计期间编辑\t ");
+    // Exercise the same browser code with a small cap and real image bytes.
+    const cap = first.items[2].report.after.bytes + first.items[3].report.after.bytes;
+    const script = await (await page.request.get(url + "/assets/app.js")).text();
+    const scaled = script.replace("const limit = 64 * 1024 * 1024;", `const limit = ${cap};`);
+    assert.notEqual(scaled, script);
+    await page.route("**/assets/app.js", route => route.fulfill({
+      contentType: "application/javascript", body: scaled,
+    }), {times: 1});
+    await page.reload();
+    await page.locator('[data-surface="batch"]').click();
+    await page.setViewportSize({width: 320, height: 740});
+    await page.evaluate(() => {
+      window.builtZips = [];
+      const create = batchZip.create;
+      batchZip.create = (items, indices) => {
+        window.builtZips.push(indices);
+        return create(items, indices);
+      };
+    });
+    const parts = el("batchZipParts").getByRole("button");
+    await select([files[2], bad, files[3], {...files[4], name: "春天.png"}, good]);
+    const split = await submit();
+    assert.ok(split.items[4].report.after.bytes > cap);
+    assert.ok(await zip.isHidden());
+    assert.deepEqual(await parts.allTextContents(), [
+      "Download ZIP 1/2 · #1–#3 · 2 images", "Download ZIP 2/2 · #4 · 1 image",
+    ]);
+    assert.match(await zipInfo.innerText(), /Failed: 1.*bad.png.*Download individually: #5 good.png/s);
+    await page.locator('[data-batch-filter="attention"]').click();
+    await toggle();
+    assert.match(await zipInfo.innerText(), /处理失败 1 张.*逐张下载.*#5 good.png/s);
+    assert.match(await parts.first().innerText(), /下载 ZIP 1\/2.*2 张/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await toggle();
+    await page.context().setOffline(true);
+    assert.deepEqual(await page.evaluate(() => window.builtZips), []);
+    const tail = await checkArchive(parts.last(), "pixelpatch-batch-2-of-2.zip", [split.items[3]], true);
+    assert.deepEqual(await page.evaluate(() => window.builtZips), [[3]]);
+    assert.ok(await parts.last().evaluate(button => button === document.activeElement));
+    const head = await checkArchive(parts.first(), "pixelpatch-batch-1-of-2.zip", [split.items[0], split.items[2]]);
+    assert.deepEqual(await page.evaluate(() => window.builtZips), [[3], [0, 2]]);
+    await page.context().setOffline(false);
+    assert.deepEqual([...head, ...tail], ["01-春天-pixelpatch.png", "03-春天-pixelpatch.png", "04-春天-pixelpatch.png"]);
+    const stale = await parts.first().elementHandle();
+    await select([good]);
+    assert.equal(await parts.count(), 0);
+    assert.ok(await el("toast").isHidden());
+    await submit();
+    assert.ok(await zip.isDisabled());
+    assert.match(await zipInfo.innerText(), /Download individually/);
+    await page.locator('[data-batch-filter="all"]').click();
+    const individual = page.waitForEvent("download");
+    await el("batchItemList").getByRole("button").click();
+    assert.equal((await individual).suggestedFilename(), "good-pixelpatch.png");
+    await select([files[2], good]);
+    await submit();
+    assert.ok(await zip.isEnabled());
+    assert.match(await zip.innerText(), /1 image/);
+    const links = await page.evaluate(() => window.downloadLinks.length);
+    await stale.evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => window.downloadLinks.length), links);
+    console.log("Split ZIPs, oversized images, offline clicks and stale controls passed");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();

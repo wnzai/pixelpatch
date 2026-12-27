@@ -171,9 +171,11 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 
 In **Local Multi-File Batch** or **Standalone File Audit**, open **Review files** to inspect the selection in order. Each row shows the original position, name and size. Removing a queued file brings in the next waiting file. Restore puts a file back in its original position.
 
-Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** once to request one archive of all successfully processed images in that run. The count includes images hidden by filters and images with audit warnings or failures. Studio lists processing failures separately. The ZIP excludes those files, waiting files, the contact sheet and audit JSON.
+Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. ZIPs exclude those files, waiting files, the contact sheet and audit JSON.
 
-Studio builds the ZIP offline from the existing output bytes without re-encoding or uploading. Flat UTF-8 filenames start with the position in the batch to distinguish duplicates. If all files fail, the ZIP button is disabled. If the combined images exceed 64 MiB, download them individually.
+Each ZIP holds up to 64 MiB of image data. For larger batches, Studio groups images in their original order and shows each archive's number, image count and range of batch positions. Click each ZIP you need separately. Each archive opens independently. Studio lists images larger than 64 MiB for individual download and packs the remaining images. The ZIP button is disabled when no image qualifies.
+
+Studio builds only the requested ZIP offline from existing output bytes without re-encoding or uploading. Flat UTF-8 filenames start with the original position in the batch to distinguish duplicates across archives.
 
 Check your browser's downloads before clearing results. Studio can request a download, but only the browser can confirm it was saved. Choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. Changing the current files or starting another request clears the previous results and disables their download controls.
 

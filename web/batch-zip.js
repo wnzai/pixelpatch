@@ -6,15 +6,15 @@ const batchZip = (() => {
     ["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"],
   ]);
 
-  function entryName(item, index) {
+  function entryName(item, position) {
     const extension = extensions.get(item.mime_type);
     if (!extension) throw new Error("Unknown image type");
     // Server output names are ASCII-only. Preserve the original Unicode stem
-    // and use the batch position to avoid collisions even on case-folding disks.
+    // and use the original selection position across all batches and parts.
     const stem = item.filename.normalize("NFKC").replace(/\.[^.]*$/u, "")
       .replace(/[^\p{L}\p{M}\p{N}_-]+/gu, "_");
     const label = Array.from(stem).slice(0, 48).join("") || "image";
-    const number = String(index + 1).padStart(2, "0");
+    const number = String(position).padStart(2, "0");
     return new TextEncoder().encode(`${number}-${label}-pixelpatch.${extension}`);
   }
 
@@ -73,7 +73,7 @@ const batchZip = (() => {
     return {bytes, crc: crc ^ 0xffffffff};
   }
 
-  function create(items, indices = items.map((_, index) => index)) {
+  function create(items, indices = items.map((_, index) => index), positions = null) {
     const total = indices.reduce((sum, index) => {
       const item = items[index];
       return item.ok ? sum + imageSize(item) : sum;
@@ -86,7 +86,7 @@ const batchZip = (() => {
     indices.forEach(index => {
       const item = items[index];
       if (!item.ok) return;
-      const name = entryName(item, index);
+      const name = entryName(item, positions ? positions[index] : index + 1);
       const {bytes, crc} = decode(item);
       // Stored ZIP entry, UTF-8 name, fixed DOS date (1980-01-01).
       const local = new DataView(new ArrayBuffer(30 + name.length));

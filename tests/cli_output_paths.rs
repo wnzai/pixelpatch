@@ -1498,3 +1498,122 @@ fn verified_resume_explains_equal_length_and_encoding_only_mismatches() {
     assert_eq!(fs::read(&a).unwrap(), original_a);
     assert_eq!(fs::read(&b).unwrap(), first);
 }
+
+#[test]
+fn recursive_batch_distinguishes_written_and_skipped_identical_covers() {
+    for (kept, added) in [("a", "b"), ("b", "a")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let image = generate_sample_png_bytes(96, 72).unwrap();
+        for name in ["a", "b"] {
+            fs::create_dir_all(root.join("src").join(name)).unwrap();
+            fs::write(root.join(format!("src/{name}/cover.png")), &image).unwrap();
+        }
+        fs::create_dir_all(root.join("out").join(kept)).unwrap();
+        fs::write(root.join(format!("out/{kept}/cover.png")), &image).unwrap();
+        let before = snapshot(root);
+        let command = "batch -i src -o out --recursive";
+        let text = succeed(root, command).replace('\\', "/");
+        assert!(
+            text.contains(&format!("[PASS] [skipped] {kept}/cover.png")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("[PASS] [written] {added}/cover.png")),
+            "{text}"
+        );
+        let after = snapshot(root);
+        for (path, entry) in before {
+            assert_eq!(after[&path], entry);
+        }
+        let retry = succeed(root, command).replace('\\', "/");
+        assert_eq!(retry.matches("[PASS] [skipped]").count(), 2);
+        assert_eq!(snapshot(root), after);
+    }
+}
+
+#[test]
+fn batch_delivery_status_is_independent_of_quality_and_strict_rollback() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --verify-existing";
+    let gate = run(root, &format!("{base} --min-width 4000 --fail-on fail"));
+    assert_eq!(gate.status.code(), Some(1));
+    let text = String::from_utf8(gate.stdout).unwrap();
+    assert!(text.contains("[FAIL] [written] a.png"), "{text}");
+    assert!(text.contains("[FAIL] [written] b.png"), "{text}");
+    assert!(root.join("out/a.png").exists() && root.join("out/b.png").exists());
+
+    let old = fs::read(root.join("out/b.png")).unwrap();
+    fs::remove_file(root.join("out/a.png")).unwrap();
+    fs::write(root.join("src/c.png"), b"broken").unwrap();
+    let before = snapshot(root);
+    let aborted = run(root, base);
+    assert_eq!(aborted.status.code(), Some(1));
+    let text = String::from_utf8(aborted.stdout).unwrap();
+    assert!(text.contains("[FAIL] [not published] a.png"), "{text}");
+    assert!(text.contains("[PASS] [verified] b.png"), "{text}");
+    assert!(text.contains("[FAIL] [not published] c.png"), "{text}");
+    assert!(!text.contains("[written]"));
+    let errors = String::from_utf8(aborted.stderr).unwrap();
+    assert_eq!(errors.matches("Not published because").count(), 1);
+    assert_eq!(errors.matches("not a recognized image").count(), 1);
+    assert_eq!(snapshot(root), before);
+
+    fs::remove_file(root.join("src/c.png")).unwrap();
+    let resumed = succeed(root, base);
+    assert!(resumed.contains("[PASS] [written] a.png"));
+    assert!(resumed.contains("[PASS] [verified] b.png"));
+    assert_eq!(fs::read(root.join("out/b.png")).unwrap(), old);
+    fs::write(root.join("out/a.png"), b"broken").unwrap();
+    let existing = succeed(root, "batch -i src -o out");
+    assert!(existing.contains("[FAIL] [skipped] a.png"));
+    assert!(existing.contains("cannot decode existing output"));
+    assert_eq!(fs::read(root.join("out/a.png")).unwrap(), b"broken");
+}
+
+#[test]
+fn batch_preserves_every_processing_error_and_json_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for i in 0..128 {
+        let folder = root.join(format!("src/{i:03}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("cover.png"), b"bad").unwrap();
+    }
+    let before = snapshot(root);
+    let command = "batch -i src -o out --recursive";
+    let human = run(root, command);
+    assert_eq!(human.status.code(), Some(1));
+    let text = String::from_utf8(human.stdout).unwrap().replace('\\', "/");
+    let errors = String::from_utf8(human.stderr).unwrap().replace('\\', "/");
+    assert_eq!(text.matches("[FAIL] [not written]").count(), 128);
+    assert_eq!(errors.matches("not a recognized image").count(), 128);
+    assert!(!text.contains("not a recognized image"));
+    for i in 0..128 {
+        assert_eq!(errors.matches(&format!("src/{i:03}/cover.png")).count(), 1);
+        assert!(text.contains(&format!("[not written] {i:03}/cover.png")));
+    }
+    let json = run(root, &format!("{command} --json"));
+    assert_eq!(json.status.code(), Some(1));
+    let stderr = String::from_utf8(json.stderr).unwrap().replace('\\', "/");
+    assert_eq!(
+        stderr.trim(),
+        "error: batch completed with 128 failed file(s), first failure: src/000/cover.png -> out/000/cover.png"
+    );
+    let data: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(data["failed"], 128);
+    assert_eq!(data["succeeded"], 0);
+    for item in data["items"].as_array().unwrap() {
+        assert!(
+            item["error"]
+                .as_str()
+                .unwrap()
+                .contains("not a recognized image")
+        );
+    }
+    let after = snapshot(root);
+    for (path, entry) in before {
+        assert_eq!(after[&path], entry);
+    }
+}

@@ -312,12 +312,12 @@ pub fn encode_image(img: &RgbaImage, options: EncodeOptions) -> Result<(Vec<u8>,
 }
 
 fn encode_image_to_budget(
-    img: &RgbaImage,
+    img: RgbaImage,
     options: EncodeOptions,
 ) -> Result<(Vec<u8>, RgbaImage, bool)> {
     let Some(max_bytes) = options.target_max_bytes else {
-        let (buf, preserved) = encode_image(img, options)?;
-        return Ok((buf, img.clone(), preserved));
+        let (buf, preserved) = encode_image(&img, options)?;
+        return Ok((buf, img, preserved));
     };
 
     if max_bytes == 0 {
@@ -333,14 +333,14 @@ fn encode_image_to_budget(
         target_max_bytes: None,
     };
 
-    let (initial_buf, preserved) = encode_image(img, base_opts)?;
+    let (initial_buf, preserved) = encode_image(&img, base_opts)?;
     if initial_buf.len() <= max_bytes {
-        return Ok((initial_buf, img.clone(), preserved));
+        return Ok((initial_buf, img, preserved));
     }
 
     let jpeg = options.format == OutputFormat::Jpeg;
-    if jpeg && let Some(buf) = fit_jpeg_quality(img, base_opts.jpeg_quality, 20, max_bytes)? {
-        return Ok((buf, img.clone(), false));
+    if jpeg && let Some(buf) = fit_jpeg_quality(&img, base_opts.jpeg_quality, 20, max_bytes)? {
+        return Ok((buf, img, false));
     }
 
     // Keep reducing until the budget is met or even a single pixel cannot fit.
@@ -355,7 +355,7 @@ fn encode_image_to_budget(
             continue;
         }
         previous = (nw, nh);
-        let scaled = image::imageops::resize(img, nw, nh, FilterType::Lanczos3);
+        let scaled = image::imageops::resize(&img, nw, nh, FilterType::Lanczos3);
         if jpeg {
             if let Some(buf) = fit_jpeg_quality(&scaled, base_opts.jpeg_quality, 10, max_bytes)? {
                 return Ok((buf, scaled, false));
@@ -469,7 +469,7 @@ pub fn process_bytes(
     {
         (input_bytes.to_vec(), after_img, true, false)
     } else {
-        let (buf, encoded_img, preserved_alpha) = encode_image_to_budget(&after_img, options)?;
+        let (buf, encoded_img, preserved_alpha) = encode_image_to_budget(after_img, options)?;
         let (enc_w, enc_h) = encoded_img.dimensions();
         if after_w > 0 && after_h > 0 && (enc_w != after_w || enc_h != after_h) {
             scale_x *= enc_w as f64 / after_w as f64;
@@ -1300,4 +1300,28 @@ fn clamp_u8(v: f32) -> u8 {
 
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn png_encoding_reuses_rgba_buffer_when_no_resize_is_needed() {
+        let image = crate::fixture::generate_alpha_fixture(64, 48);
+        let (expected, _) = encode_image(&image, EncodeOptions::default()).unwrap();
+        for target_max_bytes in [None, Some(expected.len())] {
+            let input = image.clone();
+            let pixels = input.as_raw().as_ptr();
+            let options = EncodeOptions {
+                target_max_bytes,
+                ..EncodeOptions::default()
+            };
+            let (bytes, output, preserved) = encode_image_to_budget(input, options).unwrap();
+            assert_eq!(output.as_raw().as_ptr(), pixels);
+            assert_eq!(output, image);
+            assert_eq!(bytes, expected);
+            assert!(preserved);
+        }
+    }
 }

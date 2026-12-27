@@ -17,7 +17,9 @@ use crate::audit::{
     AuditPolicy, AuditProfile, AuditSummary, audit_encoded_bytes, audit_failed_item,
     audit_processed_item_with_bytes, builtin_audit_profiles, find_audit_profile, summarize_audit,
 };
-use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use crate::contact_sheet::{
+    ContactSheetOptions, build_contact_sheet_from_tiles, prepare_contact_sheet_tile,
+};
 use crate::export_pack::{
     ExportPackSummary, ExportTemplate, ExportVariantSummary, builtin_export_templates,
     find_export_template, render_export_pack_with_audit,
@@ -651,7 +653,7 @@ struct WebBatchResponse {
 
 async fn batch_handler(mut multipart: Multipart) -> Response {
     let started = Instant::now();
-    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut uploads = Vec::new();
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
     let mut quality_raw: Option<String> = None;
@@ -674,7 +676,12 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                 }
                 let fname = field.file_name().unwrap_or("image.png").to_string();
                 match field.bytes().await {
-                    Ok(data) => uploads.push((fname, data.to_vec())),
+                    Ok(data) => {
+                        // Multipart buffers may have grown well beyond the file length.
+                        let mut bytes = Vec::from(data);
+                        bytes.shrink_to_fit();
+                        uploads.push((fname, bytes));
+                    }
                     Err(e) => {
                         return multipart_error_response(
                             e,
@@ -741,7 +748,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
     let batch_res = run_pixel_job(move || {
         let mut items = Vec::with_capacity(uploads.len());
         let mut audit_items = Vec::with_capacity(uploads.len());
-        let mut sheet_images = Vec::new();
+        let mut sheet_tiles = Vec::new();
         let mut succeeded = 0usize;
         let mut failed = 0usize;
         let mut total_before = 0usize;
@@ -781,7 +788,11 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                         &processed.report,
                         &policy,
                     ));
-                    sheet_images.push(processed.image);
+                    // Release full-resolution pixels before processing the next upload.
+                    sheet_tiles.push(prepare_contact_sheet_tile(
+                        &processed.image,
+                        ContactSheetOptions::BATCH_TILE_SIZE,
+                    ));
                     items.push(WebBatchItem {
                         filename: fname,
                         output_filename,
@@ -816,10 +827,10 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
             }
         }
 
-        let contact_sheet_base64 = if !sheet_images.is_empty() {
-            build_contact_sheet(
-                &sheet_images,
-                &ContactSheetOptions::for_batch(sheet_images.len()),
+        let contact_sheet_base64 = if !sheet_tiles.is_empty() {
+            build_contact_sheet_from_tiles(
+                &sheet_tiles,
+                &ContactSheetOptions::for_batch(sheet_tiles.len()),
             )
             .ok()
             .map(|s| base64::engine::general_purpose::STANDARD.encode(&s.encoded_png))

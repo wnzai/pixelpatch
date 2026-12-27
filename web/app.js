@@ -403,6 +403,42 @@
     return /(^|: )(Failed to fetch|Load failed|NetworkError when attempting to fetch)/i.test(String(msg || ""));
   }
 
+  class SingleTransferError extends Error {
+    constructor(action, interrupted) {
+      const key = interrupted
+        ? "The response was interrupted. Keep this page open. {0}"
+        : "Lost connection to PixelPatch. Keep this page open. Restart the server at the same address. {0}";
+      super(key);
+      this.recovery = message(key, () => t(action));
+    }
+  }
+
+  async function singleRequest(url, options, action) {
+    let response;
+    try {
+      response = await fetch(url, options);
+    } catch (err) {
+      if (err instanceof TypeError && isNetworkFailure(err.message)) throw new SingleTransferError(action, false);
+      throw err;
+    }
+    try {
+      if (url === "/api/export" && response.ok) return await response.blob();
+      const data = url === "/api/export" ? await response.json().catch(() => ({})) : await response.json();
+      if (!response.ok) {
+        const fallback = url === "/api/recipe/validate" ? "Invalid recipe JSON"
+          : url === "/api/export" ? "Export failed" : "Processing failed";
+        throw new Error(data.error || fallback);
+      }
+      return data;
+    } catch (err) {
+      if (response.ok && (err instanceof TypeError || err.name === "NetworkError" ||
+          /Content-Length header of network response exceeds response body/i.test(err.message))) {
+        throw new SingleTransferError(action, true);
+      }
+      throw err;
+    }
+  }
+
   function errorText(raw, checkConnection = true) {
     if (checkConnection && isNetworkFailure(raw)) return t(SERVER_GONE_MESSAGE);
     const crop = raw.match(/^invalid crop rectangle \((\d+), (\d+), (\d+)x(\d+)\) for (\d+)x(\d+) image$/);
@@ -946,7 +982,7 @@
         try {
           await processRecipe(suggestion.recipe);
         } catch (err) {
-          if (revision === state.processSeq && suggestion === state.pendingSuggestion) showError(err.message);
+          if (revision === state.processSeq && suggestion === state.pendingSuggestion) showError(err.recovery || err.message);
           return;
         }
         if (revision !== state.processSeq || suggestion !== state.pendingSuggestion) return;
@@ -1152,14 +1188,13 @@
     clearToast();
     try {
       const text = file ? await file.text() : input;
-      const res = await fetch("/api/recipe/validate", {
+      const action = file ? "Choose the recipe file again." : "Retry Validate & Apply JSON.";
+      const data = await singleRequest("/api/recipe/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: text,
-      });
-      const data = await res.json();
+      }, action);
       if (!current()) return;
-      if (!res.ok) throw new Error(data.error || "Invalid recipe JSON");
 
       // Schema validation cannot check a crop against the image produced by
       // preceding operations. Use the actual Rust result as the preview and
@@ -1168,14 +1203,18 @@
       if (!state.sourceBlob && hasPixelCrop(recipe)) {
         throw new Error("Load an image before applying a pixel crop.");
       }
-      const preview = state.sourceBlob ? await processRecipe(recipe) : null;
+      const preview = state.sourceBlob ? await processRecipe(recipe, undefined, state, action) : null;
       if (!current()) return;
       cancelProcess();
       commitRecipe(recipe, file ? message("Loaded: {0}", file.name) : message("Applied Custom JSON"));
-      if (preview) displayPreview(preview);
+      if (preview) displayPreview(preview, null);
       showToast(file ? message("Loaded recipe {0}", file.name) : message("Validated & applied JSON recipe"));
     } catch (err) {
-      if (!current()) return;
+      if (!current() || state.error) return;
+      if (err instanceof SingleTransferError) {
+        showError(err.recovery);
+        return;
+      }
       const detail = () => errorText(err.message);
       showError(file ? message("Failed to load recipe {0}: {1}", file.name, detail)
         : message("Recipe JSON error: {0}", detail));
@@ -1428,7 +1467,7 @@
       if (toastMessage) showToast(toastMessage);
       return true;
     } catch (err) {
-      if (!request.signal.aborted) showError(err.message);
+      if (!request.signal.aborted) showError(err.recovery || err.message);
       return false;
     } finally {
       if (state.sourceRequest === request) state.sourceRequest = null;
@@ -1491,12 +1530,12 @@
 
   async function previewSource(source, recipe, signal) {
     try {
-      return { preview: await processRecipe(recipe, signal, source) };
+      return { preview: await processRecipe(recipe, signal, source, "Open the image again.") };
     } catch (err) {
       // Only image-dependent recipe errors warrant a retry with the original.
       if (signal.aborted || !/^invalid (crop rectangle |resize target:)/.test(err.message)) throw err;
       return {
-        preview: await processRecipe(initialRecipe(), signal, source),
+        preview: await processRecipe(initialRecipe(), signal, source, "Open the image again."),
         incompatibility: err.message,
       };
     }
@@ -1920,7 +1959,7 @@
     state.debounceTimer = setTimeout(runProcess, delay);
   }
 
-  async function processRecipe(recipe, signal, source = state) {
+  async function processRecipe(recipe, signal, source = state, action = "Adjust an export setting to retry the preview.") {
     const { quality, targetKb } = getValidatedCompressionParams();
     const form = new FormData();
     form.append("image", source.sourceBlob, source.sourceFilename);
@@ -1929,14 +1968,11 @@
     form.append("quality", String(quality));
     if (targetKb !== null) form.append("target_kb", String(targetKb));
 
-    const res = await fetch("/api/process", { method: "POST", body: form, signal });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Processing failed");
-    return data;
+    return singleRequest("/api/process", { method: "POST", body: form, signal }, action);
   }
 
-  function displayPreview(data) {
-    clearError();
+  function displayPreview(data, previousError = state.error) {
+    if (state.error === previousError && previousError !== batch.error && previousError !== exportError) clearError();
     els.afterImg.src = `data:${data.mime_type};base64,${data.image_base64}`;
     state.lastReport = data.report;
     renderReport(data.report);
@@ -1952,6 +1988,7 @@
     const controller = new AbortController();
     state.processAbortController = controller;
     const seq = state.processSeq;
+    const previousError = state.error;
     try {
       const data = await processRecipe(state.pendingEdit?.recipe || state.recipe, controller.signal);
       if (seq !== state.processSeq) return;
@@ -1960,7 +1997,7 @@
         state.pendingEdit = null;
         commitRecipe(recipe, label);
       }
-      displayPreview(data);
+      displayPreview(data, previousError);
     } catch (err) {
       if (err.name === "AbortError" || seq !== state.processSeq) return;
       if (state.pendingEdit) {
@@ -1970,7 +2007,7 @@
       }
       state.processStatus = "ERROR";
       renderProcessStatus();
-      showError(err.message);
+      if (state.error === previousError) showError(err.recovery || err.message);
     } finally {
       if (state.processAbortController === controller) {
         state.processAbortController = null;
@@ -2052,12 +2089,18 @@
     }
   }
 
+  let exportError = null;
+
   async function exportImage() {
     if (!state.sourceBlob || els.exportBtn.disabled) return;
     setBusy(els.exportBtn, "Export", "Exporting...");
 
     const filename = state.sourceName;
     const source = state.sourceUrl;
+    const previousError = state.error;
+    const previousToast = state.toast;
+    const revision = state.processSeq;
+    const importSeq = state.importSeq;
     const format = els.exportFormat.value;
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
@@ -2071,19 +2114,21 @@
       }
       form.append("filename", filename);
 
-      const res = await fetch("/api/export", { method: "POST", body: form });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.error || "Export failed");
-      }
-      const blob = await res.blob();
+      const blob = await singleRequest("/api/export", { method: "POST", body: form }, "Retry Export. Only the applied recipe is used.");
       const ext = format === "jpeg" ? "jpg" : format;
       const name = `${filename}-pixelpatch.${ext}`;
       requestDownload(blob, name);
       logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
-      if (state.sourceUrl === source) showDownloadRequest(name);
+      if (state.sourceUrl === source) {
+        if (previousError && state.error === previousError && previousError === exportError) clearError();
+        if (!state.toast || state.toast === previousToast) showDownloadRequest(name);
+      }
     } catch (err) {
-      if (state.sourceUrl === source) showError(err.message);
+      if (state.sourceUrl === source && state.error === previousError &&
+          revision === state.processSeq && importSeq === state.importSeq) {
+        showError(err.recovery || err.message);
+        exportError = state.error;
+      }
     } finally {
       setBusy(els.exportBtn, "Export");
     }

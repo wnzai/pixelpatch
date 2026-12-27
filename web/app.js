@@ -431,7 +431,8 @@
       }
       return data;
     } catch (err) {
-      if (response.ok && (err instanceof TypeError || err.name === "NetworkError")) {
+      if (response.ok && (err instanceof TypeError || err.name === "NetworkError" ||
+          /Content-Length header of network response exceeds response body/i.test(err.message))) {
         throw new SingleTransferError(action, true);
       }
       throw err;
@@ -1971,7 +1972,7 @@
   }
 
   function displayPreview(data, previousError = state.error) {
-    if (state.error === previousError && previousError !== batch.error) clearError();
+    if (state.error === previousError && previousError !== batch.error && previousError !== exportError) clearError();
     els.afterImg.src = `data:${data.mime_type};base64,${data.image_base64}`;
     state.lastReport = data.report;
     renderReport(data.report);

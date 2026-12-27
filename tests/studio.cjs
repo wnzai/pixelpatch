@@ -852,7 +852,10 @@ async function checkSingleRecovery(browser, url) {
           window.fetch = request;
           const response = await request(...args);
           const method = endpoint === "export" ? "blob" : "json";
-          response[method] = async () => { throw new TypeError("Load failed"); };
+          response[method] = async () => {
+            if (endpoint === "recipe/validate") throw new Error("Content-Length header of network response exceeds response Body.");
+            throw new TypeError("Load failed");
+          };
           return response;
         };
       }, endpoint);
@@ -872,6 +875,16 @@ async function checkSingleRecovery(browser, url) {
     assert.equal(await banner.innerText(), previewError);
     assert.equal(await editor.inputValue(), draft);
     assert.equal(await el("afterImg").getAttribute("src"), preview);
+
+    await fail("export");
+    await run.click();
+    await el("errorBanner").getByText(/Retry Export/).waitFor();
+    const exportError = await banner.innerText();
+    await el("ctrlJpegQuality").press("ArrowUp");
+    await page.waitForFunction(() => document.querySelector("#applyStateBadge").textContent === "APPLIED");
+    assert.equal(await banner.innerText(), exportError);
+    await download();
+    assert.ok(await el("errorBanner").isHidden());
 
     // A later queue error owns the banner even if an earlier export completes last.
     const png = await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]);

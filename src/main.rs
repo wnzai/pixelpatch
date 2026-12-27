@@ -7,7 +7,7 @@ use pixelpatch::audit::{
     AuditPolicy, AuditSummary, FailOnThreshold, audit_path_with_report, builtin_audit_profiles,
     find_audit_profile,
 };
-use pixelpatch::batch::{BatchOptions, run_batch_with_outputs, scan_images};
+use pixelpatch::batch::{BatchOptions, ResumeMode, run_batch_with_resume, scan_images};
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
@@ -326,6 +326,11 @@ struct BatchArgs {
     /// Recurse into subdirectories.
     #[arg(long)]
     recursive: bool,
+
+    /// Recompute and compare existing output bytes before resuming. Costs a full
+    /// render per image. A mismatch or processing error cancels publication.
+    #[arg(long, conflicts_with = "overwrite")]
+    verify_existing: bool,
 
     /// Allow replacing existing outputs, including in-place edits, sheets and reports.
     #[arg(long)]
@@ -762,7 +767,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let summary = run_batch_with_outputs(
+    let summary = run_batch_with_resume(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -778,6 +783,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         &policy,
         args.flags.recipe.as_deref(),
         args.audit.audit_report.as_deref(),
+        if args.verify_existing {
+            ResumeMode::VerifyExisting
+        } else {
+            ResumeMode::Skip
+        },
     )?;
 
     if args.json {
@@ -789,6 +799,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             summary.total_duration_ms
         );
         println!("  {}", summary.bytes_line());
+        if let Some(count) = summary.verified_existing {
+            println!("  Verified {count} existing output(s) byte for byte");
+        }
         if let Some(sheet) = &summary.contact_sheet {
             if let Some(tiles) = summary.contact_sheet_tiles {
                 println!("  Contact sheet: {sheet} ({tiles} tiles)");
@@ -816,12 +829,20 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         if let Some(audit) = &summary.audit {
             print_audit_human(audit);
         }
-        if let Some(report_path) = &args.audit.audit_report {
+        if let Some(report_path) = &args.audit.audit_report
+            && !(args.verify_existing && summary.failed > 0)
+        {
             println!("  Audit report : {}", report_path.display());
         }
     }
 
     if summary.failed > 0 {
+        if args.verify_existing {
+            bail!(
+                "verified batch failed for {} file(s); no outputs published",
+                summary.failed
+            );
+        }
         let first = summary
             .items
             .iter()

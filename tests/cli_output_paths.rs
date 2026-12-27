@@ -944,3 +944,243 @@ fn unwritable_sidecars_preserve_existing_outputs_and_leave_no_directories() {
     }
     fs::set_permissions(&deny, fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+#[test]
+fn verify_existing_matches_bytes_and_rejects_changed_inputs_and_recipes() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --brightness 0.1 --json";
+    let first: serde_json::Value = serde_json::from_str(&succeed(root, base)).unwrap();
+    assert!(first.get("verified_existing").is_none());
+    let before = snapshot(root);
+    let verified: serde_json::Value =
+        serde_json::from_str(&succeed(root, &format!("{base} --verify-existing"))).unwrap();
+    assert_eq!(verified["verified_existing"], 2);
+    assert_eq!(verified["skipped"], 2);
+    assert_eq!(verified["succeeded"], 0);
+    assert_eq!(verified["audit"], first["audit"]);
+    assert_eq!(snapshot(root), before);
+
+    let source = root.join("src/a.png");
+    let mut image = image::open(&source).unwrap().into_rgba8();
+    image.get_pixel_mut(10, 10).0[0] ^= 128;
+    image.save(&source).unwrap();
+    let skipped: serde_json::Value = serde_json::from_str(&succeed(root, base)).unwrap();
+    assert_eq!(skipped["skipped"], 2);
+    let before = snapshot(root);
+    let result = run(root, &format!("{base} --verify-existing"));
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["verified_existing"], 1);
+    assert_eq!(data["failed"], 1);
+    assert_eq!(data["audit"]["overall_status"], "fail");
+    assert!(
+        data["items"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("output bytes differ")
+    );
+    assert_eq!(snapshot(root), before);
+
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --brightness 0.2",
+        &["a.png", "b.png", "output bytes differ"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --overwrite",
+        &["--overwrite", "--verify-existing"],
+    );
+    reject(
+        root,
+        "batch -i src -o src --verify-existing",
+        &["matches input directory"],
+    );
+}
+
+fn assert_cancelled_delivery(
+    root: &Path,
+    expected_skipped: usize,
+    expected_failed: usize,
+) -> serde_json::Value {
+    let command = "batch -i src -o out --verify-existing --audit-report report.json --contact-sheet sheet.png";
+    let before = snapshot(root);
+    let result = run(root, &format!("{command} --json"));
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["succeeded"], 0);
+    assert_eq!(data["skipped"], expected_skipped);
+    assert_eq!(data["verified_existing"], expected_skipped);
+    assert_eq!(data["failed"], expected_failed);
+    for key in [
+        "contact_sheet",
+        "contact_sheet_tiles",
+        "contact_sheet_omitted",
+    ] {
+        assert!(data.get(key).is_none(), "unexpected {key}");
+    }
+    assert_eq!(snapshot(root), before);
+
+    let human = run(root, command);
+    assert_eq!(human.status.code(), Some(1));
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    let stderr = String::from_utf8(human.stderr).unwrap();
+    assert!(stderr.contains("no outputs published"));
+    assert!(stderr.contains("output bytes differ"));
+    for text in [&stdout, &stderr] {
+        assert!(!text.contains("sheet.png") && !text.contains("report.json"));
+        assert!(!text.contains("contact sheet includes"));
+    }
+    assert_eq!(snapshot(root), before);
+    data
+}
+
+#[test]
+fn verify_existing_mixed_abort_and_same_path_recovery() {
+    for (bad, missing) in [("a.png", "c.png"), ("c.png", "a.png")] {
+        let dir = fixture();
+        let root = dir.path();
+        fs::copy(root.join("src/a.png"), root.join("src/c.png")).unwrap();
+        succeed(root, "batch -i src -o out --verify-existing");
+        fs::remove_file(root.join("out").join(missing)).unwrap();
+        fs::write(root.join("out").join(bad), b"broken").unwrap();
+        let data = assert_cancelled_delivery(root, 1, 2);
+        let items = data["items"].as_array().unwrap();
+        assert_eq!(items[1]["skipped"], true);
+        for (name, message) in [(bad, "output bytes differ"), (missing, "Not published")] {
+            let item = items
+                .iter()
+                .find(|item| item["input"].as_str().unwrap().ends_with(name))
+                .unwrap();
+            assert!(item["error"].as_str().unwrap().contains(message));
+        }
+        fs::remove_file(root.join("out").join(bad)).unwrap();
+        let output = succeed(
+            root,
+            "batch -i src -o out --verify-existing --audit-report report.json --contact-sheet sheet.png",
+        );
+        assert!(output.contains("2 written · 1 skipped"));
+        assert!(output.contains("Contact sheet: sheet.png (3 tiles)"));
+        assert!(output.contains("Audit report : report.json"));
+        succeed(root, "batch -i src -o fresh --contact-sheet fresh.png");
+        for name in ["a.png", "b.png", "c.png"] {
+            assert_eq!(
+                fs::read(root.join("out").join(name)).unwrap(),
+                fs::read(root.join("fresh").join(name)).unwrap()
+            );
+        }
+        assert_eq!(
+            fs::read(root.join("sheet.png")).unwrap(),
+            fs::read(root.join("fresh.png")).unwrap()
+        );
+    }
+}
+
+#[test]
+fn verify_existing_abort_omits_truncation_details_above_sheet_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("src")).unwrap();
+    let image = generate_sample_png_bytes(64, 64).unwrap();
+    let count = pixelpatch::contact_sheet::MAX_CONTACT_SHEET_TILES + 2;
+    for i in 0..count {
+        fs::write(root.join(format!("src/{i:03}.png")), &image).unwrap();
+    }
+    succeed(root, "batch -i src -o out");
+    fs::write(root.join(format!("out/{:03}.png", count - 1)), b"broken").unwrap();
+    assert_cancelled_delivery(root, count - 1, 1);
+}
+
+#[test]
+fn verify_existing_cancels_staged_outputs_on_any_error() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --verify-existing --json";
+    succeed(root, base);
+    let a = root.join("out/a.png");
+    let b = root.join("out/b.png");
+    let original = fs::read(&b).unwrap();
+    fs::remove_file(&a).unwrap();
+    let mut different = original.clone();
+    // A trailing byte leaves the decoded pixels identical.
+    different.push(0);
+    fs::write(&b, different).unwrap();
+    let data = assert_cancelled_delivery(root, 0, 2);
+    assert!(
+        data["items"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Not published")
+    );
+    assert!(
+        data["items"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("output bytes differ")
+    );
+    fs::write(&b, &original).unwrap();
+    let partial: serde_json::Value = serde_json::from_str(&succeed(
+        root,
+        &format!("{base} --audit-report report.json --contact-sheet sheet.png"),
+    ))
+    .unwrap();
+    assert_eq!(partial["succeeded"], 1);
+    assert_eq!(partial["verified_existing"], 1);
+    assert_eq!(partial["contact_sheet_tiles"], 2);
+    assert_eq!(fs::read(&b).unwrap(), original);
+    reject(
+        root,
+        &format!("{base} --audit-report report.json"),
+        &["already exists"],
+    );
+    reject(
+        root,
+        &format!("{base} --contact-sheet out/a.png"),
+        &["a.png"],
+    );
+    fs::hard_link(&b, root.join("alias.json")).unwrap();
+    reject(
+        root,
+        &format!("{base} --audit-report alias.json"),
+        &["alias.json", "b.png"],
+    );
+    fs::write(root.join("src/a.png"), b"bad input").unwrap();
+    fs::write(&b, b"bad output").unwrap();
+    reject(
+        root,
+        "batch -i src -o out --verify-existing",
+        &[
+            "a.png",
+            "b.png",
+            "not a recognized image",
+            "output bytes differ",
+        ],
+    );
+}
+
+#[test]
+fn verify_existing_uses_encoding_options_and_preserves_audit_gates() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --format jpeg --quality 85 --verify-existing";
+    succeed(root, base);
+    succeed(root, base);
+    reject(
+        root,
+        "batch -i src -o out --format jpeg --quality 20 --verify-existing",
+        &["output bytes differ"],
+    );
+    reject(
+        root,
+        &format!("{base} --target-kb 1"),
+        &["output bytes differ"],
+    );
+    reject(
+        root,
+        &format!("{base} --min-width 4000 --fail-on fail"),
+        &["quality audit gate"],
+    );
+    // A different recipe that produces the same bytes still matches.
+    succeed(root, &format!("{base} --brightness 0"));
+}

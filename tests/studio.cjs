@@ -2461,6 +2461,80 @@ async function holdNextResponse(page, endpoint, importing = false) {
   }, {endpoint, importing});
 }
 
+async function checkSourceDetails(browser, url) {
+  for (const [locale, width, theme] of [
+    ["zh-CN", 320, "dark"], ["en-US", 390, "light"], ["en-US", 1440, "dark"],
+  ]) {
+    const page = await browser.newPage({locale, viewport: {width, height: 844}, hasTouch: true});
+    const el = id => page.locator("#" + id);
+    const button = el("sourceInfoBtn");
+    const dialog = el("sourceInfoDialog");
+    const file = el("sourceFilename");
+    const zh = locale === "zh-CN";
+    const prefix = "Open 中文 {0} " + "delivery-".repeat(13);
+    const load = async (name, buffer) => {
+      await el("fileInput").setInputFiles({name, buffer, mimeType: "image/png"});
+      await page.waitForFunction(name => document.querySelector("#sourceFilename").textContent === name, name);
+    };
+    const checkSuffix = async () => {
+      // Check the rendered glyphs, not just the full text retained in the DOM.
+      assert.ok(await file.evaluate(node => {
+        const text = node.firstChild;
+        const range = document.createRange();
+        range.setStart(text, text.length - 5);
+        range.setEnd(text, text.length);
+        const suffix = range.getBoundingClientRect();
+        const clip = node.parentElement.getBoundingClientRect();
+        return suffix.left >= clip.left - 1 && suffix.right <= clip.right + 1;
+      }));
+    };
+    try {
+      await page.goto(url + "?theme=" + theme);
+      assert.ok(await button.isHidden());
+      assert.equal(await el("noSource").innerText(), zh ? "尚未加载图像" : "No image loaded");
+      const bytes = await (await page.request.get(url + "/api/sample")).body();
+      await load("a.png", bytes);
+      assert.ok(await file.evaluate(node => node.parentElement.scrollWidth <= node.parentElement.clientWidth));
+      await page.locator('[data-tab="history"]').click();
+      const draft = '{"unfinished": ';
+      await el("recipeJsonArea").fill(draft);
+      for (const suffix of ["A", "B"]) {
+        const name = prefix + suffix + ".png";
+        await load(name, bytes);
+        await checkSuffix();
+        assert.ok(await page.getByRole("button", {name: new RegExp(suffix + "\\.png.*" + (zh ? "详情" : "Details"))}).isVisible());
+        if (suffix === "A") await button.tap();
+        else await button.press("Enter");
+        assert.equal(await el("sourceInfoName").innerText(), name);
+        assert.equal(await el("sourceInfoDimensions").innerText(), await el("beforeImg").evaluate(img =>
+          img.naturalWidth + "×" + img.naturalHeight + " px"));
+        assert.equal(await el("sourceInfoTitle").innerText(), zh ? "文件详情" : "File details");
+        if (suffix === "A") await page.keyboard.press("Escape");
+        else await dialog.locator("button").click();
+        assert.ok(await dialog.isHidden());
+        assert.ok(await button.evaluate(node => node === document.activeElement));
+        const download = page.waitForEvent("download");
+        await el("exportBtn").press("Enter");
+        const saved = await download;
+        assert.equal(saved.suggestedFilename(), prefix + suffix + "-pixelpatch.png");
+        assert.deepEqual(fs.readFileSync(await saved.path()), Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64"));
+      }
+      await el("fileInput").setInputFiles({name: "bad.png", buffer: Buffer.from("bad"), mimeType: "image/png"});
+      await el("errorBanner").waitFor();
+      await el("studioLanguageBtn").click();
+      assert.equal(await el("recipeJsonArea").inputValue(), draft);
+      await page.addStyleTag({content: ".stage-status-wrap *, #sourceInfoDialog * {font-size: 23px !important}"});
+      await checkSuffix();
+      await button.press("Space");
+      assert.equal(await el("sourceInfoName").innerText(), prefix + "B.png");
+      assert.equal(await el("sourceInfoTitle").innerText(), zh ? "File details" : "文件详情");
+      assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function checkCropFallback(browser, url, binary) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-fallback-"));
   const sample = (name, width, height) => {
@@ -3071,6 +3145,7 @@ async function main() {
     await checkPackNotice(browser, url, binary);
     await checkPackValidity(browser, url, binary);
     await checkCropFallback(browser, url, binary);
+    await checkSourceDetails(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

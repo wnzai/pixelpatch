@@ -125,7 +125,7 @@
     loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
     saveRecipeFileBtn: document.getElementById("saveRecipeFileBtn"),
     dropStage: document.getElementById("dropStage"),
-    fileMeta: document.getElementById("fileMeta"),
+    sourceInfoBtn: document.getElementById("sourceInfoBtn"),
     activeRecipePill: document.getElementById("activeRecipePill"),
     emptyStage: document.getElementById("emptyStage"),
     compareViewport: document.getElementById("compareViewport"),
@@ -244,6 +244,7 @@
   const preview = document.getElementById("queuePreview");
   const previewImage = preview.querySelector("img");
   const cropExportDialog = document.getElementById("cropExportDialog");
+  const sourceInfoDialog = document.getElementById("sourceInfoDialog");
   let cropConfirmation = null;
 
   // Capture only the original UI labels. Text nodes keep their surrounding
@@ -904,7 +905,7 @@
 
     // Global keyboard shortcuts: Escape, Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
     window.addEventListener("keydown", (e) => {
-      if (preview.open || cropExportDialog.open) return;
+      if (preview.open || cropExportDialog.open || sourceInfoDialog.open) return;
       if (e.key === "Escape") {
         state.suggestionSeq++;
         if (!els.aiDrawer.classList.contains("hidden")) {
@@ -1162,6 +1163,10 @@
     els.ctrlJpegQuality.addEventListener("input", () => scheduleProcess(false, state.pendingEdit));
     els.ctrlJpegQuality.addEventListener("change", commitExportSettings);
     els.exportBtn.addEventListener("click", () => confirmUncropped(els.exportBtn, exportImage));
+    els.sourceInfoBtn.addEventListener("click", () => {
+      els.sourceInfoBtn.focus({ preventScroll: true });
+      sourceInfoDialog.showModal();
+    });
     document.getElementById("cancelCropExport").addEventListener("click", () => cropExportDialog.close());
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
@@ -1602,7 +1607,13 @@
     els.emptyStage.classList.add("hidden");
     els.compareViewport.classList.remove("hidden");
     els.exportBtn.disabled = !!busyButtons.get(els.exportBtn)?.running;
-    els.fileMeta.textContent = `${filename} · ${state.sourceWidth}×${state.sourceHeight} · ${formatBytes(blob.size)}`;
+    const dimensions = `${state.sourceWidth}×${state.sourceHeight}`;
+    document.getElementById("sourceFilename").textContent = filename;
+    document.getElementById("sourceSize").textContent = ` · ${dimensions} · ${formatBytes(blob.size)}`;
+    document.getElementById("sourceInfoName").textContent = filename;
+    document.getElementById("sourceInfoDimensions").textContent = dimensions + " px";
+    document.getElementById("noSource").classList.add("hidden");
+    els.sourceInfoBtn.classList.remove("hidden");
     updateComparisonView();
     // Only the original and the successfully processed recipe are known to
     // work on this image. Never carry an unchecked undo or redo branch over.

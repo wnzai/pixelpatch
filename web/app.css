@@ -542,7 +542,9 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
 
 .stage-status-wrap {
   display: flex;
+  flex: 1 1 16em;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
@@ -600,6 +602,41 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+}
+
+#sourceInfoBtn {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 9em;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  min-height: 32px;
+  cursor: pointer;
+  container-type: inline-size;
+}
+
+#fileMeta {
+  display: flex;
+  min-width: 0;
+}
+
+/* Clip the beginning of the name while keeping its own writing direction. */
+.source-name {
+  direction: rtl;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.source-details {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@container (width < 26em) {
+  #sourceSize { display: none; }
 }
 
 /* Error Banner */
@@ -1317,7 +1354,7 @@ kbd {
   max-width: 100%;
 }
 
-#queuePreview, #cropExportDialog {
+#queuePreview, #cropExportDialog, #sourceInfoDialog {
   width: min(540px, 90vw);
   max-height: 90vh;
   padding: 14px;
@@ -1328,8 +1365,28 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-#queuePreview::backdrop, #cropExportDialog::backdrop {
+#queuePreview::backdrop, #cropExportDialog::backdrop, #sourceInfoDialog::backdrop {
   background: rgb(0 0 0 / 50%);
+}
+
+#sourceInfoDialog h2 {
+  font-size: 1.2em;
+  margin: 0 0 12px;
+}
+
+#sourceInfoName {
+  display: block;
+  white-space: pre-wrap;
+  font-weight: 600;
+}
+
+#sourceInfoDialog p {
+  margin: 12px 0 0;
+}
+
+#sourceInfoDialog form {
+  margin-top: 14px;
+  text-align: right;
 }
 
 #cropExportDialog {
@@ -2256,6 +2313,7 @@ input[type="range"] {
     padding: 6px 6px;
   }
   .stage-status-wrap {
+    flex: none;
     justify-content: space-between;
     width: 100%;
   }

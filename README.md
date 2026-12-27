@@ -163,6 +163,16 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 
 </details>
 
+### Working through a large selection in Studio
+
+In **Local Multi-File Batch** or **Standalone File Audit**, open **Review files** to inspect the selection in order. Each row shows the original position, name and size. Removing a queued file brings in the next waiting file. Restore puts a file back in its original position.
+
+Each run takes up to 24 files. Save the results you need, then choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. Changing the current files or starting another request clears the previous results and downloads.
+
+The 128 MiB limit covers the entire multipart request, including filenames, fields and boundaries. Studio blocks a run when the files alone reach that limit. If the server returns HTTP 413, remove files and retry from the same selection.
+
+![Studio showing the 25th file waiting after 24 queued files](docs/studio-batch-queue-en.png)
+
 ---
 
 ## Capability Matrix (`v0.5.1`)

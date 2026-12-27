@@ -156,7 +156,11 @@
               <button type="button" class="mode-btn" data-surface="batch" role="tab" aria-selected="false" aria-controls="surfaceBatch">Export Pack &amp; Audit</button>
             </div>
             <div class="stage-status-wrap">
-              <div class="file-meta" id="fileMeta">No image loaded</div>
+              <span class="file-meta" id="noSource">No image loaded</span>
+              <button type="button" id="sourceInfoBtn" class="file-meta hidden" aria-haspopup="dialog">
+                <span id="fileMeta"><span class="source-name"><bdi id="sourceFilename"></bdi></span><span id="sourceSize"></span></span>
+                <span class="source-details">Details</span>
+              </button>
               <span class="recipe-pill" id="activeRecipePill">0 ops · EXIF strip</span>
             </div>
           </div>
@@ -685,6 +689,15 @@
       <button type="button" class="btn-secondary" id="cancelCropExport" autofocus>Cancel</button>
       <button type="button" class="btn-primary" id="confirmCropExport"></button>
     </div>
+  </dialog>
+  <dialog id="sourceInfoDialog" aria-labelledby="sourceInfoTitle">
+    <h2 id="sourceInfoTitle">File details</h2>
+    <bdi id="sourceInfoName"></bdi>
+    <p>Original dimensions</p>
+    <output id="sourceInfoDimensions"></output>
+    <form method="dialog">
+      <button type="submit" class="btn-secondary" autofocus>Close</button>
+    </form>
   </dialog>
   <dialog id="queuePreview" aria-labelledby="queuePreviewName">
     <form method="dialog">

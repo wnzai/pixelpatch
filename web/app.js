@@ -359,16 +359,32 @@
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
     const essential = visibleRects([toast.trigger, document.activeElement]);
-    const controls = toast.owner === state.pack?.data
-      ? [...essential, ...visibleRects([...els.packActions.children])]
-      : essential;
+    const isPack = toast.owner === state.pack?.data;
+    const protectedAreas = isPack ? [...essential, ...visibleRects([
+      els.dropStage.querySelector(".stage-toolbar"),
+      document.getElementById("packAuditBar"),
+    ])] : essential;
+    const controls = isPack ? [...protectedAreas, ...visibleRects(
+      [...els.surfaceBatch.querySelectorAll("button, input, select, summary")]
+    )] : essential;
+    const content = isPack ? [...controls, ...visibleRects([
+      els.exportTemplateSummary,
+      ...els.packVariantList.children,
+      els.packSheetImg,
+    ])] : essential;
     const candidates = [preferred, top, bottom - box.height];
-    for (const rect of controls) {
+    for (const rect of content) {
       candidates.push(rect.bottom + gap, rect.top - gap - box.height);
+    }
+    // Stay near the current position when scrolling brings a control into view.
+    if (isPack) {
+      candidates.push(box.top);
+      candidates.sort((a, b) => Math.abs(a - box.top) - Math.abs(b - box.top));
     }
     const findPosition = obstacles => candidates.find(pos => pos >= top && pos + box.height <= bottom &&
       obstacles.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap));
-    const y = findPosition(controls) ?? findPosition(essential) ?? preferred;
+    const y = findPosition(content) ?? findPosition(controls) ?? findPosition(protectedAreas)
+      ?? findPosition(essential) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;
     if (toast.x !== dx || toast.y !== dy) {
@@ -632,6 +648,7 @@
   }
 
   function setSurface(surface) {
+    if (surface !== "batch" && state.pack?.data && state.toast?.owner === state.pack.data) clearToast();
     state.surface = surface;
     document.querySelectorAll(".mode-btn").forEach((b) => {
       const active = b.dataset.surface === surface;

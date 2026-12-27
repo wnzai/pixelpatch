@@ -884,6 +884,7 @@ async function checkExportNotice(browser, url) {
       await page.route("**/api/process", route => route.abort("connectionrefused"), {times: 1});
       await format.selectOption("png");
       await page.locator("#errorBanner").waitFor();
+      assert.match(await button.innerText(), locale === "en-US" ? /earlier version/ : /先前版本/);
       const warning = await page.locator("#errorBannerText").innerText();
       const focus = page.locator("#errorDismissBtn");
       await focus.focus();
@@ -892,7 +893,8 @@ async function checkExportNotice(browser, url) {
       assert.deepEqual(fs.readFileSync(await file.path()), Buffer.from(jpeg, "base64"));
       assert.equal(await page.locator("#errorBannerText").innerText(), warning);
       assert.ok((await toast.ariaSnapshot()).includes(file.suggestedFilename()));
-      assert.equal(await toast.locator(".compact-toast").innerText(), locale === "en-US" ? "Download requested" : "已请求下载");
+      assert.equal(await toast.locator(".compact-toast").innerText(),
+        locale === "en-US" ? "Earlier version: download requested" : "已请求下载先前版本");
       const check = async () => {
         const state = await page.evaluate(async () => {
           await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -927,6 +929,111 @@ async function checkExportNotice(browser, url) {
       const next = page.waitForEvent("download");
       await page.touchscreen.tap(bounds.x + 4, bounds.y + 4);
       assert.match((await next).suggestedFilename(), /\.png$/);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function checkExportRevision(browser, url) {
+  for (const locale of ["en-US", "zh-CN"]) {
+    const zh = locale === "zh-CN";
+    const page = await browser.newPage({locale, viewport: {width: 320, height: 844}});
+    const el = id => page.locator("#" + id);
+    const button = el("exportBtn");
+    const editor = el("recipeJsonArea");
+    const preview = () => el("afterImg").getAttribute("src");
+    const history = () => page.locator('[data-tab="history"]').click();
+    const downloads = [];
+    page.on("download", file => downloads.push(file.suggestedFilename()));
+    const start = async () => {
+      const bytes = Buffer.from((await preview()).split(",")[1], "base64");
+      await holdNextResponse(page, "/api/export");
+      await button.click();
+      await page.waitForFunction(() => window.heldResponse === 200);
+      return bytes;
+    };
+    const finish = async bytes => {
+      const event = page.waitForEvent("download");
+      await page.evaluate(() => window.releaseResponse());
+      const file = await event;
+      assert.deepEqual(fs.readFileSync(await file.path()), bytes);
+      return file.suggestedFilename();
+    };
+    const apply = async op => {
+      await history();
+      const previous = await preview();
+      await editor.fill(JSON.stringify({version: 1, strip_metadata: true, operations: [op]}));
+      await el("applyJsonBtn").click();
+      await page.waitForFunction(src => document.querySelector("#afterImg").src !== src, previous);
+    };
+    const earlier = zh ? /先前版本/ : /earlier version/i;
+    const activity = () => el("activityLog").locator("li").first().innerText();
+    try {
+      await page.goto(url + "?theme=" + (zh ? "dark" : "light"));
+      await el("sampleBtn").click();
+      await page.waitForSelector("#exportBtn:enabled");
+      await history();
+      await el("enableTabDraft").click();
+      const base = await start();
+      await editor.fill('{"draft": ');
+      await el("studioLanguageBtn").click();
+      await el("studioLanguageBtn").click();
+      await page.locator('[data-tab="adjust"]').click();
+      await el("ctrlJpegQuality").fill("32");
+      await el("ctrlJpegQuality").press("Tab");
+      assert.doesNotMatch(await button.innerText(), earlier);
+      const ordinary = await finish(base);
+      assert.match(ordinary, /-pixelpatch\.png$/);
+      const color = await start();
+      await apply({op: "grayscale"});
+      assert.match(await button.innerText(), earlier);
+      const newer = await el("toast").innerText();
+      const old = await finish(color);
+      assert.match(old, /-pixelpatch-version-\d+\.png$/);
+      assert.match(await activity(), earlier);
+      assert.ok((await activity()).includes(old));
+      assert.equal(await el("toast").innerText(), newer);
+      await apply({op: "crop", x: 8, y: 6, width: 80, height: 60});
+      const crop = await start();
+      await el("undoBtn").click();
+      await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "760×500");
+      assert.match(await button.innerText(), earlier);
+      assert.match(await finish(crop), /-version-\d+\.png$/);
+      await el("exportFormat").selectOption("jpeg");
+      await page.waitForFunction(() => document.querySelector("#afterImg").src.startsWith("data:image/jpeg"));
+      const jpeg = await start();
+      await page.locator('[data-tab="adjust"]').click();
+      await el("ctrlJpegQuality").fill("90");
+      await el("ctrlJpegQuality").press("Tab");
+      assert.match(await button.innerText(), earlier);
+      assert.match(await finish(jpeg), /-version-\d+\.jpg$/);
+      assert.match(await el("toast").innerText(), earlier);
+      const count = downloads.length;
+      await page.evaluate(() => {
+        const fetch = window.fetch;
+        window.fetch = async (...args) => {
+          if (args[0] !== "/api/export") return fetch(...args);
+          window.fetch = fetch;
+          const response = await fetch(...args);
+          await new Promise(resolve => { window.releaseFailure = resolve; });
+          response.blob = async () => { throw new TypeError("Interrupted response"); };
+          return response;
+        };
+      });
+      await button.click();
+      await page.waitForFunction(() => window.releaseFailure);
+      await el("exportFormat").selectOption("png");
+      await page.waitForFunction(() => document.querySelector("#afterImg").src.startsWith("data:image/png"));
+      await page.evaluate(() => window.releaseFailure());
+      await page.waitForSelector("#exportBtn:enabled");
+      assert.equal(downloads.length, count);
+      assert.match(await activity(), zh ? /未发起下载.*当前设置.*恢复/ : /No download.*current settings.*Restore/);
+      const current = page.waitForEvent("download");
+      await button.click();
+      const file = await current;
+      assert.equal(file.suggestedFilename(), ordinary);
+      assert.deepEqual(fs.readFileSync(await file.path()), Buffer.from((await preview()).split(",")[1], "base64"));
     } finally {
       await page.close();
     }
@@ -3748,6 +3855,7 @@ async function main() {
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
     await checkExportNotice(browser, url);
+    await checkExportRevision(browser, url);
     await checkPreviousExport(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);

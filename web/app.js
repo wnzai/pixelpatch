@@ -1702,11 +1702,7 @@
     els.beforeImg.src = state.sourceUrl;
     els.emptyStage.classList.add("hidden");
     els.compareViewport.classList.remove("hidden");
-    if (busyButtons.get(els.exportBtn)?.running) {
-      setBusy(els.exportBtn, "Export", "Exporting previous image…");
-    } else {
-      els.exportBtn.disabled = false;
-    }
+    els.exportBtn.disabled = !!activeExport;
     const dimensions = `${state.sourceWidth}×${state.sourceHeight}`;
     document.getElementById("sourceFilename").textContent = filename;
     document.getElementById("sourceSize").textContent = ` · ${dimensions} · ${formatBytes(blob.size)}`;
@@ -1930,6 +1926,7 @@
   }
 
   function renderPipeline() {
+    updateExportStatus();
     checkPackInputs();
     checkBatchInputs();
     els.pipelineList.innerHTML = "";
@@ -2120,6 +2117,7 @@
   }
 
   function scheduleProcess(immediate, edit = null) {
+    updateExportStatus();
     checkBatchInputs();
     cancelProcess();
     if (!state.sourceBlob) return;
@@ -2323,6 +2321,30 @@
     cropExportDialog.showModal();
   }
 
+  let activeExport = null;
+  let exportNumber = 0;
+
+  function exportSettings(previous = null) {
+    const { quality, targetKb } = getValidatedCompressionParams(previous);
+    const format = els.exportFormat.value;
+    // Recipe titles and descriptions do not affect output. Only JPEG uses quality.
+    const signature = JSON.stringify([state.recipe.operations, state.recipe.strip_metadata !== false,
+      format, targetKb, format === "jpeg" ? quality : null]);
+    return { format, quality, targetKb, signature };
+  }
+
+  function earlierVersion() {
+    return activeExport && activeExport.source === state.sourceUrl &&
+      exportSettings(activeExport.form).signature !== activeExport.signature;
+  }
+
+  function updateExportStatus() {
+    if (!activeExport) return;
+    const label = activeExport.source !== state.sourceUrl ? "Exporting previous image…"
+      : earlierVersion() ? "Exporting earlier version…" : "Exporting...";
+    setBusy(els.exportBtn, "Export", label);
+  }
+
   async function exportImage() {
     if (!state.sourceBlob || els.exportBtn.disabled) return;
     setBusy(els.exportBtn, "Export", "Exporting...");
@@ -2335,7 +2357,6 @@
     const previousToast = state.toast;
     const revision = state.processSeq;
     const importSeq = state.importSeq;
-    const format = els.exportFormat.value;
     const notifyExport = (notice, compactKey) => {
       logActivity(notice);
       if (!state.toast || state.toast === previousToast) {
@@ -2343,7 +2364,7 @@
       }
     };
     try {
-      const { quality, targetKb } = getValidatedCompressionParams();
+      const { quality, targetKb, format, signature } = exportSettings();
       const form = new FormData();
       form.append("image", state.sourceBlob, originalName || `${filename}.png`);
       form.append("recipe", JSON.stringify(state.recipe));
@@ -2353,18 +2374,25 @@
         form.append("target_kb", String(targetKb));
       }
       form.append("filename", filename);
+      activeExport = { source, signature, form, number: ++exportNumber };
 
       const blob = await requestWithRecovery("/api/export", { method: "POST", body: form }, "Retry Export. Only the applied recipe is used.");
       const ext = format === "jpeg" ? "jpg" : format;
       const previous = state.sourceUrl !== source;
+      const earlier = earlierVersion();
       // Compare only the stems: the captured output format supplies both extensions.
       const nameKey = stem => stem.normalize("NFC").toLowerCase();
-      const suffix = previous && nameKey(state.sourceName) === nameKey(filename) ? `-source-${sourceNumber}` : "";
+      let suffix = "";
+      if (previous && nameKey(state.sourceName) === nameKey(filename)) suffix = `-source-${sourceNumber}`;
+      if (earlier && format === els.exportFormat.value) suffix = `-version-${activeExport.number}`;
       const name = `${filename}-pixelpatch${suffix}.${ext}`;
       requestDownload(blob, name);
       if (previous) {
         notifyExport(message("Download requested for previous image: {0}. Check your browser downloads.", name),
           "Previous image: download requested");
+      } else if (earlier) {
+        notifyExport(message("Download requested for earlier version: {0}. Check your browser downloads.", name),
+          "Earlier version: download requested");
       } else {
         logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
         if (previousError && state.error === previousError && previousError === exportError) clearError();
@@ -2374,6 +2402,9 @@
       if (state.sourceUrl !== source) {
         notifyExport(message("Export failed for previous image {0}. No download was requested. Select the original image again and retry Export.", originalName),
           "Previous image export failed. No download requested. Reselect to retry.");
+      } else if (earlierVersion()) {
+        notifyExport(message("Earlier version of {0} failed to export. No download was requested. Export uses current settings. Restore the earlier settings first to retry that version.", originalName),
+          "Earlier version failed. No download requested. Export uses current settings. Restore earlier settings to retry that version.");
       } else if (state.error === previousError &&
           revision === state.processSeq && importSeq === state.importSeq) {
         showError(err.recovery || err.message);
@@ -2384,6 +2415,7 @@
           "Export failed. No download requested. Retry Export.");
       }
     } finally {
+      activeExport = null;
       setBusy(els.exportBtn, "Export");
     }
   }

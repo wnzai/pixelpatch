@@ -28,9 +28,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $env:TEMP = Join-Path $env:RUNNER_TEMP 'album-probe'
+          $env:TMP = $env:TEMP
           [void][IO.Directory]::CreateDirectory($env:TEMP)
           $binary = (Resolve-Path -LiteralPath target/debug/pixelpatch.exe).Path
-          Get-FileHash -LiteralPath tests/windows-album-probe.ps1
+          Write-Host "Probe SHA-256 $((Get-FileHash -LiteralPath tests/windows-album-probe.ps1).Hash)"
           try {
             & ./tests/windows-album-probe.ps1 -Binary $binary
           } finally {

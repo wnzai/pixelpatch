@@ -54,10 +54,9 @@
     processStatus: "READY",
     previewFailure: null,
     lastReport: null,
-    lastPackData: null,
+    pack: null,
     lastPackFilter: "all",
     lastBatchFilter: "all",
-    lastPackSheetB64: null,
   };
 
   const els = {
@@ -161,8 +160,7 @@
     packMetaText: document.getElementById("packMetaText"),
     packSheetImg: document.getElementById("packSheetImg"),
     packVariantList: document.getElementById("packVariantList"),
-    downloadPackAuditBtn: document.getElementById("downloadPackAuditBtn"),
-    downloadPackSheetBtn: document.getElementById("downloadPackSheetBtn"),
+    packActions: document.querySelector("#packAuditBar .audit-bar-actions"),
     batchFilesInput: document.getElementById("batchFilesInput"),
     pickBatchFilesBtn: document.getElementById("pickBatchFilesBtn"),
     runWebBatchBtn: document.getElementById("runWebBatchBtn"),
@@ -408,7 +406,7 @@
     return /(^|: )(Failed to fetch|Load failed|NetworkError when attempting to fetch)/i.test(String(msg || ""));
   }
 
-  class SingleTransferError extends Error {
+  class TransferError extends Error {
     constructor(action, interrupted) {
       const key = interrupted
         ? "The response was interrupted. Keep this page open. {0}"
@@ -418,27 +416,28 @@
     }
   }
 
-  async function singleRequest(url, options, action) {
+  async function requestWithRecovery(url, options, action) {
     let response;
     try {
       response = await fetch(url, options);
     } catch (err) {
-      if (err instanceof TypeError && isNetworkFailure(err.message)) throw new SingleTransferError(action, false);
+      if (err instanceof TypeError && isNetworkFailure(err.message)) throw new TransferError(action, false);
       throw err;
     }
     try {
       if (url === "/api/export" && response.ok) return await response.blob();
-      const data = url === "/api/export" ? await response.json().catch(() => ({})) : await response.json();
-      if (!response.ok) {
-        const fallback = url === "/api/recipe/validate" ? "Invalid recipe JSON"
-          : url === "/api/export" ? "Export failed" : "Processing failed";
-        throw new Error(data.error || fallback);
-      }
-      return data;
+      if (response.ok) return await response.json();
+      const data = await response.json().catch(() => ({}));
+      const fallback = url === "/api/recipe/validate" ? "Invalid recipe JSON"
+        : url === "/api/export" ? "Export failed"
+        : url === "/api/export-pack" ? "Export pack failed" : "Processing failed";
+      const error = new Error(data?.error || fallback);
+      error.status = response.status;
+      throw error;
     } catch (err) {
       if (response.ok && (err instanceof TypeError || err.name === "NetworkError" ||
           /Content-Length header of network response exceeds response body/i.test(err.message))) {
-        throw new SingleTransferError(action, true);
+        throw new TransferError(action, true);
       }
       throw err;
     }
@@ -1135,21 +1134,13 @@
     els.exportBtn.addEventListener("click", exportImage);
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
+    els.auditProfileSelect.addEventListener("input", checkPackInputs);
+    els.exportTemplateSelect.addEventListener("input", checkPackInputs);
     els.auditProfileSelect.addEventListener("change", updateAuditProfileSummary);
     els.auditMaxKbInput.addEventListener("input", updateAuditProfileSummary);
     els.auditMaxKbInput.addEventListener("change", updateAuditProfileSummary);
     els.exportTemplateSelect.addEventListener("change", updateTemplateSummary);
     els.runExportPackBtn.addEventListener("click", runExportPack);
-    els.downloadPackSheetBtn.addEventListener("click", () => {
-      if (state.lastPackSheetB64) {
-        downloadBase64(state.lastPackSheetB64, "image/png", `${state.sourceName}-export-pack-sheet.png`);
-      }
-    });
-    els.downloadPackAuditBtn.addEventListener("click", () => {
-      if (state.lastPackData?.audit) {
-        downloadJson(state.lastPackData.audit, `${state.sourceName}-export-pack-audit.json`, state.lastPackData);
-      }
-    });
 
     document.querySelectorAll("[data-pack-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1201,7 +1192,7 @@
     try {
       const text = file ? await file.text() : input;
       const action = file ? "Choose the recipe file again." : "Retry Validate & Apply JSON.";
-      const data = await singleRequest("/api/recipe/validate", {
+      const data = await requestWithRecovery("/api/recipe/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: text,
@@ -1223,7 +1214,7 @@
       showToast(file ? message("Loaded recipe {0}", file.name) : message("Validated & applied JSON recipe"));
     } catch (err) {
       if (!current() || state.error) return;
-      if (err instanceof SingleTransferError) {
+      if (err instanceof TransferError) {
         showError(err.recovery);
         return;
       }
@@ -1289,6 +1280,7 @@
   }
 
   function updateTemplateSummary() {
+    checkPackInputs();
     const id = els.exportTemplateSelect.value;
     const tpl = state.exportTemplates.find((t) => t.id === id);
     if (!tpl) return;
@@ -1309,6 +1301,7 @@
   }
 
   function updateAuditProfileSummary() {
+    checkPackInputs();
     const id = els.auditProfileSelect.value;
     const prof = state.auditProfiles.find((p) => p.id === id);
     if (!prof) return;
@@ -1461,6 +1454,7 @@
   }
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
+    clearPack();
     // Invalidate an outstanding retry as soon as a replacement is chosen.
     if (state.previewFailure && state.processStatus === "RUNNING") {
       cancelProcess();
@@ -1564,10 +1558,7 @@
     state.suggestionSeq++;
     state.pendingSuggestion = null;
     els.suggestionBox.classList.add("hidden");
-    state.lastPackData = null;
-    state.lastPackSheetB64 = null;
-    els.packSheetImg.removeAttribute("src");
-    els.packResults.classList.add("hidden");
+    clearPack();
     clearToast();
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceBlob = blob;
@@ -1797,6 +1788,7 @@
   }
 
   function renderPipeline() {
+    checkPackInputs();
     els.pipelineList.innerHTML = "";
     const ops = state.recipe.operations || [];
     const count = t(ops.length === 1 ? "{0} op" : "{0} ops", ops.length);
@@ -2004,7 +1996,7 @@
     form.append("quality", String(quality));
     if (targetKb !== null) form.append("target_kb", String(targetKb));
 
-    return singleRequest("/api/process", { method: "POST", body: form, signal }, action);
+    return requestWithRecovery("/api/process", { method: "POST", body: form, signal }, action);
   }
 
   function displayPreview(data, previousError = state.error) {
@@ -2045,7 +2037,7 @@
       }
       const retrying = !!state.previewFailure;
       const ownError = previousError === state.previewFailure;
-      state.previewFailure = err instanceof SingleTransferError ? err.recovery : null;
+      state.previewFailure = err instanceof TransferError ? err.recovery : null;
       state.processStatus = "ERROR";
       renderProcessStatus();
       if (state.error === previousError && (!previousError ||
@@ -2158,7 +2150,7 @@
       }
       form.append("filename", filename);
 
-      const blob = await singleRequest("/api/export", { method: "POST", body: form }, "Retry Export. Only the applied recipe is used.");
+      const blob = await requestWithRecovery("/api/export", { method: "POST", body: form }, "Retry Export. Only the applied recipe is used.");
       const ext = format === "jpeg" ? "jpg" : format;
       const name = `${filename}-pixelpatch.${ext}`;
       requestDownload(blob, name);
@@ -2232,14 +2224,54 @@
     return true;
   }
 
-  async function runExportPack() {
-    if (!state.sourceBlob) {
-      await loadSampleImage();
-    }
-    if (!state.sourceBlob) return;
+  function packInputs() {
+    return JSON.stringify([state.sourceUrl, state.recipe, els.exportTemplateSelect.value,
+      els.auditProfileSelect.value, els.auditMaxKbInput.value]);
+  }
 
+  function checkPackInputs() {
+    if (state.pack && state.pack.inputs !== packInputs()) clearPack();
+  }
+
+  function currentPack(pack) {
+    if (state.pack !== pack) return false;
+    checkPackInputs();
+    return state.pack === pack;
+  }
+
+  function clearPackResults(pack) {
+    if (state.toast?.owner === pack.data) clearToast();
+    pack.data = null;
+    els.packResults.classList.add("hidden");
+    els.packSheetImg.removeAttribute("src");
+    els.packVariantList.replaceChildren();
+    els.packAuditStatus.textContent = "";
+    els.packAuditCounts.textContent = "";
+    els.packMetaText.textContent = "";
+    // A retained button must never act on a newer result.
+    els.packActions.querySelectorAll("button[id]").forEach(button => button.remove());
+  }
+
+  function clearPack() {
+    const pack = state.pack;
+    if (!pack) return;
+    state.pack = null;
+    pack.controller?.abort();
+    if (pack.error && state.error === pack.error) clearError();
+    if (pack.data) clearPackResults(pack);
+    setBusy(els.runExportPackBtn, "Generate & Audit");
+  }
+
+  async function runExportPack() {
+    if (state.pack?.controller || state.sourceRequest) return;
+    if (!state.sourceBlob && !await loadSampleImage()) return;
+
+    clearPack();
+    const controller = new AbortController();
+    const pack = { inputs: packInputs(), controller };
+    state.pack = pack;
+    const action = "Retry Generate & Audit.";
     setBusy(els.runExportPackBtn, "Generate & Audit", "Generating...");
-    const source = state.sourceUrl;
     try {
       const form = new FormData();
       form.append("image", state.sourceBlob, `${state.sourceName}.png`);
@@ -2248,38 +2280,70 @@
       form.append("filename", state.sourceName);
       appendAuditParams(form);
 
-      const res = await fetch("/api/export-pack", { method: "POST", body: form });
-      const data = await res.json();
-      if (state.sourceUrl !== source) return;
-      if (!res.ok) throw new Error(data.error || "Export pack failed");
-      clearError();
-
-      if (state.toast?.owner === state.lastPackData) clearToast();
-      state.lastPackData = data;
+      const data = await requestWithRecovery("/api/export-pack", {
+        method: "POST", body: form, signal: controller.signal,
+      }, action);
+      if (!currentPack(pack)) return;
+      pack.data = data;
       const audit = data.audit;
-      state.lastPackSheetB64 = data.contact_sheet_base64;
       if (data.contact_sheet_base64) {
         els.packSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
       }
-
       renderPackVariants();
       els.packResults.classList.remove("hidden");
       logActivity(message("Export pack {0}: {1} ({2})", () => t(data.summary.template_label),
         () => t(audit.overall_status.toUpperCase()), () => auditCounts(audit)));
     } catch (err) {
-      if (state.sourceUrl === source) showError(err.message);
+      if (!currentPack(pack)) return;
+      if (pack.data) clearPackResults(pack);
+      const detail = () => errorText(err.message, false);
+      pack.error = err.recovery || (err.status
+        ? message("Export pack failed (HTTP {0}). {1} Keep this page open. {2}", err.status, detail, () => t(action))
+        : detail);
+      showError(pack.error);
     } finally {
-      setBusy(els.runExportPackBtn, "Generate & Audit");
+      if (state.pack === pack) {
+        pack.controller = null;
+        setBusy(els.runExportPackBtn, "Generate & Audit");
+      }
     }
   }
 
+  function packDownloadButton(id, label, style, download) {
+    let button = document.getElementById(id);
+    if (!button) {
+      const pack = state.pack;
+      button = document.createElement("button");
+      button.type = "button";
+      button.id = id;
+      button.className = `${style} btn-sm`;
+      button.addEventListener("click", () => {
+        if (currentPack(pack)) download();
+      });
+      els.packActions.appendChild(button);
+    }
+    button.textContent = t(label);
+  }
+
   function renderPackVariants() {
-    const data = state.lastPackData;
+    const pack = state.pack;
+    const data = pack?.data;
     if (!data) return;
     const audit = data.audit;
+    packDownloadButton("downloadPackAuditBtn", "Audit JSON", "btn-ghost", () => {
+      downloadJson(audit, `${state.sourceName}-export-pack-audit.json`, data);
+    });
+    if (data.contact_sheet_base64) {
+      packDownloadButton("downloadPackSheetBtn", "Contact Sheet", "btn-secondary", () => {
+        downloadBase64(data.contact_sheet_base64, "image/png", `${state.sourceName}-export-pack-sheet.png`);
+      });
+    }
     applyAuditPill(els.packAuditStatus, audit.overall_status);
     els.packAuditCounts.textContent = auditCounts(audit);
-    els.packMetaText.textContent = `${t(data.summary.template_label)} · ${formatBytes(data.summary.total_output_bytes)} · ${data.summary.total_duration_ms.toFixed(1)} ms`;
+    const policy = t("Policy: {0}", auditProfileLabel(audit.policy_id));
+    const budget = audit.policy.max_bytes ? t("budget ≤{0} KB", audit.policy.max_bytes / 1024) : t("no byte cap");
+    els.packMetaText.textContent = [t(data.summary.template_label), policy, budget,
+      formatBytes(data.summary.total_output_bytes), `${data.summary.total_duration_ms.toFixed(1)} ms`].join(" · ");
     const auditMap = new Map((data.audit?.items || []).map((it) => [it.id, it]));
     els.packVariantList.innerHTML = "";
     let shown = 0;
@@ -2308,7 +2372,9 @@
         <button type="button" class="btn-secondary btn-sm" title="${escapeHtml(v.summary.filename)}">${escapeHtml(t("Download {0}", v.summary.format.toUpperCase()))}</button>
       `;
       tile.querySelector("button").addEventListener("click", () => {
-        downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+        if (tile.isConnected && currentPack(pack)) {
+          downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+        }
       });
       els.packVariantList.appendChild(tile);
     });

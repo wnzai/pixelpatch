@@ -1142,8 +1142,8 @@ async function checkPackNotice(browser, url, binary) {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const notice = document.querySelector("#toast");
             const box = notice.getBoundingClientRect();
-            const actions = document.querySelector("#packAuditBar .audit-bar-actions");
-            const controls = [target, document.activeElement, ...actions.children];
+            const controls = [target, document.activeElement, document.querySelector(".stage-toolbar"),
+              document.querySelector("#packAuditBar"), document.querySelector("#exportTemplateSummary")];
             return {
               visible: box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
                 box.left >= 0 && box.right <= innerWidth,
@@ -1190,8 +1190,12 @@ async function checkPackNotice(browser, url, binary) {
             await check(button);
           }
           if (selector !== downloads.at(-1)[0]) await page.locator("[data-pack-filter=all]").focus();
-          await page.locator("#packAuditBar").evaluate(el => el.scrollIntoView({block: "end"}));
+          const scroll = await page.locator("#packAuditBar").evaluate(el => {
+            el.scrollIntoView({block: "end"});
+            return scrollY;
+          });
           await check(button);
+          assert.equal(await page.evaluate(() => scrollY), scroll);
           await page.setViewportSize({width: 390, height: 650});
           await check(button);
           await page.setViewportSize({width: 320, height: 780});
@@ -1213,6 +1217,14 @@ async function checkPackNotice(browser, url, binary) {
             assert.equal(await page.evaluate(() => scrollY), scroll);
             await check(button);
           }
+        }
+        if (!chinese) {
+          await page.locator('[data-surface="single"]').click();
+          assert.ok(await toast.isHidden());
+          await page.locator('[data-surface="batch"]').click();
+          assert.ok(await page.locator("#packResults").isVisible());
+          await page.locator("#downloadPackAuditBtn").press("Enter");
+          assert.ok(await toast.isVisible());
         }
         await template.selectOption("social-pack");
         assert.ok(await toast.isHidden());

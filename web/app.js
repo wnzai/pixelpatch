@@ -2192,21 +2192,23 @@
       input.value = "";
       if (files.length) setQueueFiles(queue, files);
     });
-    queue.run.addEventListener("click", () => runQueue(queue));
+    queue.run.addEventListener("click", event => runQueue(queue, event.detail === 0));
     queue.details.addEventListener("toggle", () => renderQueuePage(queue));
-    const changePage = delta => {
+    const changePage = (delta, event) => {
       queue.page += delta;
       queue.list.scrollTop = 0;
       renderQueuePage(queue);
+      if (event.detail === 0 && event.currentTarget.disabled) queue.list.focus();
     };
-    queue.previous.addEventListener("click", () => changePage(-1));
-    queue.next.addEventListener("click", () => changePage(1));
-    queue.advance.addEventListener("click", () => {
+    queue.previous.addEventListener("click", event => changePage(-1, event));
+    queue.next.addEventListener("click", event => changePage(1, event));
+    queue.advance.addEventListener("click", event => {
       for (const entry of queue.files) entry.status = "finished";
       queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
       queue.details.open = false;
       updateQueue(queue);
-      queue.details.querySelector("summary").focus();
+      if (event.detail === 0 && !queue.run.disabled) queue.run.focus();
+      else queue.details.querySelector("summary").focus();
     });
   }
 
@@ -2252,7 +2254,7 @@
   }
 
   function setQueueFiles(queue, files) {
-    queue.entries = files.map(file => ({ file, status: "waiting" }));
+    queue.entries = files.map((file, index) => ({ file, position: index + 1, status: "waiting" }));
     queue.page = 0;
     queue.details.open = false;
     updateQueue(queue);
@@ -2342,14 +2344,14 @@
       const info = document.createElement("div");
       const name = document.createElement("bdi");
       name.textContent = entry.file.name;
-      info.append(name, `#${i + 1} · ${formatBytes(entry.file.size)} · ${t(labels[entry.status])}`);
+      info.append(name, `#${entry.position} · ${formatBytes(entry.file.size)} · ${t(labels[entry.status])}`);
       row.appendChild(info);
       if (entry.status !== "finished") {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn-secondary";
         button.textContent = t(entry.status === "removed" ? "Restore" : "Remove");
-        button.setAttribute("aria-label", `${button.textContent} #${i + 1} ${entry.file.name}`);
+        button.setAttribute("aria-label", `${button.textContent} #${entry.position} ${entry.file.name}`);
         button.addEventListener("click", () => {
           entry.status = entry.status === "removed" ? "waiting" : "removed";
           updateQueue(queue);
@@ -2365,7 +2367,7 @@
     queue.next.disabled = end === queue.entries.length;
   }
 
-  async function runQueue(queue) {
+  async function runQueue(queue, keyboard) {
     if (queue.run.disabled) return;
     const seq = ++queue.seq;
     queue.controller = new AbortController();
@@ -2417,6 +2419,13 @@
         queue.controller = null;
         setQueueBusy(queue);
         renderQueue(queue);
+        // Disabling the run button drops keyboard focus. Respect any intervening navigation.
+        const stillHere = document.activeElement === document.body || document.activeElement === queue.run;
+        if (keyboard && stillHere && !els.surfaceBatch.classList.contains("hidden")) {
+          const results = queue === batch ? els.batchResults : els.standaloneAuditResults;
+          const download = queue.result && results.querySelector("button:not(:disabled):not(.hidden)");
+          (download || queue.run).focus();
+        }
       }
     }
   }
@@ -2441,23 +2450,27 @@
 
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${status}`;
+      const position = batch.files[idx]?.position ?? idx + 1;
+      const name = `<span>#${position} <bdi>${escapeHtml(item.filename)}</bdi></span>`;
       if (item.ok) {
         tile.innerHTML = `
           <div class="variant-tile-head">
-            <span>${escapeHtml(item.filename)}</span>
+            ${name}
             <span class="audit-pill status-${status}">${t(status.toUpperCase())}</span>
           </div>
           <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
           ${formatFindingsHtml(auditItem)}
-          <button type="button" class="btn-secondary btn-sm">${t("Download")}</button>
+          <button type="button" class="btn-secondary btn-sm">${t("Download")} #${position}</button>
         `;
-        tile.querySelector("button").addEventListener("click", () => {
+        const button = tile.querySelector("button");
+        button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
+        button.addEventListener("click", () => {
           downloadBase64(item.image_base64, item.mime_type, item.output_filename);
         });
       } else {
         tile.innerHTML = `
           <div class="variant-tile-head">
-            <span>${escapeHtml(item.filename)}</span>
+            ${name}
             <span class="audit-pill status-fail">${t("FAIL")}</span>
           </div>
           ${formatFindingsHtml(auditItem || { findings: [{ code: "error", severity: "fail", message: item.error || "Failed" }] })}
@@ -2482,12 +2495,12 @@
     els.standaloneAuditCounts.textContent = auditCounts(audit);
     els.standaloneAuditMeta.textContent = t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));
     els.standaloneAuditList.innerHTML = "";
-    audit.items.forEach((item) => {
+    audit.items.forEach((item, idx) => {
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${item.status}`;
       tile.innerHTML = `
         <div class="variant-tile-head">
-          <span>${escapeHtml(item.filename)}</span>
+          <span>#${standalone.files[idx]?.position ?? idx + 1} <bdi>${escapeHtml(item.filename)}</bdi></span>
           <div class="tile-head-right">
             <span class="meta-label">${escapeHtml(item.format === "unknown" ? t("unknown") : item.format.toUpperCase())}</span>
             <span class="audit-pill status-${item.status}">${t(item.status.toUpperCase())}</span>

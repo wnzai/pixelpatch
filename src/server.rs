@@ -1,9 +1,11 @@
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::Instant;
 
 use anyhow::Context;
 use axum::{
     Json, Router,
+    body::{Body, Bytes},
     extract::{DefaultBodyLimit, Multipart, Request, State, multipart::MultipartError},
     http::{HeaderValue, StatusCode, header},
     middleware::{self, Next},
@@ -651,6 +653,45 @@ struct WebBatchResponse {
     items: Vec<WebBatchItem>,
 }
 
+impl WebBatchResponse {
+    fn into_segments(mut self) -> Result<Vec<Bytes>, String> {
+        // Serialize all metadata first, leaving empty strings for the base64 payloads.
+        // Only these fields use these keys. Serde escapes quotes in user strings.
+        let images = self
+            .items
+            .iter_mut()
+            .filter_map(|item| item.image_base64.as_mut());
+        let payloads: Vec<_> = self
+            .contact_sheet_base64
+            .iter_mut()
+            .chain(images)
+            .map(|value| Bytes::from(std::mem::take(value)))
+            .collect();
+        let json = serde_json::to_string(&self).map_err(|err| err.to_string())?;
+        let slots: Vec<_> = json
+            .match_indices(r#""contact_sheet_base64":"""#)
+            .chain(json.match_indices(r#""image_base64":"""#))
+            .map(|(index, slot)| index + slot.len() - 1)
+            .collect();
+        if slots.len() != payloads.len() {
+            return Err("invalid batch image slots".into());
+        }
+        let mut parts = Vec::with_capacity(2 * payloads.len() + 1);
+        let mut offset = 0;
+        let metadata = Bytes::from(json);
+        for (end, payload) in slots.into_iter().zip(payloads) {
+            if end <= offset {
+                return Err("invalid batch image order".into());
+            }
+            parts.push(metadata.slice(offset..end));
+            parts.push(payload);
+            offset = end;
+        }
+        parts.push(metadata.slice(offset..));
+        Ok(parts)
+    }
+}
+
 async fn batch_handler(mut multipart: Multipart) -> Response {
     let started = Instant::now();
     let mut uploads = Vec::new();
@@ -856,7 +897,21 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
     .await;
 
     match batch_res {
-        Ok(resp) => Json(resp).into_response(),
+        Ok(resp) => match resp.into_segments() {
+            Ok(parts) => {
+                let len = parts.iter().map(|part| part.len() as u64).sum::<u64>();
+                let stream = futures_util::stream::iter(parts.into_iter().map(Ok::<_, Infallible>));
+                (
+                    [
+                        (header::CONTENT_TYPE, "application/json".to_owned()),
+                        (header::CONTENT_LENGTH, len.to_string()),
+                    ],
+                    Body::from_stream(stream),
+                )
+                    .into_response()
+            }
+            Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+        },
         Err(err) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("batch worker failed: {err}"),
@@ -1194,4 +1249,56 @@ struct ErrorBody {
 
 fn api_error(status: StatusCode, message: String) -> Response {
     (status, Json(ErrorBody { error: message })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_segments_preserve_serde_bytes_and_reuse_image_storage() {
+        let item = |image: Option<&str>| WebBatchItem {
+            filename: "中文 \"image_base64\":\"\" \\ \n.png".into(),
+            output_filename: "out.png".into(),
+            ok: image.is_some(),
+            mime_type: image.map(|_| "image/png".into()),
+            image_base64: image.map(str::to_owned),
+            report: None,
+            error: image
+                .is_none()
+                .then(|| "\"contact_sheet_base64\":\"\"".into()),
+        };
+        for images in [vec![None], vec![Some("YQ=="), None, Some("Yg==")]] {
+            let succeeded = images.iter().flatten().count();
+            let response = WebBatchResponse {
+                total_files: images.len(),
+                succeeded,
+                failed: images.len() - succeeded,
+                total_bytes_before: succeeded,
+                total_bytes_after: succeeded,
+                total_duration_ms: 1.0,
+                contact_sheet_base64: (succeeded > 0).then(|| "Yw==".into()),
+                audit: summarize_audit("balanced", &AuditPolicy::default(), vec![]),
+                items: images.into_iter().map(item).collect(),
+            };
+            let expected = serde_json::to_vec(&response).unwrap();
+            let pointers: Vec<_> = response
+                .contact_sheet_base64
+                .iter()
+                .chain(
+                    response
+                        .items
+                        .iter()
+                        .filter_map(|i| i.image_base64.as_ref()),
+                )
+                .map(|s| s.as_ptr())
+                .collect();
+            let parts = response.into_segments().unwrap();
+            assert_eq!(parts.concat(), expected);
+            assert_eq!(parts.len(), 2 * pointers.len() + 1);
+            for (part, pointer) in parts.iter().skip(1).step_by(2).zip(pointers) {
+                assert_eq!(part.as_ptr(), pointer);
+            }
+        }
+    }
 }

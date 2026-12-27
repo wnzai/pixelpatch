@@ -1085,8 +1085,15 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let batch_json: serde_json::Value =
-        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(resp.headers()[header::CONTENT_TYPE], "application/json");
+    let length = resp.headers()[header::CONTENT_LENGTH]
+        .to_str()
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let body = resp.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body.len(), length);
+    let batch_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(batch_json["succeeded"], 5);
     assert_eq!(batch_json["failed"], 1);
     assert_eq!(cli_batch.failed, 1);

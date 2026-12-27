@@ -543,6 +543,12 @@
   }
 
   function jumpHistory(index) {
+    // Reactivating the selected step after a transfer failure retries the
+    // preview only. A history jump would replace the unsubmitted editor text.
+    if (index === state.historyIndex && state.previewFailure) {
+      retryPreview();
+      return;
+    }
     if (state.pendingEdit && index === state.historyIndex - 1) {
       cancelProcess();
       syncControlsFromRecipe();

@@ -1066,6 +1066,32 @@ async function checkPreviewRetry(browser, url) {
     assert.deepEqual({...after, image: before.image}, before);
     assert.ok(await el("errorBanner").isHidden());
 
+    // Re-selecting the current history entry is a retry, even with tab drafts off.
+    const current = page.locator(".history-entry.current");
+    for (const enabled of [false, true]) {
+      await el(enabled ? "enableTabDraft" : "clearTabDraft").click();
+      await failPreview(enabled ? "jpeg" : "png");
+      const before = await snapshot();
+      const count = requests.length;
+      await holdNextProcess(page);
+      await current.press("Enter");
+      await page.waitForFunction(() => window.heldResponse === 200);
+      await current.press("Enter");
+      assert.equal(requests.length, count + 1);
+      assert.deepEqual(await snapshot(), before);
+      const text = before.editor + "\t  ";
+      await el("recipeJsonArea").fill(text);
+      await release();
+      await retry.waitFor({state: "hidden"});
+      const after = await snapshot();
+      assert.deepEqual(after, {
+        ...before, editor: text, stored: enabled ? JSON.stringify(text) : null, image: after.image,
+      });
+      assert.match(after.image, enabled ? /^data:image\/jpeg/ : /^data:image\/png/);
+      assert.ok(await el("recipeJsonArea").evaluate(node => node === document.activeElement));
+      assert.equal(await page.locator("#savedDrafts button").count(), 0);
+    }
+
     // A newer edit and a replacement image each supersede a held retry.
     for (const change of ["edit", "image"]) {
       await failPreview("png");

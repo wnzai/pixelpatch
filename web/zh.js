@@ -391,6 +391,8 @@ const zh = {
   "Lost connection to PixelPatch. Keep this page open. Restart the server at the same address. {0}": "与 PixelPatch 的连接已断开。请保留本页，在原地址重启服务。{0}",
   "Retry Validate & Apply JSON.": "请重新点击「校验并应用 JSON」。",
   "Choose the recipe file again.": "请重新选择配方文件。",
+  "{0} Original image kept. Recipe not applied. {1}": "{0}。原图已保留，本次配方未应用。{1}",
+  "{0} Recipe not applied. {1}": "{0}。本次配方未应用。{1}",
   "Open the image again.": "请重新打开图片。",
   "Choose Retry preview.": "请点击「重试预览」。",
   "Retry Apply Suggestion.": "请重新点击「应用建议」。",

@@ -1194,6 +1194,8 @@
 
   }
 
+  let pendingImport = null;
+
   async function importRecipe(input) {
     const file = typeof input === "string" ? null : input;
     const seq = ++state.importSeq;
@@ -1201,12 +1203,14 @@
     const draft = els.recipeJsonArea.value;
     const current = () => seq === state.importSeq && revision === state.processSeq &&
       draft === els.recipeJsonArea.value;
+    const action = file ? "Choose the recipe file again." : "Retry Validate & Apply JSON.";
+    const pending = { current, action };
+    pendingImport = pending;
     clearError();
     clearToast();
     try {
       const text = file ? await file.text() : input;
       if (!current()) return;
-      const action = file ? "Choose the recipe file again." : "Retry Validate & Apply JSON.";
       const data = await requestWithRecovery("/api/recipe/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1224,6 +1228,8 @@
       const preview = state.sourceBlob ? await processRecipe(recipe, undefined, state, action) : null;
       if (!current()) return;
       cancelProcess();
+      // A file replaces the editor independently of opt-in tab storage.
+      if (file && !tabDraft.enabled) saveDraft();
       commitRecipe(recipe, file ? message("Loaded: {0}", file.name) : message("Applied Custom JSON"));
       if (preview) displayPreview(preview, null);
       showToast(file ? message("Loaded recipe {0}", file.name) : message("Validated & applied JSON recipe"));
@@ -1236,6 +1242,8 @@
       const detail = () => errorText(err.message);
       showError(file ? message("Failed to load recipe {0}: {1}", file.name, detail)
         : message("Recipe JSON error: {0}", detail));
+    } finally {
+      if (pendingImport === pending) pendingImport = null;
     }
   }
 
@@ -1557,7 +1565,8 @@
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
     // A pending import must not change the recipe the replacement will reuse.
-    state.importSeq++;
+    const interrupted = pendingImport?.current() ? pendingImport.action : null;
+    const seq = ++state.importSeq;
     cropExportDialog.close();
     clearPack();
     // Invalidate an outstanding retry as soon as a replacement is chosen.
@@ -1570,6 +1579,19 @@
     const request = new AbortController();
     state.sourceRequest = request;
     const filename = displayName || file?.name || "image.png";
+    const revision = state.processSeq;
+    const reportError = error => {
+      if (request.signal.aborted) return;
+      if (interrupted && seq === state.importSeq && revision === state.processSeq) {
+        const detail = typeof error === "function" ? error : () => errorText(error);
+        const key = state.sourceBlob
+          ? "{0} Original image kept. Recipe not applied. {1}"
+          : "{0} Recipe not applied. {1}";
+        showError(message(key, detail, () => t(interrupted)));
+      } else {
+        showError(error);
+      }
+    };
     try {
       let blob = file;
       if (!blob) {
@@ -1578,13 +1600,13 @@
         blob = await res.blob();
       }
       if (request.signal.aborted) return false;
-      if (!await setSourceImage(blob, filename, request.signal)) return false;
+      if (!await setSourceImage(blob, filename, request.signal, reportError)) return false;
       logActivity(file ? message("Opened local file: {0} ({1})", filename, formatBytes(file.size))
         : message("Loaded deterministic studio sample PNG"));
       if (toastMessage) showToast(toastMessage);
       return true;
     } catch (err) {
-      if (!request.signal.aborted) showError(err.recovery || err.message);
+      reportError(err.recovery || err.message);
       return false;
     } finally {
       if (state.sourceRequest === request) state.sourceRequest = null;
@@ -1601,10 +1623,10 @@
     return null;
   }
 
-  async function setSourceImage(blob, filename, signal) {
+  async function setSourceImage(blob, filename, signal, reportError) {
     const cameraFormat = unsupportedCameraFormat(blob, filename);
     if (cameraFormat) {
-      showError(
+      reportError(
         message("{0}: {1} images are not supported. Convert it to JPEG first (macOS: sips -s format jpeg in.heic --out in.jpg), or set iPhone Settings > Camera > Formats to Most Compatible.", filename, cameraFormat)
       );
       return false;
@@ -1616,7 +1638,7 @@
       try {
         await probe.decode();
       } catch {
-        if (!signal.aborted) showError(message("Unsupported or corrupted image file: {0}", filename));
+        reportError(message("Unsupported or corrupted image file: {0}", filename));
         return false;
       }
 

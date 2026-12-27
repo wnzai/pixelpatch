@@ -2974,10 +2974,13 @@ async function checkRecipeFiles(browser, url, binary) {
   const recipe = (...operations) => JSON.stringify({version: 1, strip_metadata: true, operations});
   const crop = recipe({op: "crop", x: 0, y: 0, width: 24, height: 16});
   const gray = recipe({op: "grayscale"});
-  const draft = '{"名称":"草稿", "operations": [';
+  const draft = '  {\n "名称":"草稿",\n "operations": [\n  ';
   try {
     const first = sample("first", 96, 64);
     const second = sample("second", 80, 48);
+    const damaged = path.join(dir, "bad.png");
+    fs.writeFileSync(damaged, "broken");
+    const file = path.join(dir, "same.json");
     const original = fs.readFileSync(second);
     for (const [locale, theme, width] of [["zh-CN", "dark", 320], ["en-US", "light", 390]]) {
       const page = await browser.newPage({locale, viewport: {width, height: 844}});
@@ -2989,7 +2992,8 @@ async function checkRecipeFiles(browser, url, binary) {
         if (request.url().endsWith("/api/recipe/validate")) validations.push(request.postData());
       });
       const choose = async text => {
-        await input.setInputFiles({name: "same.json", mimeType: "application/json", buffer: Buffer.from(text)});
+        fs.writeFileSync(file, text);
+        await input.setInputFiles(file);
         assert.equal(await input.inputValue(), "");
       };
       const load = async file => {
@@ -3026,6 +3030,24 @@ async function checkRecipeFiles(browser, url, binary) {
         await page.goto(url + "?theme=" + theme);
         await load(first);
         await page.locator('[data-tab="history"]').click();
+        await editor.fill(draft);
+        await choose("{bad");
+        await el("errorBanner").waitFor();
+        assert.equal(await editor.inputValue(), draft);
+        assert.equal(await el("savedDrafts").locator("button").count(), 0);
+        await choose(gray);
+        await el("toast").waitFor();
+        const drafts = el("savedDrafts").locator("button");
+        assert.equal(await drafts.count(), 1);
+        await drafts.first().click();
+        assert.equal(await editor.inputValue(), draft);
+        assert.equal(await page.evaluate(key => sessionStorage.getItem(key), tabDraftKey), null);
+        await page.reload();
+        await load(first);
+        await page.locator('[data-tab="history"]').click();
+        assert.equal(await drafts.count(), 0);
+        assert.ok(await el("enableTabDraft").isVisible());
+        validations.length = 0;
         await editor.fill(draft);
         await el("enableTabDraft").click();
         await holdRead();
@@ -3071,12 +3093,51 @@ async function checkRecipeFiles(browser, url, binary) {
         await el("exportBtn").click();
         const bytes = fs.readFileSync(await (await download).path());
         const output = path.join(dir, "expected.png");
-        const file = path.join(dir, "gray.json");
         fs.writeFileSync(file, gray);
         execFileSync(binary, ["apply", "-i", second, "-o", output, "-r", file, "--overwrite"]);
         assert.deepEqual(bytes, fs.readFileSync(output));
         assert.deepEqual(bytes, Buffer.from(result.preview.split(",")[1], "base64"));
         assert.deepEqual(fs.readFileSync(second), original);
+
+        const failReplacement = async () => {
+          await el("fileInput").setInputFiles(damaged);
+          await el("errorBanner").waitFor();
+          return el("errorBannerText").innerText();
+        };
+        assert.doesNotMatch(await failReplacement(), /未应用|not applied/);
+        await holdRead();
+        const before = await snapshot();
+        const warning = await failReplacement();
+        assert.match(warning, locale === "zh-CN" ? /原图已保留.*未应用.*重新选择配方文件/ :
+          /Original image kept.*not applied.*Choose the recipe file again/);
+        await release("releaseRead");
+        assert.deepEqual(await snapshot(), {...before, warning});
+        assert.deepEqual(validations, [gray, crop, "{bad", gray]);
+        await choose(crop);
+        await el("toast").waitFor();
+        assert.ok(await el("errorBanner").isHidden());
+        await editor.fill(gray);
+        await holdNextProcess(page, true);
+        await el("applyJsonBtn").click();
+        await page.waitForFunction(() => window.heldResponse === 200);
+        assert.match(await failReplacement(), locale === "zh-CN" ? /未应用.*校验并应用 JSON/ :
+          /not applied.*Retry Validate & Apply JSON/);
+        await release("releaseResponse");
+        assert.equal(await editor.inputValue(), gray);
+        await el("applyJsonBtn").click();
+        await el("toast").waitFor();
+        assert.ok(await el("errorBanner").isHidden());
+        assert.equal(await el("historyCounter").innerText(), "4/4");
+        await holdRead();
+        await editor.fill(draft);
+        assert.doesNotMatch(await failReplacement(), /未应用|not applied/);
+        await release("releaseRead");
+        await holdRead();
+        await el("fileInput").setInputFiles([]);
+        await release("releaseRead");
+        await el("toast").waitFor();
+        assert.equal(await el("historyCounter").innerText(), "5/5");
+        assert.deepEqual(validations, [gray, crop, "{bad", gray, crop, gray, gray, crop]);
       } finally {
         await page.close();
       }

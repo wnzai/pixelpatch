@@ -933,6 +933,114 @@ async function checkExportNotice(browser, url) {
   }
 }
 
+async function checkPreviousExport(browser, url) {
+  for (const [locale, theme, width] of [["zh-CN", "dark", 320], ["en-US", "light", 390]]) {
+    const page = await browser.newPage({locale, viewport: {width, height: 844}, hasTouch: true});
+    const el = id => page.locator("#" + id);
+    const button = el("exportBtn");
+    const toast = el("toast");
+    const zh = locale === "zh-CN";
+    const pick = async (buffer, name = "same.png") => {
+      const preview = await el("afterImg").getAttribute("src");
+      await el("fileInput").setInputFiles({name, mimeType: "image/png", buffer});
+      await page.waitForFunction(src => {
+        const img = document.querySelector("#afterImg");
+        return img.src.startsWith("data:") && img.src !== src;
+      }, preview);
+    };
+    const start = async () => {
+      await holdNextResponse(page, "/api/export");
+      const download = page.waitForEvent("download", file => file.suggestedFilename().endsWith(".png"));
+      await button.tap();
+      await page.waitForFunction(() => window.heldResponse === 200);
+      return async () => {
+        await page.evaluate(() => window.releaseResponse());
+        return download;
+      };
+    };
+    const preview = async () => Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64");
+    try {
+      await page.goto(url + "?theme=" + theme);
+      await page.addStyleTag({content: ".toast {font-size:24px}"});
+      const [red, cyan] = await page.evaluate(() => ["red", "cyan"].map(color => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 56;
+        canvas.height = 40;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 56, 40);
+        return canvas.toDataURL().split(",")[1];
+      })).then(images => images.map(data => Buffer.from(data, "base64")));
+      await pick(red);
+      const old = await preview();
+      const finish = await start();
+      await pick(cyan, "other.png");
+      await pick(red, "intermediate.png");
+      await pick(cyan);
+      assert.ok(await button.isDisabled());
+      assert.match(await button.innerText(), zh ? /先前图片/ : /previous image/);
+      await el("sourceInfoBtn").focus();
+      const first = await finish();
+      assert.equal(first.suggestedFilename(), "same-pixelpatch-source-1.png");
+      assert.deepEqual(fs.readFileSync(await first.path()), old);
+      assert.notDeepEqual(await preview(), old);
+      assert.ok((await toast.ariaSnapshot()).includes(first.suggestedFilename()));
+      assert.match(await toast.locator(".compact-toast").innerText(), zh ? /先前图片/ : /previous image/i);
+      assert.ok(await page.evaluate(() => {
+        const box = document.querySelector("#toast").getBoundingClientRect();
+        return document.activeElement.id === "sourceInfoBtn" && box.width > 0 && box.right <= innerWidth &&
+          [document.activeElement, document.querySelector("#exportBtn")].every(node => {
+            const rect = node.getBoundingClientRect();
+            return box.top >= rect.bottom + 4 || box.bottom <= rect.top - 4;
+          });
+      }));
+      await el("studioLanguageBtn").click();
+      assert.match(await toast.locator(".compact-toast").innerText(), zh ? /previous image/i : /先前图片/);
+      const next = page.waitForEvent("download");
+      await button.tap();
+      const current = await next;
+      assert.equal(current.suggestedFilename(), "same-pixelpatch.png");
+      assert.deepEqual(fs.readFileSync(await current.path()), await preview());
+      const finishSame = await start();
+      await el("fileInput").setInputFiles([]);
+      await el("fileInput").setInputFiles({name: "bad.png", mimeType: "image/png", buffer: Buffer.from("bad")});
+      await el("errorBanner").waitFor();
+      const warning = await el("errorBannerText").innerText();
+      assert.doesNotMatch(await button.innerText(), /先前图片|previous image/);
+      assert.equal((await finishSame()).suggestedFilename(), "same-pixelpatch.png");
+      assert.equal(await el("errorBannerText").innerText(), warning);
+      await el("errorDismissBtn").click();
+      const finishOther = await start();
+      await pick(red, "different.png");
+      await page.locator('[data-tab="history"]').click();
+      const recipe = page.waitForEvent("download");
+      await el("saveRecipeFileBtn").click();
+      const saved = await recipe;
+      assert.equal((await finishOther()).suggestedFilename(), "same-pixelpatch.png");
+      assert.ok((await toast.ariaSnapshot()).includes(saved.suggestedFilename()));
+      let release;
+      const pending = new Promise(resolve => { release = resolve; });
+      await page.route("**/api/export", async route => {
+        await pending;
+        await route.abort("failed");
+      }, {times: 1});
+      const request = page.waitForRequest("**/api/export");
+      await button.tap();
+      await request;
+      await pick(cyan);
+      await el("fileInput").setInputFiles({name: "broken.png", mimeType: "image/png", buffer: Buffer.from("bad")});
+      await el("errorBanner").waitFor();
+      const currentError = await el("errorBannerText").innerText();
+      release();
+      await page.waitForSelector("#exportBtn:enabled");
+      assert.equal(await el("errorBannerText").innerText(), currentError);
+      assert.deepEqual(await preview(), fs.readFileSync(await current.path()));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function checkQueueStatus(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
   try {
@@ -3559,6 +3667,7 @@ async function main() {
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
     await checkExportNotice(browser, url);
+    await checkPreviousExport(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);
     await checkPreviewRetry(browser, url);

@@ -23,6 +23,7 @@
     sourceName: "sample",
     sourceFilename: "sample.png",
     sourceUrl: null,
+    sourceNumber: 0,
     sourceWidth: 0,
     sourceHeight: 0,
     presets: [],
@@ -307,6 +308,9 @@
   function renderBusyButton(button) {
     const labels = busyButtons.get(button);
     button.textContent = t(labels.running || labels.ready);
+    if (button === els.exportBtn) {
+      button.setAttribute("aria-label", t(labels.running || "Export processed image"));
+    }
   }
 
   function setBusy(button, ready, running, unavailable = false) {
@@ -340,7 +344,7 @@
     const compact = document.createElement("span");
     compact.className = "compact-toast";
     compact.setAttribute("aria-hidden", "true");
-    compact.textContent = t("Download requested");
+    compact.textContent = t(state.toast.compactKey);
     els.toast.replaceChildren(detail, compact);
     if (state.toast.positioning) positionDownloadToast(state.toast);
   }
@@ -414,9 +418,9 @@
     update();
   }
 
-  function showToast(msg, owner = null, trigger = null) {
+  function showToast(msg, owner = null, trigger = null, compactKey = "Download requested") {
     clearToast();
-    const toast = { message: msg, owner, trigger, x: 0, y: 0 };
+    const toast = { message: msg, owner, trigger, compactKey, x: 0, y: 0 };
     state.toast = toast;
     renderToast();
     els.toast.classList.remove("hidden");
@@ -1685,19 +1689,24 @@
     cancelProcess();
     clearSuggestion();
     clearPack();
-    clearToast();
+    if (!state.toast?.owner) clearToast();
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceBlob = blob;
     state.sourceFilename = filename;
     state.sourceName = filename.replace(/\.[^.]+$/, "") || "image";
     state.sourceUrl = tempUrl;
+    state.sourceNumber++;
     state.sourceWidth = preview.report.before.width;
     state.sourceHeight = preview.report.before.height;
 
     els.beforeImg.src = state.sourceUrl;
     els.emptyStage.classList.add("hidden");
     els.compareViewport.classList.remove("hidden");
-    els.exportBtn.disabled = !!busyButtons.get(els.exportBtn)?.running;
+    if (busyButtons.get(els.exportBtn)?.running) {
+      setBusy(els.exportBtn, "Export", "Exporting previous image…");
+    } else {
+      els.exportBtn.disabled = false;
+    }
     const dimensions = `${state.sourceWidth}×${state.sourceHeight}`;
     document.getElementById("sourceFilename").textContent = filename;
     document.getElementById("sourceSize").textContent = ` · ${dimensions} · ${formatBytes(blob.size)}`;
@@ -2320,6 +2329,7 @@
 
     const filename = state.sourceName;
     const source = state.sourceUrl;
+    const sourceNumber = state.sourceNumber;
     const previousError = state.error;
     const previousToast = state.toast;
     const revision = state.processSeq;
@@ -2339,10 +2349,18 @@
 
       const blob = await requestWithRecovery("/api/export", { method: "POST", body: form }, "Retry Export. Only the applied recipe is used.");
       const ext = format === "jpeg" ? "jpg" : format;
-      const name = `${filename}-pixelpatch.${ext}`;
+      const previous = state.sourceUrl !== source;
+      const suffix = previous && state.sourceName === filename ? `-source-${sourceNumber}` : "";
+      const name = `${filename}-pixelpatch${suffix}.${ext}`;
       requestDownload(blob, name);
-      logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
-      if (state.sourceUrl === source) {
+      if (previous) {
+        const notice = message("Download requested for previous image: {0}. Check your browser downloads.", name);
+        logActivity(notice);
+        if (!state.toast || state.toast === previousToast) {
+          showToast(notice, null, els.exportBtn, "Previous image: download requested");
+        }
+      } else {
+        logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
         if (previousError && state.error === previousError && previousError === exportError) clearError();
         if (!state.toast || state.toast === previousToast) showDownloadRequest(name, null, els.exportBtn);
       }

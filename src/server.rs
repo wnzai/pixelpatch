@@ -33,6 +33,8 @@ const APP_CSS: &str = include_str!("../web/app.css");
 const APP_JS: &str = concat!(
     include_str!("../web/zh.js"),
     "\n",
+    include_str!("../web/batch-zip.js"),
+    "\n",
     include_str!("../web/app.js")
 );
 const FAVICON_SVG: &str = include_str!("../site/assets/favicon.svg");

@@ -2525,10 +2525,54 @@ async function checkSourceDetails(browser, url) {
       assert.equal(await el("recipeJsonArea").inputValue(), draft);
       await page.addStyleTag({content: ".stage-status-wrap *, #sourceInfoDialog * {font-size: 23px !important}"});
       await checkSuffix();
+      const previous = page.locator('[data-surface="batch"]');
+      await previous.focus();
+      await page.keyboard.press("Tab");
+      // macOS WebKit skips buttons with Tab under its default keyboard settings.
+      if (browser.browserType().name() === "webkit" && !await button.evaluate(node => node === document.activeElement)) {
+        await previous.focus();
+        await page.keyboard.press("Alt+Tab");
+      }
+      assert.ok(await button.evaluate(node => node === document.activeElement));
+      await page.keyboard.down("Space");
+      assert.ok(await el("afterBadge").isVisible());
+      await page.keyboard.up("Space");
+      assert.ok(await dialog.isVisible());
+      await page.keyboard.press("Escape");
+      assert.ok(await dialog.isHidden());
+      assert.ok(await button.evaluate(node => node === document.activeElement));
       await button.press("Space");
+      assert.ok(await dialog.isVisible());
       assert.equal(await el("sourceInfoName").innerText(), prefix + "B.png");
       assert.equal(await el("sourceInfoTitle").innerText(), zh ? "File details" : "文件详情");
       assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth && document.documentElement.scrollWidth <= innerWidth));
+      await page.keyboard.press("Space");
+      assert.ok(await dialog.isHidden());
+      assert.ok(await button.evaluate(node => node === document.activeElement));
+
+      await page.locator('[data-mode="after"]').press("Space");
+      assert.ok(await el("beforeBadge").isHidden());
+      await el("intentInput").press("Space");
+      assert.equal(await el("intentInput").inputValue(), " ");
+      await page.locator('[data-tab="adjust"]').press("Space");
+      await el("ctrlAutoLevel").press("Space");
+      assert.ok(await el("ctrlAutoLevel").isChecked());
+      await el("ctrlExposure").focus();
+      await page.keyboard.down("Space");
+      assert.ok(await el("beforeBadge").isHidden());
+      await page.keyboard.up("Space");
+
+      await el("canvasFrame").click({position: {x: 2, y: 2}});
+      await page.keyboard.down("Space");
+      assert.ok(await el("beforeBadge").isVisible());
+      assert.ok(await el("afterBadge").isHidden());
+      await page.keyboard.up("Space");
+      assert.ok(await el("beforeBadge").isHidden());
+      assert.ok(await el("afterBadge").isVisible());
+      await page.keyboard.down("Space");
+      await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+      assert.ok(await el("beforeBadge").isHidden());
+      await page.keyboard.up("Space");
     } finally {
       await page.close();
     }

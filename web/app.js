@@ -905,7 +905,7 @@
 
     // Global keyboard shortcuts: Escape, Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
     window.addEventListener("keydown", (e) => {
-      if (preview.open || cropExportDialog.open || sourceInfoDialog.open) return;
+      if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         state.suggestionSeq++;
         if (!els.aiDrawer.classList.contains("hidden")) {
@@ -955,7 +955,9 @@
         return;
       }
 
-      if (e.code === "Space" && !isInput && state.sourceBlob && state.surface === "single") {
+      if (e.code === "Space" && state.sourceBlob && state.surface === "single") {
+        // Space activates buttons and toggles checkboxes on keyup.
+        if (e.defaultPrevented || e.target.closest("button, input, textarea, select, a, summary, [contenteditable], [tabindex]")) return;
         e.preventDefault();
         if (state.savedViewModeBeforePeek === null) {
           state.savedViewModeBeforePeek = state.viewMode;
@@ -965,12 +967,16 @@
       }
     });
 
+    function endPeek() {
+      if (state.savedViewModeBeforePeek === null) return;
+      state.viewMode = state.savedViewModeBeforePeek;
+      state.savedViewModeBeforePeek = null;
+      updateComparisonView();
+    }
+
+    window.addEventListener("blur", endPeek);
     window.addEventListener("keyup", (e) => {
-      if (e.code === "Space" && state.savedViewModeBeforePeek !== null) {
-        state.viewMode = state.savedViewModeBeforePeek;
-        state.savedViewModeBeforePeek = null;
-        updateComparisonView();
-      }
+      if (e.code === "Space") endPeek();
     });
 
     // Tablist Left/Right arrow keyboard navigation

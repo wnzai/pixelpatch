@@ -331,7 +331,8 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
   background: var(--accent-hover);
 }
 
-.btn-primary:disabled {
+.btn-primary:disabled,
+.btn-primary[aria-disabled="true"] {
   opacity: 0.35;
   cursor: not-allowed;
 }

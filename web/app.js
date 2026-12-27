@@ -2527,6 +2527,7 @@
     clearQueueResults(queue);
     renderQueue(queue);
     setQueueBusy(queue, true);
+    let readingResponse = false;
     try {
       const form = new FormData();
       queue.files.forEach(({ file }) => form.append("images", file, file.name));
@@ -2544,7 +2545,9 @@
         queue.error = queueFailure(queue, message("The server rejected the request as too large. Remove files and retry."));
         return;
       }
+      readingResponse = res.ok;
       const data = await res.json();
+      readingResponse = false;
       if (seq !== queue.seq) return;
       if (!res.ok) throw new Error(data.error || (queue === batch ? "Batch processing failed" : "Audit failed"));
 
@@ -2564,11 +2567,13 @@
     } catch (err) {
       if (seq !== queue.seq) return;
       clearQueueResults(queue);
-      const disconnected = err instanceof TypeError && isNetworkFailure(err.message);
-      const detail = disconnected
-        ? message("Lost connection to the local PixelPatch server. Keep this page open. Restart the server at the same address, then retry {0}. Save unsubmitted edits and results before reloading.",
-          () => t(queue === batch ? "this batch" : "this audit"))
-        : () => errorText(err.message, false);
+      const retry = () => t(queue === batch ? "this batch" : "this audit");
+      let detail = () => errorText(err.message, false);
+      if (readingResponse && (err instanceof TypeError || err.name === "NetworkError")) {
+        detail = message("The response was interrupted. Keep this page open and retry {0}. Save edits before reloading. You must select files again and may lose unsaved changes.", retry);
+      } else if (err instanceof TypeError && isNetworkFailure(err.message)) {
+        detail = message("Lost connection to PixelPatch. Keep this page open. Restart the server at the same address, then retry {0}. Save edits before reloading. You must select files again and may lose unsaved changes.", retry);
+      }
       queue.error = queueFailure(queue, detail);
       if (queue === batch) showError(queue.error);
     } finally {

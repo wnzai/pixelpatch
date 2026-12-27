@@ -680,7 +680,7 @@ async function checkQueueStatus(browser, url) {
         new MutationObserver(() => window.queueLog.push(node.innerText))
           .observe(node, {childList: true, subtree: true});
       });
-      for (const status of [0, 413, 500, 200]) {
+      for (const status of [0, "interrupted", 413, 500, 200]) {
         let release, started;
         const gate = new Promise(resolve => { release = resolve; });
         const entered = new Promise(resolve => { started = resolve; });
@@ -690,10 +690,21 @@ async function checkQueueStatus(browser, url) {
           started();
           await gate;
           if (status === 0) await route.abort("connectionrefused");
-          else if (status === 200) await route.continue();
+          else if (status === 200 || status === "interrupted") await route.continue();
           else await route.fulfill({status, json: {error: "Failed to fetch"}});
         };
         await page.route("**" + endpoint, handler);
+        if (status === "interrupted") {
+          await page.evaluate(() => {
+            const request = window.fetch;
+            window.fetch = async (...args) => {
+              window.fetch = request;
+              const response = await request(...args);
+              response.json = async () => { throw new TypeError("Failed to fetch"); };
+              return response;
+            };
+          });
+        }
         await run.press("Enter");
         await entered;
         assert.ok(await focused(run));
@@ -730,8 +741,8 @@ async function checkQueueStatus(browser, url) {
           const checkRecovery = async chinese => {
             const warning = await summary.locator(".batch-warning").innerText();
             assert.match(warning, chinese
-              ? /保留本页.*原地址重启.*手动重试.*刷新前.*保存/
-              : /Keep this page open.*same address.*retry.*Save unsubmitted edits and results before reloading/);
+              ? /保留本页.*原地址重启.*手动重试.*刷新前.*保存.*重新选择文件.*可能丢失/
+              : /Keep this page open.*same address.*retry.*Save edits before reloading.*select files again.*may lose unsaved changes/);
             assert.ok(warning.includes(chinese ? (audit ? "本次审计" : "本批处理") : (audit ? "this audit" : "this batch")));
             if (audit) assert.ok(await banner.isHidden());
             else assert.equal(await banner.innerText(), warning);
@@ -744,6 +755,10 @@ async function checkQueueStatus(browser, url) {
           await language.click();
           await page.evaluate(() => window.queueLog.splice(0));
           assert.equal(requests, 1);
+        } else if (status === "interrupted") {
+          assert.match(log[1], audit ? /响应传输中断.*重新选择文件/ : /response was interrupted.*select files again/);
+          assert.doesNotMatch(log[1], /Restart|重启/);
+          if (!audit) assert.equal(await page.locator("#errorBannerText").innerText(), await summary.locator(".batch-warning").innerText());
         } else {
           assert.doesNotMatch(log[1], /same address|原地址重启|reload this page|刷新页面/);
           if (status === 413) assert.ok(await page.locator("#errorBanner").isHidden());

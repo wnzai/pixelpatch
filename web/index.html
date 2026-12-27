@@ -674,6 +674,18 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <dialog id="cropExportDialog" aria-labelledby="cropExportTitle" aria-describedby="cropExportDetails">
+    <h2 id="cropExportTitle"></h2>
+    <div id="cropExportDetails">
+      <bdi id="cropExportFilename"></bdi>
+      <p id="cropExportRange"></p>
+      <p id="cropExportWarning"></p>
+    </div>
+    <div class="crop-export-actions">
+      <button type="button" class="btn-secondary" id="cancelCropExport" autofocus>Cancel and edit</button>
+      <button type="button" class="btn-primary" id="confirmCropExport"></button>
+    </div>
+  </dialog>
   <dialog id="queuePreview" aria-labelledby="queuePreviewName">
     <form method="dialog">
       <button type="submit" class="btn-secondary" autofocus>Close</button>

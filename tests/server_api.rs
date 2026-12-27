@@ -999,7 +999,8 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
     use pixelpatch::audit::find_audit_profile;
     use pixelpatch::batch::{BatchOptions, run_batch_with_audit};
     use pixelpatch::export_pack::{builtin_export_templates, write_export_pack_with_audit};
-    use pixelpatch::ops::OutputFormat;
+    use pixelpatch::fixture::generate_alpha_fixture;
+    use pixelpatch::ops::{EncodeOptions, OutputFormat, encode_image};
     use pixelpatch::recipe::find_preset;
 
     let app = build_router(AppState::default());
@@ -1009,8 +1010,14 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
     // 1. Batch parity: Studio /api/batch vs CLI run_batch_with_audit (images + contact sheet).
     let imgs = [
         ("a.png", generate_sample_png_bytes(180, 120).unwrap()),
+        ("bad.png", b"invalid PNG".to_vec()),
         ("b.png", generate_sample_png_bytes(120, 180).unwrap()),
-        ("c.png", generate_sample_png_bytes(150, 150).unwrap()),
+        (
+            "c.png",
+            encode_image(&generate_alpha_fixture(150, 150), EncodeOptions::default())
+                .unwrap()
+                .0,
+        ),
     ];
     let tmp = tempfile::tempdir().unwrap();
     let in_dir = tmp.path().join("in");
@@ -1021,7 +1028,7 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
     }
     let cli_sheet_path = tmp.path().join("cli-batch-sheet.png");
     let ecom = find_audit_profile("ecommerce").unwrap();
-    run_batch_with_audit(
+    let cli_batch = run_batch_with_audit(
         &BatchOptions {
             input_dir: in_dir.clone(),
             output_dir: out_dir.clone(),
@@ -1077,9 +1084,22 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
     assert_eq!(resp.status(), StatusCode::OK);
     let batch_json: serde_json::Value =
         serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(batch_json["succeeded"], 3);
+    assert_eq!(batch_json["failed"], 1);
+    assert_eq!(cli_batch.failed, 1);
     for (idx, (name, _)) in imgs.iter().enumerate() {
+        let item = &batch_json["items"][idx];
+        assert_eq!(item["filename"], *name);
+        if *name == "bad.png" {
+            assert_eq!(item["ok"], false);
+            assert!(item["error"].is_string());
+            assert!(item.get("image_base64").is_none());
+            assert!(!out_dir.join(name).exists());
+            continue;
+        }
+        assert_eq!(item["ok"], true);
         let web_bytes = base64::engine::general_purpose::STANDARD
-            .decode(batch_json["items"][idx]["image_base64"].as_str().unwrap())
+            .decode(item["image_base64"].as_str().unwrap())
             .unwrap();
         let cli_bytes = std::fs::read(out_dir.join(name)).unwrap();
         assert_eq!(web_bytes, cli_bytes, "batch output mismatch for {name}");

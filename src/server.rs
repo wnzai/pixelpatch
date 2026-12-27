@@ -651,7 +651,7 @@ struct WebBatchResponse {
 
 async fn batch_handler(mut multipart: Multipart) -> Response {
     let started = Instant::now();
-    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut uploads = Vec::new();
     let mut recipe_raw: Option<String> = None;
     let mut format_raw: Option<String> = None;
     let mut quality_raw: Option<String> = None;
@@ -674,7 +674,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
                 }
                 let fname = field.file_name().unwrap_or("image.png").to_string();
                 match field.bytes().await {
-                    Ok(data) => uploads.push((fname, data.to_vec())),
+                    Ok(data) => uploads.push((fname, data)),
                     Err(e) => {
                         return multipart_error_response(
                             e,

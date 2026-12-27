@@ -463,7 +463,7 @@ fn verify_existing(path: &Path, expected: &[u8]) -> Result<()> {
         .map_err(|err| PixelPatchError::path_io("read existing output", path, err))?;
     if actual != expected {
         return Err(PixelPatchError::BatchConflict(format!(
-            "output bytes differ (existing {} B, recomputed {} B)",
+            "output bytes differ (existing {} B, recomputed {} B). Verification compares encoded bytes and cannot determine the cause. Keep the old files and retry with a new --output-dir and fresh --audit-report and --contact-sheet paths if used",
             actual.len(),
             expected.len()
         )));

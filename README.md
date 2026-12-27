@@ -149,6 +149,12 @@ Check that help lists `--verify-existing`, then open the address printed by Stud
 
 **Verify existing exports** with `batch --verify-existing` when inputs or settings may have changed. PixelPatch renders each current input with the resolved recipe, format, JPEG quality and byte budget, then compares existing outputs byte for byte. A match confirms the current result only. Different inputs or recipes can produce the same bytes. Verification costs a full render per image, including encoding and any size retries. Matches count as skipped and JSON reports their number in `verified_existing`. A mismatch, unreadable file or processing error exits nonzero with per-item diagnostics and discards all staged images, sheets and reports. Missing outputs are published on success. When retrying, keep the existing files and change the path for each occupied option listed in the error, `--contact-sheet` or `--audit-report`. For example, use `--contact-sheet retry.png --audit-report retry.json` when both files exist. The flag conflicts with `--overwrite`. Quality gates still run after publication.
 
+**Recover from an output mismatch** by keeping the old album and rerunning the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes. A mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
+
+```sh
+pixelpatch batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
+```
+
 ### Tab drafts
 
 **Optional tab drafts** are off by default. In **History → Recipe JSON**, choose **Enable tab drafts** to save the current editor text and subsequent changes in this tab's `sessionStorage`. This includes invalid JSON, whitespace and empty text. Draft saving makes no network requests and stores no image data, AI credentials, file paths or history from elsewhere in Studio. Anything you type into the editor is included, so keep secrets out of it.

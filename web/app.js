@@ -2328,6 +2328,37 @@
   const pageExportId = Array.from(crypto.getRandomValues(new Uint8Array(6)),
     byte => byte.toString(16).padStart(2, "0")).join("");
 
+  function imageDownloadName(stem, suffix, ext) {
+    // Firefox can truncate names beyond 252 bytes (250 for WebP).
+    // Reserve the ASCII ending first and keep whole user-visible characters.
+    const ending = `-pixelpatch${suffix}.${ext}`;
+    const encoder = new TextEncoder();
+    const budget = (ext === "webp" ? 250 : 252) - ending.length;
+    if (encoder.encode(stem).length <= budget) return stem + ending;
+
+    const marker = "…";
+    let remaining = budget - encoder.encode(marker).length;
+    const parts = Array.from(new Intl.Segmenter().segment(stem), part => part.segment);
+    let head = "";
+    let tail = "";
+    const headBudget = Math.floor(remaining / 2);
+    let used = 0;
+    for (const part of parts) {
+      const size = encoder.encode(part).length;
+      if (used + size > headBudget) break;
+      head += part;
+      used += size;
+    }
+    remaining -= used;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      const size = encoder.encode(parts[i]).length;
+      if (size > remaining) break;
+      tail = parts[i] + tail;
+      remaining -= size;
+    }
+    return head + marker + tail + ending;
+  }
+
   function exportSettings(previous = null) {
     const { quality, targetKb } = getValidatedCompressionParams(previous);
     const format = els.exportFormat.value;
@@ -2390,7 +2421,7 @@
       if (previous && nameKey(state.sourceName) === nameKey(filename)) suffix = `-source-${sourceNumber}`;
       if (earlier && format === els.exportFormat.value) suffix = `-version-${activeExport.number}`;
       if (suffix) suffix += `-${pageExportId}`;
-      const name = `${filename}-pixelpatch${suffix}.${ext}`;
+      const name = imageDownloadName(filename, suffix, ext);
       requestDownload(blob, name);
       if (previous) {
         notifyExport(message("Download requested for previous image: {0}. Check your browser downloads.", name),

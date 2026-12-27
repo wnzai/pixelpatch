@@ -938,6 +938,7 @@ async function checkExportNotice(browser, url) {
 async function checkPageExportNames(browser, url) {
   const context = await browser.newContext({locale: "zh-CN", viewport: {width: 320, height: 844}});
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-page-names-"));
+  const stem = "海岸".repeat(38) + "é";
   const ids = new Set();
   try {
     const first = await context.newPage();
@@ -981,13 +982,13 @@ async function checkPageExportNames(browser, url) {
         assert.deepEqual(fs.readFileSync(output), bytes);
         return match[2];
       };
-      await pick(color, "海岸é.png");
+      await pick(color, stem + ".png");
       const version = await collect(async () => {
         const old = await el("afterImg").getAttribute("src");
         await el("ctrlGrayscale").check();
         await page.waitForFunction(src => document.querySelector("#afterImg").src !== src, old);
       }, "version");
-      const source = await collect(() => pick("yellow", "海岸e\u0301.png"), "source");
+      const source = await collect(() => pick("yellow", stem.normalize("NFD") + ".png"), "source");
       assert.equal(source, version);
       assert.ok(!ids.has(version));
       ids.add(version);
@@ -1010,12 +1011,71 @@ async function checkPageExportNames(browser, url) {
     const retry = second.waitForEvent("download");
     await second.locator("#exportBtn").click();
     const file = await retry;
-    assert.equal(file.suggestedFilename().normalize("NFC"), "海岸é-pixelpatch.png");
+    assert.equal(file.suggestedFilename().normalize("NFC"), stem + "-pixelpatch.png");
     assert.ok(await second.locator("#errorBanner").isHidden());
     assert.deepEqual(fs.readFileSync(await file.path()), Buffer.from(
       (await second.locator("#afterImg").getAttribute("src")).split(",")[1], "base64"));
   } finally {
     await context.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+async function checkLongExportNames(browser, url) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-long-names-"));
+  const page = await browser.newPage({locale: "zh-CN", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  const bytes = await (await page.request.get(url + "/api/sample")).body();
+  const ascii = length => "a".repeat(length - 2) + "AB";
+  const cases = [
+    ...[214, 217, 218, 228, 228].map(length => [ascii(length), "png"]),
+    ["海岸".repeat(40) + "甲", "jpeg"],
+    ["海岸".repeat(40) + "乙", "jpeg"],
+    ["e\u0301".repeat(79) + "末尾", "png"],
+    ["🌅".repeat(60) + "AB", "webp"],
+  ];
+  try {
+    await page.goto(url + "?theme=dark");
+    for (const [stem, format] of cases) {
+      const ext = format === "jpeg" ? "jpg" : format;
+      await el("fileInput").setInputFiles({name: stem + ".png", mimeType: "image/png", buffer: bytes});
+      await page.waitForSelector("#exportBtn:enabled");
+      if (await el("exportFormat").inputValue() !== format) await el("exportFormat").selectOption(format);
+      await page.waitForFunction(format => document.querySelector("#afterImg").src.startsWith("data:image/" + format), format);
+      const preview = await el("afterImg").getAttribute("src");
+      await holdNextResponse(page, "/api/export");
+      await el("exportBtn").click();
+      await page.waitForFunction(() => window.heldResponse === 200);
+      await el("ctrlGrayscale").check();
+      await page.waitForFunction(src => document.querySelector("#afterImg").src !== src, preview);
+      // Firefox may save WebP directly without a Playwright download event.
+      const diskOnly = format === "webp" && browser.browserType().name() === "firefox";
+      const event = diskOnly ? null : page.waitForEvent("download");
+      await page.evaluate(() => window.releaseResponse());
+      await page.waitForFunction(() => !document.querySelector("#exportBtn").disabled);
+      const file = event && await event;
+      const name = file ? file.suggestedFilename() : await page.evaluate(() =>
+        document.querySelector("#toast span").textContent.match(/：(.+?\.webp)/)[1]);
+      const normalized = name.normalize("NFC");
+      assert.ok(Buffer.byteLength(name) <= (format === "webp" ? 250 : 252));
+      assert.match(normalized, new RegExp("-pixelpatch-version-1-[a-f0-9]{12}\\." + ext + "$"));
+      assert.ok(normalized.startsWith(Array.from(stem.normalize("NFC"))[0]));
+      assert.ok(normalized.includes(stem.slice(-1) + "-pixelpatch"));
+      assert.equal(normalized.includes("…"), stem.length !== 214);
+      const messages = await page.evaluate(() => [
+        document.querySelector("#toast").textContent,
+        document.querySelector("#activityLog li").textContent,
+      ]);
+      assert.ok(messages.every(text => text.normalize("NFC").includes(normalized)));
+      if (file) {
+        const output = path.join(dir, name);
+        fs.writeFileSync(output, fs.readFileSync(await file.path()), {flag: "wx"});
+        assert.deepEqual(fs.readFileSync(output), Buffer.from(preview.split(",")[1], "base64"));
+      }
+      if (!diskOnly) await page.reload();
+    }
+  } finally {
+    await page.close();
     fs.rmSync(dir, {recursive: true, force: true});
   }
 }
@@ -3943,6 +4003,7 @@ async function main() {
     await checkExportNotice(browser, url);
     await checkExportRevision(browser, url);
     await checkPageExportNames(browser, url);
+    await checkLongExportNames(browser, url);
     await checkPreviousExport(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);

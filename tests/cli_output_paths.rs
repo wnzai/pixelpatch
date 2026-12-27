@@ -1408,3 +1408,93 @@ fn verified_auxiliary_conflicts_keep_path_protections_and_default_help() {
         &["src/b.png"],
     );
 }
+
+#[test]
+fn verified_resume_explains_equal_length_and_encoding_only_mismatches() {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ColorType, ImageEncoder, RgbaImage};
+
+    let dir = fixture();
+    let root = dir.path();
+    let strict = "batch -i src -o out --verify-existing --keep-metadata";
+    let a = root.join("out/a.png");
+    let b = root.join("out/b.png");
+    let pixels = image::open(root.join("src/a.png")).unwrap().into_rgba8();
+    let encode = |image: &RgbaImage, compression| {
+        let mut bytes = Vec::new();
+        PngEncoder::new_with_quality(&mut bytes, compression, FilterType::NoFilter)
+            .write_image(
+                image,
+                image.width(),
+                image.height(),
+                ColorType::Rgba8.into(),
+            )
+            .unwrap();
+        bytes
+    };
+
+    // Passthrough lets us control the exact expected PNG bytes.
+    let first = encode(&pixels, CompressionType::Uncompressed);
+    fs::write(root.join("src/b.png"), &first).unwrap();
+    succeed(root, strict);
+    let original_a = fs::read(&a).unwrap();
+    assert_eq!(fs::read(&b).unwrap(), first);
+
+    // A valid PNG with identical decoded pixels but different compression.
+    let recoded = encode(&pixels, CompressionType::Best);
+    assert_ne!(original_a, recoded);
+    assert_eq!(
+        image::load_from_memory(&recoded).unwrap().into_rgba8(),
+        pixels
+    );
+    fs::write(&a, recoded).unwrap();
+
+    // Uncompressed RGBA rows have a fixed size even when a channel changes.
+    let mut changed = pixels.clone();
+    changed.get_pixel_mut(30, 23).0[0] ^= 1;
+    let second = encode(&changed, CompressionType::Uncompressed);
+    assert_eq!(first.len(), second.len());
+    assert_ne!(first, second);
+    fs::write(&b, &second).unwrap();
+    let before = snapshot(root);
+    let result = run(root, &format!("{strict} --json"));
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["failed"], 2);
+    assert_eq!(data["verified_existing"], 0);
+    assert_eq!(data["succeeded"], 0);
+    let error = data["items"][1]["error"].as_str().unwrap();
+    assert!(error.contains(&format!(
+        "existing {} B, recomputed {} B",
+        second.len(),
+        first.len()
+    )));
+    for text in [
+        "output bytes differ",
+        "encoded bytes",
+        "cannot determine the cause",
+        "--output-dir",
+        "--audit-report",
+        "--contact-sheet",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+    assert_eq!(snapshot(root), before);
+    reject(
+        root,
+        strict,
+        &[
+            "encoded bytes",
+            "--output-dir",
+            "--audit-report",
+            "--contact-sheet",
+        ],
+    );
+    fs::write(&a, &original_a).unwrap();
+    fs::write(&b, &first).unwrap();
+    let retry: serde_json::Value =
+        serde_json::from_str(&succeed(root, &format!("{strict} --json"))).unwrap();
+    assert_eq!(retry["verified_existing"], 2);
+    assert_eq!(fs::read(&a).unwrap(), original_a);
+    assert_eq!(fs::read(&b).unwrap(), first);
+}

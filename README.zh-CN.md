@@ -149,6 +149,12 @@ cargo build --release --locked --target-dir target &&
 
 **核验已有输出**：原图或设置可能变化时，可用 `batch --verify-existing`。PixelPatch 按当前原图、解析后的配方、输出格式、JPEG 质量和体积预算重新处理，逐字节比对已有输出。匹配只说明当前结果一致，不同原图或配方也可能生成相同字节。每张图都需完整处理和编码，体积预算可能触发多次编码。匹配项计入跳过数，JSON 中的 `verified_existing` 给出匹配数量。字节差异、读取或处理失败会逐项提示并以非零状态退出，放弃本次暂存的全部图片、联系表和报告。核验成功后补写缺失的图片。重试时保留旧文件，只需为错误提示中列出的选项（`--contact-sheet` 或 `--audit-report`）指定新路径。两者都已存在时，例如改用 `--contact-sheet retry.png --audit-report retry.json`。此选项与 `--overwrite` 互斥，质量门禁仍在发布后执行。
 
+**输出不匹配时恢复**：保留原相册，沿用同一配方和编码参数，指定新的 `--output-dir`，并为需要生成的报告和联系表指定新路径。核验逐字节比较整个编码文件，文件等长也可能不匹配。设置、像素、元数据或压缩方式的变化都可能影响字节，单凭不匹配无法判断原因。对照新旧导出后再决定保留哪一份。
+
+```sh
+pixelpatch batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
+```
+
 ### 标签页草稿
 
 **标签页草稿**默认关闭。在**历史 → 配方 JSON** 中点击**开启标签页草稿**，即可将当前编辑器文本及后续改动保存到此标签页的 `sessionStorage` 中，包括无效 JSON、空白和空文本。保存草稿时不会发起网络请求，也不会从工作台其他位置读取图片、AI 凭据、文件路径或历史记录。编辑器内的所有文字都会保存，请勿输入敏感信息。

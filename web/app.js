@@ -237,6 +237,8 @@
 
   const batch = createQueue(els.batchQueueInfo, els.runWebBatchBtn, "/api/batch");
   const standalone = createQueue(els.auditQueueInfo, els.runStandaloneAuditBtn, "/api/audit");
+  const preview = document.getElementById("queuePreview");
+  const previewImage = preview.querySelector("img");
 
   // Capture only the original UI labels. Text nodes keep their surrounding
   // controls, icons, keyboard shortcuts and nested counters intact.
@@ -282,7 +284,7 @@
     if (state.lastReport) renderReport(state.lastReport);
     if (state.pendingSuggestion) renderSuggestion();
     if (state.error) els.errorBannerText.textContent = state.error();
-    if (state.toast) els.toast.textContent = state.toast.message();
+    if (state.toast) renderToast();
     for (const entry of els.activityLog.children) entry.textContent = entry.renderMessage();
     for (const button of busyButtons.keys()) renderBusyButton(button);
     for (const option of els.ctrlAspect.querySelectorAll("[data-custom]")) {
@@ -314,11 +316,26 @@
     els.toast.textContent = "";
   }
 
+  function renderToast() {
+    const { message, owner } = state.toast;
+    if (owner !== batch && owner !== standalone) {
+      els.toast.textContent = message();
+      return;
+    }
+    const detail = document.createElement("span");
+    detail.textContent = message();
+    const compact = document.createElement("span");
+    compact.className = "compact-toast";
+    compact.setAttribute("aria-hidden", "true");
+    compact.textContent = t("Download requested");
+    els.toast.replaceChildren(detail, compact);
+  }
+
   function showToast(msg, owner = null) {
     clearToast();
     const toast = { message: msg, owner };
     state.toast = toast;
-    els.toast.textContent = msg();
+    renderToast();
     els.toast.classList.remove("hidden");
     toast.timer = setTimeout(() => {
       if (state.toast === toast) clearToast();
@@ -760,6 +777,7 @@
 
     // Global keyboard shortcuts: Escape, Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
     window.addEventListener("keydown", (e) => {
+      if (preview.open) return;
       if (e.key === "Escape") {
         state.suggestionSeq++;
         if (!els.aiDrawer.classList.contains("hidden")) {
@@ -2192,21 +2210,23 @@
       input.value = "";
       if (files.length) setQueueFiles(queue, files);
     });
-    queue.run.addEventListener("click", () => runQueue(queue));
+    queue.run.addEventListener("click", event => runQueue(queue, event.detail === 0));
     queue.details.addEventListener("toggle", () => renderQueuePage(queue));
-    const changePage = delta => {
+    const changePage = (delta, event) => {
       queue.page += delta;
       queue.list.scrollTop = 0;
       renderQueuePage(queue);
+      if (event.detail === 0 && event.currentTarget.disabled) queue.list.focus();
     };
-    queue.previous.addEventListener("click", () => changePage(-1));
-    queue.next.addEventListener("click", () => changePage(1));
-    queue.advance.addEventListener("click", () => {
+    queue.previous.addEventListener("click", event => changePage(-1, event));
+    queue.next.addEventListener("click", event => changePage(1, event));
+    queue.advance.addEventListener("click", event => {
       for (const entry of queue.files) entry.status = "finished";
       queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
       queue.details.open = false;
       updateQueue(queue);
-      queue.details.querySelector("summary").focus();
+      if (event.detail === 0 && !queue.run.disabled) queue.run.focus();
+      else queue.details.querySelector("summary").focus();
     });
   }
 
@@ -2252,7 +2272,17 @@
   }
 
   function setQueueFiles(queue, files) {
-    queue.entries = files.map(file => ({ file, status: "waiting" }));
+    // Match the server's ASCII stem before the output format is known. Count
+    // the entire selection so waiting and restored files keep their identity.
+    const counts = new Map();
+    queue.entries = files.map((file, index) => {
+      const dot = file.name.lastIndexOf(".");
+      const stem = dot > 0 ? file.name.slice(0, dot) : file.name;
+      const key = stem.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48).toLowerCase() || "image";
+      counts.set(key, (counts.get(key) || 0) + 1);
+      return { file, position: index + 1, status: "waiting", key };
+    });
+    for (const entry of queue.entries) entry.duplicate = counts.get(entry.key) > 1;
     queue.page = 0;
     queue.details.open = false;
     updateQueue(queue);
@@ -2325,6 +2355,33 @@
     renderQueuePage(queue);
   }
 
+  preview.addEventListener("close", () => {
+    if (preview.open) return;
+    previewImage.removeAttribute("src");
+    previewImage.classList.add("hidden");
+  });
+
+  async function previewFile(entry) {
+    const status = preview.querySelector('[role="status"]');
+    document.getElementById("queuePreviewName").textContent = `#${entry.position} ${entry.file.name}`;
+    status.textContent = t("Loading preview…");
+    previewImage.classList.add("hidden");
+    preview.showModal();
+    const url = URL.createObjectURL(entry.file);
+    try {
+      previewImage.src = url;
+      await previewImage.decode();
+      if (preview.open && previewImage.src === url) {
+        status.textContent = "";
+        previewImage.classList.remove("hidden");
+      }
+    } catch {
+      if (preview.open && previewImage.src === url) status.textContent = t("Cannot preview this image.");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   function renderQueuePage(queue) {
     queue.list.replaceChildren();
     if (!queue.details.open) return;
@@ -2340,22 +2397,33 @@
       const entry = queue.entries[i];
       const row = document.createElement("li");
       const info = document.createElement("div");
+      info.className = "queue-file";
       const name = document.createElement("bdi");
       name.textContent = entry.file.name;
-      info.append(name, `#${i + 1} · ${formatBytes(entry.file.size)} · ${t(labels[entry.status])}`);
+      info.append(name, `#${entry.position} · ${formatBytes(entry.file.size)} · ${t(labels[entry.status])}`);
       row.appendChild(info);
+      const actions = document.createElement("div");
+      actions.className = "queue-actions";
+      const view = document.createElement("button");
+      view.type = "button";
+      view.className = "btn-secondary queue-preview";
+      view.textContent = t("Preview");
+      view.setAttribute("aria-label", `${view.textContent} #${entry.position} ${entry.file.name}`);
+      view.addEventListener("click", () => previewFile(entry));
+      actions.appendChild(view);
+      row.appendChild(actions);
       if (entry.status !== "finished") {
         const button = document.createElement("button");
         button.type = "button";
-        button.className = "btn-secondary";
+        button.className = "btn-secondary queue-edit";
         button.textContent = t(entry.status === "removed" ? "Restore" : "Remove");
-        button.setAttribute("aria-label", `${button.textContent} #${i + 1} ${entry.file.name}`);
+        button.setAttribute("aria-label", `${button.textContent} #${entry.position} ${entry.file.name}`);
         button.addEventListener("click", () => {
           entry.status = entry.status === "removed" ? "waiting" : "removed";
           updateQueue(queue);
-          queue.list.children[i - start].querySelector("button").focus();
+          queue.list.children[i - start].querySelector(".queue-edit").focus();
         });
-        row.appendChild(button);
+        actions.appendChild(button);
       }
       queue.list.appendChild(row);
     }
@@ -2365,7 +2433,7 @@
     queue.next.disabled = end === queue.entries.length;
   }
 
-  async function runQueue(queue) {
+  async function runQueue(queue, keyboard) {
     if (queue.run.disabled) return;
     const seq = ++queue.seq;
     queue.controller = new AbortController();
@@ -2417,6 +2485,13 @@
         queue.controller = null;
         setQueueBusy(queue);
         renderQueue(queue);
+        // Disabling the run button drops keyboard focus. Respect any intervening navigation.
+        const stillHere = document.activeElement === document.body || document.activeElement === queue.run;
+        if (keyboard && stillHere && !els.surfaceBatch.classList.contains("hidden")) {
+          const results = queue === batch ? els.batchResults : els.standaloneAuditResults;
+          const download = queue.result && results.querySelector("button:not(:disabled):not(.hidden)");
+          (download || queue.run).focus();
+        }
       }
     }
   }
@@ -2441,23 +2516,28 @@
 
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${status}`;
+      const position = batch.files[idx]?.position ?? idx + 1;
+      const name = `<span>#${position} <bdi>${escapeHtml(item.filename)}</bdi></span>`;
       if (item.ok) {
         tile.innerHTML = `
           <div class="variant-tile-head">
-            <span>${escapeHtml(item.filename)}</span>
+            ${name}
             <span class="audit-pill status-${status}">${t(status.toUpperCase())}</span>
           </div>
           <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
           ${formatFindingsHtml(auditItem)}
-          <button type="button" class="btn-secondary btn-sm">${t("Download")}</button>
+          <button type="button" class="btn-secondary btn-sm">${t("Download")} #${position}</button>
         `;
-        tile.querySelector("button").addEventListener("click", () => {
-          downloadBase64(item.image_base64, item.mime_type, item.output_filename);
+        const button = tile.querySelector("button");
+        button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
+        button.addEventListener("click", () => {
+          const filename = batch.files[idx]?.duplicate ? `#${position}-${item.output_filename}` : item.output_filename;
+          downloadBase64(item.image_base64, item.mime_type, filename);
         });
       } else {
         tile.innerHTML = `
           <div class="variant-tile-head">
-            <span>${escapeHtml(item.filename)}</span>
+            ${name}
             <span class="audit-pill status-fail">${t("FAIL")}</span>
           </div>
           ${formatFindingsHtml(auditItem || { findings: [{ code: "error", severity: "fail", message: item.error || "Failed" }] })}
@@ -2482,12 +2562,12 @@
     els.standaloneAuditCounts.textContent = auditCounts(audit);
     els.standaloneAuditMeta.textContent = t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));
     els.standaloneAuditList.innerHTML = "";
-    audit.items.forEach((item) => {
+    audit.items.forEach((item, idx) => {
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${item.status}`;
       tile.innerHTML = `
         <div class="variant-tile-head">
-          <span>${escapeHtml(item.filename)}</span>
+          <span>#${standalone.files[idx]?.position ?? idx + 1} <bdi>${escapeHtml(item.filename)}</bdi></span>
           <div class="tile-head-right">
             <span class="meta-label">${escapeHtml(item.format === "unknown" ? t("unknown") : item.format.toUpperCase())}</span>
             <span class="audit-pill status-${item.status}">${t(item.status.toUpperCase())}</span>

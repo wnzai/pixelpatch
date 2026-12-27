@@ -1224,12 +1224,6 @@ kbd {
   color: var(--ink-secondary);
 }
 
-.batch-zip button {
-  min-height: 44px;
-  height: auto;
-  padding-block: 8px;
-}
-
 .batch-zip button:disabled {
   opacity: 1;
   color: var(--ink-secondary);
@@ -1279,11 +1273,74 @@ kbd {
 
 .queue-list li, .batch-pages {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   padding: 6px 0;
   border-top: 1px solid var(--border-strong);
+}
+
+.queue-file {
+  flex: 1 1 10em;
+  min-width: 0;
+}
+
+.queue-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+}
+
+#queuePreview {
+  width: min(540px, 90vw);
+  max-height: 90vh;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+#queuePreview::backdrop {
+  background: rgb(0 0 0 / 50%);
+}
+
+#queuePreview form {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+#queuePreview button {
+  height: auto;
+  min-height: 40px;
+}
+
+#queuePreview img {
+  display: block;
+  max-width: 100%;
+  max-height: 55vh;
+  margin: 10px auto 0;
+  object-fit: contain;
+}
+
+#queuePreviewName {
+  display: block;
+  max-height: 18vh;
+  overflow-y: auto;
+}
+
+.queue-list li {
+  align-items: flex-end;
+}
+
+.queue-list:focus-visible,
+.queue-list button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
 }
 
 .queue-list bdi {
@@ -1292,8 +1349,23 @@ kbd {
   font-weight: 550;
 }
 
-.queue-list button {
-  flex-shrink: 0;
+.batch-queue button,
+.batch-results button,
+.batch-controls button {
+  height: auto;
+  min-height: 30px;
+  padding-block: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.batch-results .btn-sm {
+  min-height: 26px;
+}
+
+.batch-results .batch-zip button {
+  min-height: 44px;
+  padding-block: 8px;
 }
 
 .queue-selection button:disabled {
@@ -1301,15 +1373,22 @@ kbd {
   cursor: not-allowed;
 }
 
-.queue-advance {
+.batch-queue .queue-advance {
   margin-bottom: 6px;
-  height: auto;
   min-height: 34px;
   padding-block: 6px;
 }
 
 .variant-tile, .variant-tile-head span:first-child {
   min-width: 0;
+}
+
+.batch-results .variant-tile-head {
+  flex-wrap: wrap;
+}
+
+.batch-results .variant-tile-head > span:first-child {
+  flex: 1 1 6em;
 }
 
 .pack-meta-bar {
@@ -1924,6 +2003,10 @@ input[type="range"] {
 }
 
 /* Toast — anchored cleanly above the 44px telemetry bar so it never occludes metrics */
+.compact-toast {
+  display: none;
+}
+
 .toast {
   position: fixed;
   bottom: 58px;
@@ -1966,6 +2049,21 @@ input[type="range"] {
     transform: translateX(-50%);
     max-width: calc(100vw - 24px);
     text-align: center;
+  }
+  .toast:has(.compact-toast) {
+    top: auto;
+    bottom: 12px;
+    width: max-content;
+  }
+  .toast:has(.compact-toast) span:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .compact-toast {
+    display: block;
   }
   .brand-group {
     flex-wrap: wrap;
@@ -2147,6 +2245,15 @@ input[type="range"] {
     width: 100%;
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .batch-controls {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .batch-queue button,
+  .batch-results button,
+  .batch-results .btn-sm,
+  .batch-controls button {
+    min-height: 36px;
   }
   .inline-field-sm input {
     width: 100%;

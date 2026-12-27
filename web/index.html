@@ -671,6 +671,14 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <dialog id="queuePreview" aria-labelledby="queuePreviewName">
+    <form method="dialog">
+      <button type="submit" class="btn-secondary" autofocus>Close</button>
+    </form>
+    <strong id="queuePreviewName"></strong>
+    <div role="status"></div>
+    <img class="hidden" alt="Original image preview" />
+  </dialog>
   <template id="queueTemplate">
     <div class="queue-selection hidden">
       <button type="button" class="btn-secondary queue-advance hidden">Queue next batch and clear results</button>

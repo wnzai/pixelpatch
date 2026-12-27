@@ -474,6 +474,128 @@ async function checkDynamicLabels(browser, url) {
   await page.close();
 }
 
+async function checkQueueKeyboard(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
+  try {
+    await page.addInitScript(() => {
+      const create = URL.createObjectURL;
+      const revoke = URL.revokeObjectURL;
+      window.previewURLs = [];
+      URL.createObjectURL = file => {
+        const url = create(file);
+        if (file instanceof File) window.previewURLs.push(url);
+        return url;
+      };
+      URL.revokeObjectURL = url => {
+        window.previewURLs = window.previewURLs.filter(value => value !== url);
+        revoke(url);
+      };
+    });
+    await page.goto(url + "?theme=dark");
+    await page.locator('[data-surface="batch"]').click();
+    // Double the fixed-size text without changing the viewport or button dimensions.
+    await page.addStyleTag({content: `
+      .batch-queue, .variant-tile-head, .toast { font-size: 24px }
+      .batch-queue button, .batch-controls button, .batch-results button { font-size: 25px }
+    `});
+    const colors = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 32;
+      const ctx = canvas.getContext("2d");
+      return ["red", "blue"].map(color => {
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 32, 32);
+        return canvas.toDataURL().split(",")[1];
+      });
+    });
+    const buffer = Buffer.from(colors[0], "base64");
+    const name = "catalogue_".repeat(9);
+    const files = Array.from({length: 25}, (_, i) => ({
+      name: name + i + ".png", mimeType: "image/png", buffer,
+    }));
+    const preview = page.locator("#queuePreview");
+    const checkPreview = async (picker, card) => {
+      // Encoders vary by browser. Pad past the PNG end marker to match file sizes.
+      const twins = colors.map(png => {
+        const buffer = Buffer.alloc(1024);
+        buffer.write(png, "base64");
+        return {name: "same.png", mimeType: "image/png", buffer};
+      });
+      await picker.setInputFiles([...twins, {...twins[0], buffer: Buffer.from("bad")}]);
+      await card.locator("summary").press("Enter");
+      const buttons = card.locator(".queue-preview");
+      assert.equal(await preview.locator("img").getAttribute("src"), null);
+      const requests = [];
+      const record = request => {
+        if (!request.url().startsWith("blob:")) requests.push(request.url());
+      };
+      page.on("request", record);
+      for (const i of [0, 2, 1]) {
+        const button = buttons.nth(i);
+        await button.press("Enter");
+        assert.equal(await preview.locator("strong").innerText(), `#${i + 1} same.png`);
+        if (i === 2) {
+          await preview.getByText(/Cannot preview|无法预览/).waitFor();
+        } else {
+          const img = preview.locator("img");
+          await img.waitFor();
+          const pixel = await img.evaluate(image => {
+            const canvas = document.createElement("canvas");
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(image, 0, 0);
+            return [...ctx.getImageData(0, 0, 1, 1).data];
+          });
+          assert.deepEqual(pixel, i ? [0, 0, 255, 255] : [255, 0, 0, 255]);
+        }
+        await page.keyboard.press("Escape");
+        await page.waitForFunction(() => !document.querySelector("#queuePreview img").hasAttribute("src"));
+        assert.ok(await button.evaluate(el => el === document.activeElement));
+        assert.deepEqual(await page.evaluate(() => window.previewURLs), []);
+      }
+      page.off("request", record);
+      assert.deepEqual(requests, []);
+    };
+    const checkLayout = async card => {
+      const overflow = await card.evaluate(root => [...root.querySelectorAll("button, .queue-list, .variant-tile")]
+        .filter(el => el.scrollWidth > el.clientWidth + 1 ||
+          (el.matches("button") && el.scrollHeight > el.clientHeight + 1))
+        .map(el => el.textContent));
+      assert.deepEqual(overflow, []);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    };
+    for (const [input, download] of [["batchFilesInput", "downloadBatchZipBtn"], ["auditFilesInput", "downloadStandaloneAuditBtn"]]) {
+      const picker = page.locator("#" + input);
+      const card = page.locator(".batch-card").filter({has: picker});
+      await checkPreview(picker, card);
+      await picker.setInputFiles(files);
+      await card.locator("summary").press("Enter");
+      const row = card.locator(".queue-list li").first();
+      await row.locator(".queue-edit").press("Enter");
+      assert.ok(await row.locator(".queue-edit").evaluate(button => button === document.activeElement));
+      assert.equal(await row.locator("bdi").innerText(), files[0].name);
+      await checkLayout(card);
+      await card.locator(".batch-controls .btn-primary").press("Enter");
+      await page.waitForFunction(id => document.activeElement.id === id, download, {timeout: 5000});
+      assert.match(await card.locator(".variant-tile-head").first().innerText(), /^#2 .*1\.png/);
+      const downloaded = page.waitForEvent("download");
+      await page.keyboard.press("Enter");
+      await downloaded;
+      assert.ok((await page.locator("#toast").boundingBox()).height < 60);
+      if (input === "batchFilesInput") {
+        const file = page.waitForEvent("download");
+        await card.locator(".variant-tile button").first().press("Enter");
+        assert.equal((await file).suggestedFilename(), `#2-${name.slice(0, 48)}-pixelpatch.png`);
+      }
+      await checkLayout(card);
+      await page.setViewportSize({width: 360, height: 740});
+      await page.locator("#studioLanguageBtn").click();
+      await checkLayout(card);
+    }
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -801,7 +923,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
       await rows.first().waitFor();
     };
     const rows = el("batchQueueInfo").locator(".queue-list").locator("li");
-    const edit = index => rows.nth(index).locator("button").click();
+    const edit = index => rows.nth(index).locator(".queue-edit").click();
     const next = el("batchQueueInfo").locator(".queue-advance");
     const toggle = () => el("studioLanguageBtn").click();
     const widths = data => data.items.map(item => item.report.before.width);
@@ -814,7 +936,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.ok(await next.isHidden());
     await review();
     assert.equal(await rows.count(), 24);
-    await el("batchQueueInfo").locator(".queue-next").click();
+    await el("batchQueueInfo").locator(".queue-next").press("Enter");
+    assert.ok(await el("batchQueueInfo").locator(".queue-list").evaluate(list => list === document.activeElement));
     assert.match(await rows.first().innerText(), /same.png.*#25.*Waiting/s);
     await toggle();
     assert.match(await summary(), /已选 25 · 本批待处理 24 · 候补 1 · 已移除 0.*最多 24/s);
@@ -823,16 +946,24 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.match(await summary(), /候补 0 · 已移除 1/);
     await edit(0);
     await el("batchQueueInfo").locator(".queue-previous").click();
-    await edit(1);
+    await rows.nth(1).locator(".queue-edit").press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "恢复 #2 SAME.png");
     assert.match(await summary(), /本批待处理 24 · 候补 0 · 已移除 1/);
     await toggle();
     assert.equal(requests, before);
     assert.deepEqual(widths(await submit()), files.map((_, i) => i + 32).filter(w => w !== 33));
+    assert.match(await el("batchItemList").locator(".variant-tile-head").nth(1).innerText(), /^#3 春天.png/);
     await edit(1);
     assert.ok(await el("batchResults").isHidden());
     await checkNoSheet();
     const first = await submit();
     assert.deepEqual(widths(first), files.slice(0, 24).map((_, i) => i + 32));
+    const duplicate = el("batchItemList").getByRole("button", {name: "Download #4 春天.png", exact: true});
+    const imageFile = page.waitForEvent("download");
+    await duplicate.press("Enter");
+    const duplicateDownload = await imageFile;
+    assert.equal(duplicateDownload.suggestedFilename(), "#4-image-pixelpatch.png");
+    assert.deepEqual(fs.readFileSync(await duplicateDownload.path()), Buffer.from(first.items[3].image_base64, "base64"));
     assert.ok(await next.isVisible());
     assert.match(await summary(), /Check your browser downloads/);
     await el("batchQueueInfo").locator(".queue-next").click();
@@ -846,7 +977,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.equal(names[4].slice(3), names[5].slice(3));
     assert.equal(names[12].slice(3), names[13].slice(3));
     assert.ok(names.every(name => name.endsWith(".png")));
-    await next.click();
+    await next.press("Enter");
+    assert.ok(await run.evaluate(button => button === document.activeElement));
     assert.ok(await el("toast").isHidden());
     assert.equal(requests, before + 2);
     assert.match(await summary(), /Queued 1 · Waiting 0 · Removed 0 · Processed 24/);
@@ -855,6 +987,10 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await checkNoSheet();
     const last = await submit();
     assert.deepEqual(widths(last), [56]);
+    assert.match(await el("batchItemList").innerText(), /^#25 same.png/);
+    const lastDownload = page.waitForEvent("download");
+    await el("batchItemList").getByRole("button").press("Enter");
+    assert.equal((await lastDownload).suggestedFilename(), "#25-same-pixelpatch.png");
     await checkZip(last);
 
     // A queue edit must supersede the held request even without a new picker event.
@@ -1055,7 +1191,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   const first = await submit([32, 56]);
   assert.match(await toast.innerText(), /Download requested for pixelpatch-audit-report.*Check/);
   await review();
-  await rows.first().locator("button").click();
+  await rows.first().locator(".queue-edit").click();
   assert.ok(await toast.isHidden());
   await unavailable();
   const second = await submit([56]);
@@ -1103,9 +1239,12 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.match(await summary.innerText(), /Selected 25 · Queued 24 · Waiting 1/);
   assert.equal(await run.innerText(), "Audit 24 files");
   await submit(files.slice(0, 24).map((_, i) => i + 32));
-  await queue.locator(".queue-advance").click();
+  assert.match(await el("standaloneAuditList").locator(".variant-tile-head").nth(3).innerText(), /^#4 春天.png/);
+  await queue.locator(".queue-advance").press("Enter");
+  assert.ok(await run.evaluate(button => button === document.activeElement));
   await unavailable();
   assert.equal(await submit([56]), second);
+  assert.match(await el("standaloneAuditList").innerText(), /^#25 same.png/);
 
   await select([large, small]);
   assert.ok(await toast.isHidden());
@@ -1113,7 +1252,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.ok(await run.isDisabled());
   assert.match(await summary.innerText(), /reach or exceed/);
   await review();
-  await rows.nth(1).locator("button").click();
+  await rows.nth(1).locator(".queue-edit").click();
   if (page.context().browser().browserType().name() !== "chromium") {
     await page.route("**/api/audit", route => route.fulfill({status: 413, body: "Too large"}), {times: 1});
   }
@@ -1131,8 +1270,8 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   }));
   await el("studioLanguageBtn").click();
   assert.match(await warning.innerText(), /体积超限/);
-  await rows.first().locator("button").click();
-  await rows.nth(1).locator("button").click();
+  await rows.first().locator(".queue-edit").click();
+  await rows.nth(1).locator(".queue-edit").click();
   assert.equal(await warning.count(), 0);
   const recovered = await submit([32]);
   assert.notEqual(recovered, second);
@@ -1594,6 +1733,7 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkQueueKeyboard(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

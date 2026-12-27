@@ -1,5 +1,7 @@
 (() => {
   const MAX_HISTORY = 40;
+  const BATCH_LIMIT = 24;
+  const BATCH_BODY_LIMIT = 128 * 1024 * 1024;
 
   const initialRecipe = () => ({
     version: 1,
@@ -51,13 +53,8 @@
     lastReport: null,
     lastPackData: null,
     lastPackFilter: "all",
-    batchSeq: 0,
-    lastBatchData: null,
     lastBatchFilter: "all",
-    lastStandaloneAudit: null,
     lastPackSheetB64: null,
-    batchFiles: [],
-    auditFiles: [],
   };
 
   const els = {
@@ -229,6 +226,9 @@
     return () => t(key, ...args.map(arg => typeof arg === "function" ? arg() : arg));
   }
 
+  const batch = createQueue(els.batchQueueInfo, els.runWebBatchBtn, "/api/batch");
+  const standalone = createQueue(els.auditQueueInfo, els.runStandaloneAuditBtn, "/api/audit");
+
   // Capture only the original UI labels. Text nodes keep their surrounding
   // controls, icons, keyboard shortcuts and nested counters intact.
   const staticLabels = [];
@@ -264,14 +264,15 @@
     renderPipeline();
     renderExportTemplates();
     renderAuditProfiles();
-    renderQueues();
+    renderQueue(batch);
+    renderQueue(standalone);
     renderPackVariants();
     renderBatchItems();
     renderStandaloneAudit();
     if (state.lastReport) renderReport(state.lastReport);
     if (state.pendingSuggestion) renderSuggestion();
     if (state.error) els.errorBannerText.textContent = state.error();
-    if (state.toast) els.toast.textContent = state.toast();
+    if (state.toast) els.toast.textContent = state.toast.message();
     for (const entry of els.activityLog.children) entry.textContent = entry.renderMessage();
     for (const button of busyButtons.keys()) renderBusyButton(button);
     for (const option of els.ctrlAspect.querySelectorAll("[data-custom]")) {
@@ -296,12 +297,22 @@
     return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  function showToast(msg) {
-    state.toast = msg;
+  function clearToast() {
+    clearTimeout(state.toast?.timer);
+    state.toast = null;
+    els.toast.classList.add("hidden");
+    els.toast.textContent = "";
+  }
+
+  function showToast(msg, owner = null) {
+    clearToast();
+    const toast = { message: msg, owner };
+    state.toast = toast;
     els.toast.textContent = msg();
     els.toast.classList.remove("hidden");
-    clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => els.toast.classList.add("hidden"), 2400);
+    toast.timer = setTimeout(() => {
+      if (state.toast === toast) clearToast();
+    }, 2400);
   }
 
   // Browsers report a refused connection as a bare TypeError ("Failed to fetch",
@@ -509,7 +520,8 @@
     renderLanguage();
     bindEvents();
     // Firefox can restore the button's disabled state before init, but the queue starts empty.
-    setBatchBusy();
+    setQueueBusy(batch);
+    setQueueBusy(standalone);
     syncControlsFromRecipe();
     syncJson();
     // Without a saved choice, keep following the system setting live.
@@ -693,7 +705,7 @@
       const files = Array.from(e.dataTransfer?.files || []);
       if (files.length > 1) {
         setSurface("batch");
-        setBatchFiles(files);
+        setQueueFiles(batch, files);
       } else if (files[0]) {
         if (state.surface !== "single") {
           setSurface("single");
@@ -1009,22 +1021,17 @@
       });
     });
 
-    els.pickBatchFilesBtn.addEventListener("click", () => els.batchFilesInput.click());
-    els.batchFilesInput.addEventListener("change", (e) => {
-      const files = Array.from(e.target.files || []);
-      e.target.value = "";
-      if (files.length > 0) setBatchFiles(files);
-    });
-    els.runWebBatchBtn.addEventListener("click", runWebBatch);
+    bindQueue(batch, els.pickBatchFilesBtn, els.batchFilesInput);
+    bindQueue(standalone, els.pickAuditFilesBtn, els.auditFilesInput);
     els.downloadBatchSheetBtn.addEventListener("click", () => {
-      const sheet = state.lastBatchData?.contact_sheet_base64;
+      const sheet = batch.result?.contact_sheet_base64;
       if (sheet) {
         downloadBase64(sheet, "image/png", "pixelpatch-batch-contact-sheet.png");
       }
     });
     els.downloadBatchAuditBtn.addEventListener("click", () => {
-      if (state.lastBatchData?.audit) {
-        downloadJson(state.lastBatchData.audit, "pixelpatch-batch-audit.json");
+      if (batch.result?.audit) {
+        downloadJson(batch.result.audit, "pixelpatch-batch-audit.json", batch);
       }
     });
 
@@ -1036,22 +1043,9 @@
       });
     });
 
-    els.pickAuditFilesBtn.addEventListener("click", () => els.auditFilesInput.click());
-    els.auditFilesInput.addEventListener("change", (e) => {
-      const files = Array.from(e.target.files || []);
-      e.target.value = "";
-      if (files.length > 0) {
-        state.auditFiles = files.slice(0, 24);
-        state.auditTotal = files.length;
-        renderQueues();
-        notifyTruncation(files.length);
-        els.runStandaloneAuditBtn.disabled = false;
-      }
-    });
-    els.runStandaloneAuditBtn.addEventListener("click", runStandaloneAudit);
     els.downloadStandaloneAuditBtn.addEventListener("click", () => {
-      if (state.lastStandaloneAudit) {
-        downloadJson(state.lastStandaloneAudit, "pixelpatch-audit-report.json");
+      if (standalone.result) {
+        downloadJson(standalone.result, "pixelpatch-audit-report.json", standalone);
       }
     });
   }
@@ -1064,7 +1058,7 @@
     const current = () => seq === state.importSeq && revision === state.processSeq &&
       draft === els.recipeJsonArea.value;
     clearError();
-    els.toast.classList.add("hidden");
+    clearToast();
     try {
       const text = file ? await file.text() : input;
       const res = await fetch("/api/recipe/validate", {
@@ -1426,7 +1420,7 @@
     state.lastPackSheetB64 = null;
     els.packSheetImg.removeAttribute("src");
     els.packResults.classList.add("hidden");
-    els.toast.classList.add("hidden");
+    clearToast();
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceBlob = blob;
     state.sourceFilename = filename;
@@ -2083,25 +2077,59 @@
     }
   }
 
-  function renderQueues() {
-    for (const [el, files, total, label] of [
-      [els.batchQueueInfo, state.batchFiles, state.batchTotal, "Queued {0} local file(s): {1}"],
-      [els.auditQueueInfo, state.auditFiles, state.auditTotal, "Selected {0} local file(s) for read-only audit: {1}"],
-    ]) {
-      if (!files.length) continue;
-      const names = files.map(f => f.name).join(", ");
-      el.textContent = total > 24
-        ? t("First 24 of {0} files selected (web limit: 24; use CLI for larger folders): {1}", total, names)
-        : t(label, total, names);
-    }
+  function createQueue(root, run, endpoint) {
+    root.appendChild(document.getElementById("queueTemplate").content.cloneNode(true));
+    return {
+      run, endpoint,
+      summary: root.querySelector('[role="status"]'),
+      selection: root.querySelector(".queue-selection"),
+      advance: root.querySelector(".queue-advance"),
+      details: root.querySelector(".queue-details"),
+      list: root.querySelector(".queue-list"),
+      pages: root.querySelector(".batch-pages"),
+      range: root.querySelector(".queue-page"),
+      previous: root.querySelector(".queue-previous"),
+      next: root.querySelector(".queue-next"),
+      entries: [],
+      files: [],
+      waiting: 0,
+      removed: 0,
+      page: 0,
+      bytes: 0,
+      seq: 0,
+      controller: null,
+      result: null,
+      error: null,
+    };
   }
 
-  function notifyTruncation(total) {
-    if (total > 24) showToast(message("Selected first 24 of {0} files (web limit: 24)", total));
+  function bindQueue(queue, pick, input) {
+    pick.addEventListener("click", () => input.click());
+    input.addEventListener("change", () => {
+      const files = Array.from(input.files);
+      input.value = "";
+      if (files.length) setQueueFiles(queue, files);
+    });
+    queue.run.addEventListener("click", () => runQueue(queue));
+    queue.details.addEventListener("toggle", () => renderQueuePage(queue));
+    const changePage = delta => {
+      queue.page += delta;
+      queue.list.scrollTop = 0;
+      renderQueuePage(queue);
+    };
+    queue.previous.addEventListener("click", () => changePage(-1));
+    queue.next.addEventListener("click", () => changePage(1));
+    queue.advance.addEventListener("click", () => {
+      for (const entry of queue.files) entry.status = "finished";
+      queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
+      queue.details.open = false;
+      updateQueue(queue);
+      queue.details.querySelector("summary").focus();
+    });
   }
 
   function renderBatchSheet() {
-    const sheet = state.lastBatchData?.contact_sheet_base64;
+    const sheet = batch.result?.contact_sheet_base64;
     if (sheet) {
       els.batchSheetImg.src = `data:image/png;base64,${sheet}`;
     } else {
@@ -2112,65 +2140,198 @@
     els.downloadBatchSheetBtn.disabled = !sheet;
   }
 
-  function clearBatchResults() {
-    state.lastBatchData = null;
-    els.batchResults.classList.add("hidden");
-    els.batchItemList.replaceChildren();
-    renderBatchSheet();
+  function clearQueueResults(queue) {
+    if (state.toast?.owner === queue) clearToast();
+    queue.result = null;
+    queue.error = null;
+    if (queue === batch) {
+      els.batchResults.classList.add("hidden");
+      els.batchItemList.replaceChildren();
+      renderBatchSheet();
+    } else {
+      els.standaloneAuditResults.classList.add("hidden");
+      els.standaloneAuditList.replaceChildren();
+      els.downloadStandaloneAuditBtn.disabled = true;
+    }
   }
 
-  function setBatchBusy(running = false) {
-    setBusy(els.runWebBatchBtn, "Run & Audit", running ? "Running..." : undefined, state.batchFiles.length === 0);
+  function setQueueBusy(queue, running = false) {
+    const blocked = !queue.files.length || queue.bytes >= BATCH_BODY_LIMIT;
+    const ready = queue === batch
+      ? (queue.waiting ? "Run 24 & Audit" : "Run & Audit")
+      : (queue.waiting ? "Audit 24 files" : "Audit Files");
+    setBusy(queue.run, ready, running ? (queue === batch ? "Running..." : "Auditing...") : undefined, blocked);
   }
 
-  function setBatchFiles(files) {
-    state.batchSeq++;
-    clearBatchResults();
-    state.batchFiles = files.slice(0, 24);
-    state.batchTotal = files.length;
-    renderQueues();
-    notifyTruncation(files.length);
-    setBatchBusy();
+  function setQueueFiles(queue, files) {
+    queue.entries = files.map(file => ({ file, status: "waiting" }));
+    queue.page = 0;
+    queue.details.open = false;
+    updateQueue(queue);
+    queue.selection.closest(".batch-card").scrollIntoView({ block: "nearest" });
   }
 
-  async function runWebBatch() {
-    if (state.batchFiles.length === 0) return;
-    const seq = ++state.batchSeq;
-    clearBatchResults();
-    setBatchBusy(true);
+  function updateQueue(queue) {
+    const queued = [];
+    let waiting = 0;
+    queue.removed = 0;
+    for (const entry of queue.entries) {
+      if (entry.status === "removed") queue.removed++;
+      if (entry.status === "removed" || entry.status === "finished") continue;
+      if (queued.length < BATCH_LIMIT) {
+        entry.status = "queued";
+        queued.push(entry);
+      } else {
+        entry.status = "waiting";
+        waiting++;
+      }
+    }
+    queue.waiting = waiting;
+    // Editing only the waiting list leaves the current request and its downloads valid.
+    if (queued.length !== queue.files.length || queued.some((entry, i) => entry !== queue.files[i])) {
+      queue.seq++;
+      queue.controller?.abort();
+      queue.controller = null;
+      clearQueueResults(queue);
+      queue.files = queued;
+      queue.bytes = queued.reduce((sum, entry) => sum + entry.file.size, 0);
+    }
+    setQueueBusy(queue, !!queue.controller);
+    renderQueue(queue);
+  }
+
+  function renderQueue(queue) {
+    const total = queue.entries.length;
+    if (!total) return;
+    const queued = queue.files.length;
+    const removed = queue.removed;
+    const finished = total - queued - queue.waiting - removed;
+    const counts = document.createElement("strong");
+    const label = queue.result
+      ? "Selected {0} · In results {1} · Waiting {2} · Removed {3}"
+      : "Selected {0} · Queued {1} · Waiting {2} · Removed {3}";
+    counts.textContent = t(label, total, queued, queue.waiting, removed);
+    if (finished) counts.textContent += t(" · Processed {0}", finished);
+    queue.summary.replaceChildren(counts);
+    const note = (text, warning = false) => {
+      const line = document.createElement("div");
+      line.textContent = text;
+      if (warning) line.className = "batch-warning";
+      queue.summary.appendChild(line);
+    };
+    if (queue.waiting) {
+      note(t("Limit of 24 per run. Waiting files stay here until you queue the next batch."));
+    }
+    if (queued) {
+      const size = (queue.bytes / (1024 * 1024)).toFixed(2);
+      note(t("Files {0} MiB · 128 MiB limit including form data", size));
+      if (queue.bytes >= BATCH_BODY_LIMIT) {
+        note(t("The files alone reach or exceed the limit. Remove files to run this batch."), true);
+      } else if (queue.error) {
+        note(queue.error(), true);
+      }
+    }
+    queue.selection.classList.remove("hidden");
+    queue.advance.classList.toggle("hidden", !queue.result || !queue.waiting);
+    renderQueuePage(queue);
+  }
+
+  function renderQueuePage(queue) {
+    queue.list.replaceChildren();
+    if (!queue.details.open) return;
+    const start = queue.page * BATCH_LIMIT;
+    const end = Math.min(start + BATCH_LIMIT, queue.entries.length);
+    const labels = {
+      queued: queue.result ? "In results" : "Queued",
+      waiting: "Waiting",
+      removed: "Removed",
+      finished: "Processed",
+    };
+    for (let i = start; i < end; i++) {
+      const entry = queue.entries[i];
+      const row = document.createElement("li");
+      const info = document.createElement("div");
+      const name = document.createElement("bdi");
+      name.textContent = entry.file.name;
+      info.append(name, `#${i + 1} · ${formatBytes(entry.file.size)} · ${t(labels[entry.status])}`);
+      row.appendChild(info);
+      if (entry.status !== "finished") {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn-secondary";
+        button.textContent = t(entry.status === "removed" ? "Restore" : "Remove");
+        button.setAttribute("aria-label", `${button.textContent} #${i + 1} ${entry.file.name}`);
+        button.addEventListener("click", () => {
+          entry.status = entry.status === "removed" ? "waiting" : "removed";
+          updateQueue(queue);
+          queue.list.children[i - start].querySelector("button").focus();
+        });
+        row.appendChild(button);
+      }
+      queue.list.appendChild(row);
+    }
+    queue.pages.classList.toggle("hidden", queue.entries.length <= BATCH_LIMIT);
+    queue.range.textContent = `${start + 1}–${end} / ${queue.entries.length}`;
+    queue.previous.disabled = start === 0;
+    queue.next.disabled = end === queue.entries.length;
+  }
+
+  async function runQueue(queue) {
+    if (queue.run.disabled) return;
+    const seq = ++queue.seq;
+    queue.controller = new AbortController();
+    clearQueueResults(queue);
+    renderQueue(queue);
+    setQueueBusy(queue, true);
     try {
-      const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
-      state.batchFiles.forEach((f) => form.append("images", f, f.name));
-      form.append("recipe", JSON.stringify(state.recipe));
-      form.append("format", els.exportFormat.value);
-      form.append("quality", String(quality));
-      if (targetKb !== null) {
-        form.append("target_kb", String(targetKb));
+      queue.files.forEach(({ file }) => form.append("images", file, file.name));
+      if (queue === batch) {
+        const { quality, targetKb } = getValidatedCompressionParams();
+        form.append("recipe", JSON.stringify(state.recipe));
+        form.append("format", els.exportFormat.value);
+        form.append("quality", String(quality));
+        if (targetKb !== null) form.append("target_kb", String(targetKb));
       }
       appendAuditParams(form);
-
-      const res = await fetch("/api/batch", { method: "POST", body: form });
+      const res = await fetch(queue.endpoint, { method: "POST", body: form, signal: queue.controller.signal });
+      if (seq !== queue.seq) return;
+      if (res.status === 413) {
+        queue.error = message("The server rejected the request as too large. Remove files and retry.");
+        return;
+      }
       const data = await res.json();
-      if (seq !== state.batchSeq) return;
-      if (!res.ok) throw new Error(data.error || "Batch processing failed");
-      clearError();
+      if (seq !== queue.seq) return;
+      if (!res.ok) throw new Error(data.error || (queue === batch ? "Batch processing failed" : "Audit failed"));
 
-      state.lastBatchData = data;
-      const audit = data.audit;
-      renderBatchSheet();
-      renderBatchItems();
-      els.batchResults.classList.remove("hidden");
-      logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(audit.overall_status.toUpperCase())));
+      queue.result = data;
+      if (queue === batch) {
+        clearError();
+        renderBatchSheet();
+        renderBatchItems();
+        els.batchResults.classList.remove("hidden");
+        logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(data.audit.overall_status.toUpperCase())));
+      } else {
+        renderStandaloneAudit();
+        els.downloadStandaloneAuditBtn.disabled = false;
+        els.standaloneAuditResults.classList.remove("hidden");
+        logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(data.policy_id), () => t(data.overall_status.toUpperCase()), data.total_items));
+      }
     } catch (err) {
-      if (seq === state.batchSeq) showError(err.message);
+      if (seq !== queue.seq) return;
+      queue.error = () => errorText(err.message);
+      if (queue === batch) showError(err.message);
     } finally {
-      if (seq === state.batchSeq) setBatchBusy();
+      if (seq === queue.seq) {
+        queue.controller = null;
+        setQueueBusy(queue);
+        renderQueue(queue);
+      }
     }
   }
 
   function renderBatchItems() {
-    const data = state.lastBatchData;
+    const data = batch.result;
     if (!data) return;
     const audit = data.audit;
     applyAuditPill(els.batchAuditStatus, audit.overall_status);
@@ -2218,37 +2379,12 @@
     }
   }
 
-  async function runStandaloneAudit() {
-    if (state.auditFiles.length === 0) return;
-    setBusy(els.runStandaloneAuditBtn, "Audit Files", "Auditing...");
-    try {
-      const form = new FormData();
-      state.auditFiles.forEach((f) => form.append("images", f, f.name));
-      appendAuditParams(form);
-
-      const res = await fetch("/api/audit", { method: "POST", body: form });
-      const audit = await res.json();
-      if (!res.ok) throw new Error(audit.error || "Audit failed");
-      clearError();
-
-      state.lastStandaloneAudit = audit;
-
-      renderStandaloneAudit();
-      els.standaloneAuditResults.classList.remove("hidden");
-      logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(audit.policy_id), () => t(audit.overall_status.toUpperCase()), audit.total_items));
-    } catch (err) {
-      showError(err.message);
-    } finally {
-      setBusy(els.runStandaloneAuditBtn, "Audit Files");
-    }
-  }
-
   function auditProfileLabel(id) {
     return t(state.auditProfiles.find(profile => profile.id === id)?.label || id);
   }
 
   function renderStandaloneAudit() {
-    const audit = state.lastStandaloneAudit;
+    const audit = standalone.result;
     if (!audit) return;
     applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
     els.standaloneAuditCounts.textContent = auditCounts(audit);
@@ -2272,7 +2408,7 @@
     });
   }
 
-  function downloadJson(obj, filename) {
+  function downloadJson(obj, filename, owner) {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2282,7 +2418,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast(message("Downloaded {0}", filename));
+    showToast(message("Downloaded {0}", filename), owner);
   }
 
   function downloadBase64(b64, mime, filename) {

@@ -1080,6 +1080,99 @@ async function checkLongExportNames(browser, url) {
   }
 }
 
+async function checkMiddleExportNames(browser, url) {
+  const context = await browser.newContext({locale: "zh-CN", viewport: {width: 320, height: 844}});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-middle-"));
+  const stem = middle => "海".repeat(39) + "e\u0301" + middle + "潮".repeat(39) + "尾";
+  const first = stem("甲");
+  const second = stem("乙");
+  const names = new Map();
+  try {
+    await context.addInitScript(() => {
+      for (const key of ["sessionStorage", "localStorage"]) {
+        Object.defineProperty(window, key, {get() { throw new DOMException("Unavailable", "SecurityError"); }});
+      }
+      document.addEventListener("click", event => {
+        if (event.target.matches("a[download]")) window.suggested = event.target.download;
+      }, true);
+    });
+    const a = await context.newPage();
+    const b = await context.newPage();
+    const exportFile = async (page, format, input, color) => {
+      const el = id => page.locator("#" + id);
+      const png = await page.evaluate(color => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 56;
+        canvas.height = 40;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = color;
+        ctx.fillRect(0, 0, 56, 40);
+        return canvas.toDataURL().split(",")[1];
+      }, color);
+      const old = await el("afterImg").getAttribute("src");
+      await el("fileInput").setInputFiles({name: input + ".png", mimeType: "image/png", buffer: Buffer.from(png, "base64")});
+      await page.waitForFunction(src => {
+        const img = document.querySelector("#afterImg");
+        return img.src.startsWith("data:") && img.src !== src;
+      }, old);
+      if (await el("exportFormat").inputValue() !== format) await el("exportFormat").selectOption(format);
+      await page.waitForFunction(format => document.querySelector("#afterImg").src.startsWith("data:image/" + format), format);
+      const expected = Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64");
+      const diskOnly = format === "webp" && browser.browserType().name() === "firefox";
+      const event = diskOnly ? null : page.waitForEvent("download");
+      if (diskOnly) {
+        // Firefox can leave a pending navigation after saving WebP.
+        const box = await el("exportBtn").boundingBox();
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      } else {
+        await el("exportBtn").click();
+      }
+      await page.waitForFunction(() => window.suggested && !document.querySelector("#exportBtn").disabled);
+      const file = event && await event;
+      const name = (file ? file.suggestedFilename() : await page.evaluate(() => window.suggested)).normalize("NFC");
+      const ext = format === "jpeg" ? "jpg" : format;
+      assert.ok(name.endsWith("潮尾-pixelpatch." + ext));
+      assert.match(name, /^海+…[a-f0-9]{16}…潮+尾/);
+      assert.ok(Buffer.byteLength(name) <= (format === "webp" ? 250 : 252));
+      const messages = await page.evaluate(() => [
+        document.querySelector("#toast").textContent,
+        document.querySelector("#activityLog li").textContent,
+      ]);
+      assert.ok(messages.every(text => text.normalize("NFC").includes(name)));
+      const bytes = file && fs.readFileSync(await file.path());
+      if (bytes) assert.deepEqual(bytes, expected);
+      return {name, bytes};
+    };
+    for (const format of ["png", "jpeg", "webp"]) {
+      await a.goto(url + "?theme=dark");
+      await b.goto(url + "?theme=light");
+      const red = await exportFile(a, format, first, "red");
+      const blue = await exportFile(b, format, second, "blue");
+      assert.notEqual(red.name, blue.name);
+      const digest = red.name.split("…")[1];
+      if (names.size) assert.equal(digest, names.get("png"));
+      names.set(format, digest);
+      if (red.bytes && blue.bytes) {
+        for (const order of [[red, blue], [blue, red]]) {
+          const folder = fs.mkdtempSync(path.join(dir, "pair-"));
+          for (const file of order) fs.writeFileSync(path.join(folder, file.name), file.bytes, {flag: "wx"});
+          for (const file of order) assert.deepEqual(fs.readFileSync(path.join(folder, file.name)), file.bytes);
+        }
+      }
+      if (format === "png") {
+        const sequential = await exportFile(a, format, second, "blue");
+        assert.equal(sequential.name, blue.name);
+        await a.reload();
+        const repeated = await exportFile(a, format, first.normalize("NFC"), "green");
+        assert.equal(repeated.name, red.name);
+      }
+    }
+  } finally {
+    await context.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkExportRevision(browser, url) {
   for (const locale of ["en-US", "zh-CN"]) {
     const zh = locale === "zh-CN";
@@ -4004,6 +4097,7 @@ async function main() {
     await checkExportRevision(browser, url);
     await checkPageExportNames(browser, url);
     await checkLongExportNames(browser, url);
+    await checkMiddleExportNames(browser, url);
     await checkPreviousExport(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);

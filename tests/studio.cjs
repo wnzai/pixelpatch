@@ -541,10 +541,12 @@ async function checkBatchResults(browser, url, binary) {
     assert.match(await el("toast").innerText(), /Download requested for pixelpatch-batch.zip.*Check/);
     // Use an independent ZIP reader to verify CRC, UTF-8, entry order and bytes.
     const entries = JSON.parse(execFileSync("python3", ["-c", `
-import hashlib, json, pathlib, re, sys, tempfile, unicodedata, zipfile
+import hashlib, json, pathlib, re, stat, subprocess, sys, tempfile, unicodedata, zipfile
 with zipfile.ZipFile(sys.argv[1]) as archive:
     assert archive.testzip() is None
     assert all(info.flag_bits & 0x800 and info.compress_type == zipfile.ZIP_STORED
+               for info in archive.infolist())
+    assert all(info.create_system == 3 and info.external_attr == 0o100600 << 16
                for info in archive.infolist())
     names = archive.namelist()
     for name in names:
@@ -558,6 +560,17 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         assert len(list(pathlib.Path(tmp).iterdir())) == len(names)
         print(json.dumps([(name, hashlib.sha256((pathlib.Path(tmp) / name).read_bytes()).hexdigest())
                           for name in names]))
+    # Unlike zipfile, unzip restores Unix attributes. Inspect files before any
+    # permission changes, including when the caller has a restrictive umask.
+    for mask in (0o022, 0o077):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['unzip', '-q', sys.argv[1], '-d', tmp], check=True, umask=mask)
+            assert len(list(pathlib.Path(tmp).iterdir())) == len(names)
+            for name in names:
+                file = pathlib.Path(tmp) / name
+                mode = file.lstat().st_mode
+                assert stat.S_ISREG(mode) and stat.S_IMODE(mode) == 0o600, (name, oct(mode))
+                assert file.read_bytes() == archive.read(name)
 `, await archive.path()]));
     assert.deepEqual(entries.map(([, digest]) => digest), successful.map(item =>
       createHash("sha256").update(Buffer.from(item.image_base64, "base64")).digest("hex")));

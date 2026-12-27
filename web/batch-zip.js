@@ -79,8 +79,11 @@ const batchZip = (() => {
       // The directory repeats the local fields from version through extra length.
       const central = new DataView(new ArrayBuffer(46 + name.length));
       central.setUint32(0, 0x02014b50, true);
-      central.setUint16(4, 20, true);
+      // macOS unzip needs a Unix creator to interpret UTF-8 names correctly.
+      // Some extractors restore the mode even under a restrictive umask.
+      central.setUint16(4, (3 << 8) | 20, true);
       new Uint8Array(central.buffer, 6, 26).set(new Uint8Array(local.buffer, 4, 26));
+      central.setUint32(38, 0o100600 << 16, true);
       central.setUint32(42, offset, true);
       new Uint8Array(central.buffer, 46).set(name);
       parts.push(local, bytes);

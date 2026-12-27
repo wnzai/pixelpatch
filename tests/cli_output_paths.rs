@@ -1184,3 +1184,89 @@ fn verify_existing_uses_encoding_options_and_preserves_audit_gates() {
     // A different recipe that produces the same bytes still matches.
     succeed(root, &format!("{base} --brightness 0"));
 }
+
+#[test]
+fn verified_resume_names_all_occupied_auxiliary_paths_and_recovers() {
+    for (sheet, report) in [(true, false), (false, true), (true, true)] {
+        for json in ["", "--json"] {
+            let dir = fixture();
+            let root = dir.path();
+            let base = "batch -i src -o out --verify-existing";
+            succeed(root, base);
+            if sheet {
+                fs::write(root.join("sheet.png"), b"old sheet").unwrap();
+            }
+            if report {
+                fs::write(root.join("audit.json"), b"old report").unwrap();
+            }
+            let before = snapshot(root);
+            let result = run(
+                root,
+                &format!("{base} {json} --contact-sheet sheet.png --audit-report audit.json"),
+            );
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            let error = String::from_utf8(result.stderr).unwrap();
+            assert!(error.contains("choose new paths"), "{error}");
+            assert_eq!(
+                error.contains("--contact-sheet `sheet.png`"),
+                sheet,
+                "{error}"
+            );
+            assert_eq!(
+                error.contains("--audit-report `audit.json`"),
+                report,
+                "{error}"
+            );
+            assert!(!error.contains("--overwrite"), "{error}");
+            assert_eq!(snapshot(root), before);
+
+            let new_sheet = if sheet { "new.png" } else { "sheet.png" };
+            let new_report = if report { "new.json" } else { "audit.json" };
+            let stdout = succeed(
+                root,
+                &format!("{base} {json} --contact-sheet {new_sheet} --audit-report {new_report}"),
+            );
+            assert!(!stdout.contains("--overwrite"));
+            assert!(root.join(new_sheet).is_file());
+            assert!(root.join(new_report).is_file());
+            let after = snapshot(root);
+            for (path, entry) in before {
+                assert_eq!(after[&path], entry);
+            }
+        }
+    }
+}
+
+#[test]
+fn verified_auxiliary_conflicts_keep_path_protections_and_default_help() {
+    let dir = fixture();
+    let root = dir.path();
+    succeed(
+        root,
+        "batch -i src -o out --contact-sheet sheet.png --audit-report audit.json",
+    );
+    for flag in ["--contact-sheet sheet.png", "--audit-report audit.json"] {
+        reject(
+            root,
+            &format!("batch -i src -o out {flag}"),
+            &["already exists", "pass --overwrite to replace"],
+        );
+    }
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --contact-sheet sheet.png --audit-report sheet.png",
+        &["sheet.png", "multiple files"],
+    );
+    fs::hard_link(root.join("out/a.png"), root.join("alias.json")).unwrap();
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --contact-sheet sheet.png --audit-report alias.json",
+        &["alias.json", "a.png"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --audit-report src/b.png",
+        &["src/b.png"],
+    );
+}

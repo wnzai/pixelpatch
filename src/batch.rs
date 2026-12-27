@@ -193,11 +193,15 @@ pub fn run_batch_with_resume(
         plan.image(&output, input, options.overwrite, true)?;
         jobs.push(output);
     }
-    if let Some(sheet) = &options.contact_sheet {
-        plan.output(sheet, "contact sheet", options.overwrite)?;
-    }
-    if let Some(report) = report_path {
-        plan.output(report, "--audit-report", options.overwrite)?;
+    if verify {
+        plan.verified_auxiliaries(options.contact_sheet.as_deref(), report_path)?;
+    } else {
+        if let Some(sheet) = &options.contact_sheet {
+            plan.output(sheet, "contact sheet", options.overwrite)?;
+        }
+        if let Some(report) = report_path {
+            plan.output(report, "--audit-report", options.overwrite)?;
+        }
     }
     let mut tx = plan.prepare()?;
 
@@ -473,10 +477,10 @@ impl BatchSummary {
     pub fn counts_line(&self) -> String {
         let mut line = format!("{} written", self.succeeded);
         if self.skipped > 0 {
-            line.push_str(&format!(
-                " · {} skipped (already exist, pass --overwrite)",
-                self.skipped
-            ));
+            line.push_str(&format!(" · {} skipped", self.skipped));
+            if self.verified_existing.is_none() {
+                line.push_str(" (already exist, pass --overwrite)");
+            }
         }
         line.push_str(&format!(" · {} failed", self.failed));
         line

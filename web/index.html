@@ -356,7 +356,9 @@
                   <button type="button" class="btn-primary" id="runWebBatchBtn" disabled>Run &amp; Audit</button>
                 </div>
               </div>
-              <div class="batch-queue" id="batchQueueInfo">No batch files selected. Tip: for hundreds of files in CI, use <code>pixelpatch batch --input-dir ... --output-dir ... --audit-profile ecommerce --fail-on fail</code>.</div>
+              <div class="batch-queue" id="batchQueueInfo">
+                <div id="batchSummary" role="status">No batch files selected. Tip: for hundreds of files in CI, use <code>pixelpatch batch --input-dir ... --output-dir ... --audit-profile ecommerce --fail-on fail</code>.</div>
+              </div>
               <div class="batch-results hidden" id="batchResults">
                 <div class="audit-bar" id="batchAuditBar">
                   <div class="audit-bar-left">
@@ -395,7 +397,9 @@
                   <button type="button" class="btn-primary" id="runStandaloneAuditBtn" disabled>Audit Files</button>
                 </div>
               </div>
-              <div class="batch-queue" id="auditQueueInfo">Select up to 24 local files to inspect, or run <code>pixelpatch audit --input ./dist --profile ecommerce --fail-on fail</code> from CLI.</div>
+              <div class="batch-queue" id="auditQueueInfo">
+                <div id="auditSummary" role="status">Select up to 24 local files to inspect, or run <code>pixelpatch audit --input ./dist --profile ecommerce --fail-on fail</code> from CLI.</div>
+              </div>
               <div class="batch-results hidden" id="standaloneAuditResults">
                 <div class="audit-bar">
                   <div class="audit-bar-left">
@@ -404,7 +408,7 @@
                     <span class="audit-meta" id="standaloneAuditMeta"></span>
                   </div>
                   <div class="audit-bar-actions">
-                    <button type="button" class="btn-secondary btn-sm" id="downloadStandaloneAuditBtn">Download Audit JSON</button>
+                    <button type="button" class="btn-secondary btn-sm" id="downloadStandaloneAuditBtn" disabled>Download Audit JSON</button>
                   </div>
                 </div>
                 <div class="variant-grid" id="standaloneAuditList"></div>
@@ -662,6 +666,20 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <template id="queueTemplate">
+    <div class="queue-selection hidden">
+      <button type="button" class="btn-secondary queue-advance hidden">Queue next batch and clear results</button>
+      <details class="queue-details">
+        <summary>Review files</summary>
+        <div class="batch-pages hidden">
+          <button type="button" class="btn-secondary queue-previous">Previous</button>
+          <span class="queue-page"></span>
+          <button type="button" class="btn-secondary queue-next">Next</button>
+        </div>
+        <ol class="queue-list" tabindex="0"></ol>
+      </details>
+    </div>
+  </template>
   <script src="/assets/app.js"></script>
 </body>
 </html>

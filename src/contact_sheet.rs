@@ -1,4 +1,4 @@
-use image::{Rgba, RgbaImage, imageops::FilterType};
+use image::{GenericImageView, RgbImage, Rgba, RgbaImage, imageops::FilterType};
 
 use crate::error::{PixelPatchError, Result};
 use crate::ops::{EncodeOptions, MAX_DECODE_PIXELS, OutputFormat, encode_image};
@@ -86,9 +86,30 @@ fn max_thumb_for_tile(tile_size: u32) -> u32 {
     clamped.saturating_sub(inner_pad * 2).max(16)
 }
 
+/// Supply opaque alpha on demand, keeping the same four-channel resize math
+/// without expanding the full source to RGBA.
+struct OpaqueRgb<'a>(&'a RgbImage);
+
+impl GenericImageView for OpaqueRgb<'_> {
+    type Pixel = Rgba<u8>;
+
+    fn dimensions(&self) -> (u32, u32) {
+        self.0.dimensions()
+    }
+
+    fn get_pixel(&self, x: u32, y: u32) -> Self::Pixel {
+        let [r, g, b] = self.0.get_pixel(x, y).0;
+        Rgba([r, g, b, 255])
+    }
+}
+
 /// Downscales one RGBA image into a contact-sheet tile thumbnail so callers can
 /// immediately drop the full-resolution image buffer while collecting tiles.
 pub fn prepare_contact_sheet_tile(src: &RgbaImage, tile_size: u32) -> ContactSheetTile {
+    prepare_tile(src, tile_size)
+}
+
+fn prepare_tile(src: &impl GenericImageView<Pixel = Rgba<u8>>, tile_size: u32) -> ContactSheetTile {
     let clamped_tile = tile_size.clamp(64, 1024);
     let (sw, sh) = src.dimensions();
     if sw == 0 || sh == 0 {
@@ -118,50 +139,114 @@ pub fn build_contact_sheet_from_tiles(
     tiles: &[ContactSheetTile],
     options: &ContactSheetOptions,
 ) -> Result<ContactSheetOutput> {
-    if tiles.is_empty() {
-        return Err(PixelPatchError::InvalidParameter {
+    let mut sheet = ContactSheetBuilder::new(options, tiles.len())?;
+    for tile in tiles {
+        sheet.draw_tile(tile);
+    }
+    sheet.finish()
+}
+
+/// A bounded canvas for images arriving in order. The batch knows only an
+/// upper bound until corrupt outputs and failed inputs have been excluded.
+pub struct ContactSheetBuilder {
+    canvas: RgbaImage,
+    background: Rgba<u8>,
+    tile_size: u32,
+    padding: u32,
+    columns: u32,
+    capacity: usize,
+    count: usize,
+}
+
+impl ContactSheetBuilder {
+    pub fn new(options: &ContactSheetOptions, count: usize) -> Result<Self> {
+        if count == 0 {
+            return Err(PixelPatchError::InvalidParameter {
+                name: "contact_sheet",
+                reason: "at least one image is required to build a contact sheet".into(),
+            });
+        }
+
+        let tile_size = options.tile_size.clamp(64, 1024);
+        let padding = options.padding.clamp(4, 64);
+        let tile_count = u32::try_from(count).map_err(|_| PixelPatchError::InvalidParameter {
             name: "contact_sheet",
-            reason: "at least one image is required to build a contact sheet".into(),
-        });
+            reason: "too many tiles to build a contact sheet".into(),
+        })?;
+        let cols = options.columns.clamp(1, 8).min(tile_count);
+        let rows = tile_count.div_ceil(cols);
+
+        let sheet_w_u64 =
+            u64::from(cols) * u64::from(tile_size) + u64::from(cols + 1) * u64::from(padding);
+        let sheet_h_u64 =
+            u64::from(rows) * u64::from(tile_size) + u64::from(rows + 1) * u64::from(padding);
+        let total_pixels = sheet_w_u64.saturating_mul(sheet_h_u64);
+        if total_pixels > MAX_DECODE_PIXELS
+            || sheet_w_u64 > u64::from(u32::MAX)
+            || sheet_h_u64 > u64::from(u32::MAX)
+        {
+            return Err(PixelPatchError::InvalidParameter {
+                name: "contact_sheet",
+                reason: format!(
+                    "contact sheet dimensions {sheet_w_u64}x{sheet_h_u64} ({} MP) exceed the {} MP safety limit; reduce --tile-size or image count",
+                    total_pixels.div_ceil(1_000_000),
+                    MAX_DECODE_PIXELS / 1_000_000
+                ),
+            });
+        }
+        let sheet_w = sheet_w_u64 as u32;
+        let sheet_h = sheet_h_u64 as u32;
+
+        Ok(Self {
+            canvas: RgbaImage::new(sheet_w, sheet_h),
+            background: Rgba(options.background),
+            tile_size,
+            padding,
+            columns: cols,
+            capacity: count,
+            count: 0,
+        })
     }
 
-    let tile_size = options.tile_size.clamp(64, 1024);
-    let padding = options.padding.clamp(4, 64);
-    let cols = options.columns.clamp(1, 8).min(tiles.len() as u32);
-    let rows = (tiles.len() as u32).div_ceil(cols);
-
-    let sheet_w_u64 =
-        u64::from(cols) * u64::from(tile_size) + u64::from(cols + 1) * u64::from(padding);
-    let sheet_h_u64 =
-        u64::from(rows) * u64::from(tile_size) + u64::from(rows + 1) * u64::from(padding);
-    let total_pixels = sheet_w_u64.saturating_mul(sheet_h_u64);
-    if total_pixels > MAX_DECODE_PIXELS
-        || sheet_w_u64 > u64::from(u32::MAX)
-        || sheet_h_u64 > u64::from(u32::MAX)
-    {
-        return Err(PixelPatchError::InvalidParameter {
-            name: "contact_sheet",
-            reason: format!(
-                "contact sheet dimensions {sheet_w_u64}x{sheet_h_u64} ({} MP) exceed the {} MP safety limit; reduce --tile-size or image count",
-                total_pixels.div_ceil(1_000_000),
-                MAX_DECODE_PIXELS / 1_000_000
-            ),
-        });
+    /// Draws one image, ignoring candidates beyond the allotted capacity.
+    pub fn add_image(&mut self, image: &RgbaImage) {
+        self.add_view(image);
     }
-    let sheet_w = sheet_w_u64 as u32;
-    let sheet_h = sheet_h_u64 as u32;
 
-    let bg = Rgba(options.background);
-    let card_bg = Rgba([255, 255, 255, 255]);
-    let border = Rgba([229, 231, 235, 255]); // #E5E7EB hairline
+    /// Draws an opaque RGB source directly from its decoded pixels.
+    pub fn add_rgb_image(&mut self, image: &RgbImage) {
+        self.add_view(&OpaqueRgb(image));
+    }
 
-    let mut canvas = RgbaImage::from_pixel(sheet_w, sheet_h, bg);
+    fn add_view(&mut self, image: &impl GenericImageView<Pixel = Rgba<u8>>) {
+        if self.count < self.capacity {
+            self.draw_tile(&prepare_tile(image, self.tile_size));
+        }
+    }
 
-    for (idx, tile) in tiles.iter().enumerate() {
+    fn draw_tile(&mut self, tile: &ContactSheetTile) {
+        let idx = self.count;
+        self.count += 1;
+        let tile_size = self.tile_size;
+        let padding = self.padding;
+        let cols = self.columns;
+        let canvas = &mut self.canvas;
+        let card_bg = Rgba([255, 255, 255, 255]);
+        let border = Rgba([229, 231, 235, 255]);
         let col = (idx as u32) % cols;
         let row = (idx as u32) / cols;
         let cell_x = padding + col * (tile_size + padding);
         let cell_y = padding + row * (tile_size + padding);
+
+        // Initialize only rows that receive a tile. The first row also
+        // includes the top padding, and every row includes its bottom padding.
+        if col == 0 {
+            let start = if row == 0 { 0 } else { cell_y };
+            let end = cell_y + tile_size + padding;
+            let stride = canvas.width() as usize * 4;
+            let pixels = &mut canvas.as_mut()[start as usize * stride..end as usize * stride];
+            pixels.as_chunks_mut::<4>().0.fill(self.background.0);
+        }
 
         // Draw crisp white card with 1px cold-gray border.
         for y in 0..tile_size {
@@ -176,7 +261,7 @@ pub fn build_contact_sheet_from_tiles(
         }
 
         let Some(ref raw_thumb) = tile.thumb else {
-            continue;
+            return;
         };
         let resized_fallback;
         let thumb = if tile.tile_size == tile_size {
@@ -185,7 +270,7 @@ pub fn build_contact_sheet_from_tiles(
             resized_fallback = prepare_contact_sheet_tile(raw_thumb, tile_size);
             match resized_fallback.thumb.as_ref() {
                 Some(img) => img,
-                None => continue,
+                None => return,
             }
         };
 
@@ -196,6 +281,13 @@ pub fn build_contact_sheet_from_tiles(
         // Alpha-blend thumbnail onto the white studio cell.
         for (tx, ty, px) in thumb.enumerate_pixels() {
             let [r, g, b, a] = px.0;
+            if a == 255 {
+                canvas.put_pixel(off_x + tx, off_y + ty, *px);
+                continue;
+            }
+            if a == 0 {
+                continue;
+            }
             let dst = canvas.get_pixel(off_x + tx, off_y + ty).0;
             let af = a as f32 / 255.0;
             let inv = 1.0 - af;
@@ -215,22 +307,47 @@ pub fn build_contact_sheet_from_tiles(
         }
     }
 
-    let (encoded_png, _) = encode_image(
-        &canvas,
-        EncodeOptions {
-            format: OutputFormat::Png,
-            jpeg_quality: 92,
-            target_max_bytes: None,
-        },
-    )?;
+    pub fn finish(self) -> Result<ContactSheetOutput> {
+        let count = self.count;
+        if count == 0 {
+            return Err(PixelPatchError::InvalidParameter {
+                name: "contact_sheet",
+                reason: "at least one image is required to build a contact sheet".into(),
+            });
+        }
+        let cols = self.columns.min(count as u32);
+        let rows = (count as u32).div_ceil(cols);
+        let mut canvas = self.canvas;
+        // With fewer successful candidates, only the unused right and bottom
+        // edges are outside the final grid. Keep a full padding strip.
+        let width = self.padding + cols * (self.tile_size + self.padding);
+        let height = self.padding + rows * (self.tile_size + self.padding);
+        if canvas.width() != width {
+            // Fewer tiles than columns fit on one row.
+            canvas = image::imageops::crop_imm(&canvas, 0, 0, width, height).to_image();
+        } else if canvas.height() != height {
+            // Drop unused rows without copying the populated canvas.
+            let mut pixels = canvas.into_raw();
+            pixels.truncate(width as usize * height as usize * 4);
+            canvas = RgbaImage::from_raw(width, height, pixels).expect("complete cropped rows");
+        }
+        let (encoded_png, _) = encode_image(
+            &canvas,
+            EncodeOptions {
+                format: OutputFormat::Png,
+                jpeg_quality: 92,
+                target_max_bytes: None,
+            },
+        )?;
 
-    Ok(ContactSheetOutput {
-        image: canvas,
-        encoded_png,
-        tiles: tiles.len(),
-        columns: cols,
-        rows,
-    })
+        Ok(ContactSheetOutput {
+            image: canvas,
+            encoded_png,
+            tiles: count,
+            columns: cols,
+            rows,
+        })
+    }
 }
 
 /// Builds a deterministic studio contact sheet PNG from a slice of RGBA images.
@@ -238,15 +355,9 @@ pub fn build_contact_sheet(
     images: &[RgbaImage],
     options: &ContactSheetOptions,
 ) -> Result<ContactSheetOutput> {
-    if images.is_empty() {
-        return Err(PixelPatchError::InvalidParameter {
-            name: "contact_sheet",
-            reason: "at least one image is required to build a contact sheet".into(),
-        });
+    let mut sheet = ContactSheetBuilder::new(options, images.len())?;
+    for image in images {
+        sheet.add_image(image);
     }
-    let tiles: Vec<ContactSheetTile> = images
-        .iter()
-        .map(|img| prepare_contact_sheet_tile(img, options.tile_size))
-        .collect();
-    build_contact_sheet_from_tiles(&tiles, options)
+    sheet.finish()
 }

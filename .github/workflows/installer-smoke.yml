@@ -7,6 +7,7 @@ on:
       - install.sh
       - install.ps1
       - scripts/installer_smoke.py
+      - tests/test_installer_smoke.py
       - .github/workflows/installer-smoke.yml
 
 permissions:
@@ -25,6 +26,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Exercise Linux resume assertions with simulated faults
+        if: runner.os == 'Linux'
+        run: python -B -m unittest discover -s tests -p test_installer_smoke.py -v
       - name: Verify official installers and published binaries
         env:
           PIXELPATCH_TEST_HOSTED_DEFAULTS: ${{ matrix.os == 'windows-latest' }}

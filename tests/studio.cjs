@@ -1,5 +1,6 @@
 // Run with Node and Playwright Chromium against a release build.
-const { chromium } = require(process.env.PLAYWRIGHT_PATH || "playwright");
+// Pass a browser name after the binary path to run only the batch checks.
+const { chromium, firefox, webkit } = require(process.env.PLAYWRIGHT_PATH || "playwright");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -460,13 +461,491 @@ async function checkDynamicLabels(browser, url) {
   await toggle();
   assert.equal(await el("auditProfileSelect").inputValue(), "strict");
   assert.equal(await el("auditMaxKbInput").inputValue(), "1");
-  assert.match(await el("batchQueueInfo").innerText(), /Queued 1.*sample.png/);
+  assert.match(await el("batchQueueInfo").innerText(), /Selected 1 · In results 1 · Waiting 0 · Removed 0/);
+  await el("batchQueueInfo").locator(".queue-details").locator("summary").click();
+  await el("batchQueueInfo").locator(".queue-list").locator("li").first().waitFor();
+  assert.match(await el("batchQueueInfo").locator(".queue-list").innerText(), /sample.png.*In results/s);
   assert.match(await el("batchItemList").innerText(), /No batch items match/);
   assert.match(await el("standaloneAuditList").innerText(), /File size .* exceeds/);
   assert.match(await el("standaloneAuditMeta").innerText(), /Strict Zero-Upscale/);
   await page.locator('[data-batch-filter="attention"]').click();
   assert.match(await el("batchItemList").innerText(), /sample.png/);
   await page.close();
+}
+
+async function checkBatchResults(browser, url, binary) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const el = id => page.locator("#" + id);
+  const run = el("runWebBatchBtn");
+  const sheet = el("batchSheetImg");
+  const download = el("downloadBatchSheetBtn");
+  const editor = el("recipeJsonArea");
+  const draft = ' \t{\n  "名称": "未完成",\n  ';
+  const stored = () => page.evaluate(key => sessionStorage.getItem(key), tabDraftKey);
+  const select = files => el("batchFilesInput").setInputFiles(files);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-batch-"));
+  let requests = 0;
+  page.on("request", request => {
+    if (request.url().endsWith("/api/batch")) requests++;
+  });
+  const submit = async () => {
+    const before = requests;
+    const response = page.waitForResponse("**/api/batch");
+    await run.click();
+    const data = await (await response).json();
+    await page.waitForSelector("#runWebBatchBtn:enabled");
+    assert.equal(requests, before + 1);
+    return data;
+  };
+  const checkSheet = async data => {
+    await sheet.evaluate(img => img.decode());
+    const bytes = Buffer.from(data.contact_sheet_base64, "base64");
+    assert.deepEqual(Buffer.from((await sheet.getAttribute("src")).split(",")[1], "base64"), bytes);
+    const file = page.waitForEvent("download");
+    await download.click();
+    assert.deepEqual(fs.readFileSync(await (await file).path()), bytes);
+  };
+  const checkNoSheet = async () => {
+    assert.equal(await sheet.evaluate(img => img.hasAttribute("src")), false);
+    assert.ok(await sheet.locator("..").isHidden());
+    assert.ok(await download.isHidden());
+    assert.ok(await download.isDisabled());
+  };
+  // Pause after decoding the response so a replacement request can finish first.
+  const hold = async (status, endpoint = "/api/batch", button = run) => {
+    await page.evaluate(endpoint => {
+      const request = window.fetch;
+      window.fetch = async (...args) => {
+        if (args[0] !== endpoint) return request(...args);
+        window.fetch = request;
+        const response = await request(...args);
+        const json = response.json.bind(response);
+        response.json = async () => {
+          const data = await json();
+          window.heldResponses ??= {};
+          await new Promise(resolve => { window.heldResponses[response.status] = resolve; });
+          return data;
+        };
+        return response;
+      };
+    }, endpoint);
+    await button.click();
+    await page.waitForFunction(status => window.heldResponses?.[status], status);
+    assert.ok(await button.isDisabled());
+    return () => page.evaluate(status => {
+      window.heldResponses[status]();
+      delete window.heldResponses[status];
+      return new Promise(resolve => setTimeout(resolve, 0));
+    }, status);
+  };
+  try {
+    await page.goto(url);
+    await page.locator('[data-surface="batch"]').click();
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const good = {name: "good.png", mimeType: "image/png", buffer: sample};
+    const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
+    assert.ok(await run.isDisabled());
+    await select([good]);
+    assert.ok(await run.isEnabled());
+    await page.locator('[data-surface="single"]').click();
+    await page.locator('[data-tab="history"]').click();
+    await editor.fill(draft);
+    assert.equal(await stored(), null);
+    await el("enableTabDraft").click();
+    await page.reload();
+    await el("restoreTabDraft").waitFor();
+    assert.notEqual(await editor.inputValue(), draft);
+    await page.locator('[data-surface="batch"]').click();
+    assert.equal(await el("batchFilesInput").evaluate(input => input.files.length), 0);
+    assert.match(await el("batchQueueInfo").innerText(), /No batch files selected/);
+    await run.evaluate(button => button.click());
+    assert.equal(requests, 0);
+    assert.ok(await run.isDisabled());
+    assert.ok(await el("batchResults").isHidden());
+    await select([good, bad]);
+    assert.ok(await run.isEnabled());
+    const mixed = await submit();
+    assert.equal(mixed.succeeded, 1);
+    assert.equal(mixed.failed, 1);
+    // Recover the text with both queues populated. Only the editor should change.
+    await el("auditFilesInput").setInputFiles(good);
+    const results = () => page.evaluate(() => ({
+      batch: document.querySelector("#batchSummary").textContent,
+      audit: document.querySelector("#auditSummary").textContent,
+      items: document.querySelector("#batchItemList").textContent,
+      sheet: document.querySelector("#batchSheetImg").src,
+      history: document.querySelector("#historyCounter").textContent,
+    }));
+    const beforeRestore = await results();
+    await page.locator('[data-surface="single"]').click();
+    await editor.fill("new edit");
+    await el("studioLanguageBtn").click();
+    assert.match(await el("tabDraftStatus").innerText(), /暂停/);
+    assert.equal(await stored(), JSON.stringify(draft));
+    await el("restoreTabDraft").click();
+    assert.equal(await editor.inputValue(), draft);
+    assert.equal(await el("savedDrafts").locator("button").getAttribute("title"), "new edit");
+    await el("studioLanguageBtn").click();
+    await page.locator('[data-surface="batch"]').click();
+    assert.deepEqual(await results(), beforeRestore);
+    assert.equal(requests, 1);
+    await checkSheet(mixed);
+
+    await select([bad]);
+    assert.ok(await el("batchResults").isHidden());
+    await checkNoSheet();
+    const failed = await submit();
+    assert.equal(failed.succeeded, 0);
+    assert.ok(await el("batchResults").isVisible());
+    assert.match(await el("batchItemList").innerText(), /bad\.png.*FAIL.*recognized image/s);
+    await checkNoSheet();
+    const audit = page.waitForEvent("download");
+    await el("downloadBatchAuditBtn").click();
+    assert.deepEqual(JSON.parse(fs.readFileSync(await (await audit).path())), failed.audit);
+    assert.match(await el("toast").innerText(), /Downloaded pixelpatch-batch-audit/);
+
+    await select([good]);
+    assert.ok(await el("toast").isHidden());
+    const single = await submit();
+    await checkSheet(single);
+    // WebKit's route.fetch() can drop multipart file bytes. Replay the same batch without its sheet.
+    delete single.contact_sheet_base64;
+    await page.route("**/api/batch", route => route.fulfill({json: single}), {times: 1});
+    assert.equal((await submit()).succeeded, 1);
+    await checkNoSheet();
+    assert.ok(await el("batchItemList").getByRole("button").isVisible());
+
+    await checkSheet(await submit());
+    await page.route("**/api/batch", route => route.abort("connectionrefused"), {times: 1});
+    await run.click();
+    await el("errorBanner").waitFor();
+    assert.ok(await run.isEnabled());
+    assert.ok(await el("batchResults").isHidden());
+    assert.equal(await el("batchItemList").textContent(), "");
+    await checkNoSheet();
+
+    const releaseSuccess = await hold(200);
+    await select([bad]);
+    assert.ok(await el("batchResults").isHidden());
+    await page.locator('[data-surface="single"]').click();
+    await editor.fill(" \n后续编辑\t ");
+    assert.equal(await stored(), JSON.stringify(await editor.inputValue()));
+    await page.locator('[data-surface="batch"]').click();
+    await submit();
+    await releaseSuccess();
+    await checkNoSheet();
+    assert.match(await el("batchItemList").innerText(), /bad\.png/);
+
+    await page.route("**/api/batch", route => route.fulfill({
+      status: 400, json: {error: "Old request failed"}
+    }), {times: 1});
+    const releaseError = await hold(400);
+    await select([good, {...good, name: "second.png"}]);
+    assert.ok(await run.isEnabled());
+    const recovered = await submit();
+    assert.equal(recovered.succeeded, 2);
+    await releaseError();
+    assert.ok(await el("errorBanner").isHidden());
+    await checkSheet(recovered);
+    console.log("Batch results, sheet downloads, errors and recovery passed");
+
+    const image = (width, name) => {
+      const file = path.join(dir, width + ".png");
+      execFileSync(binary, ["sample", "--width", String(width), "--height", "24", "-o", file]);
+      return {name, mimeType: "image/png", buffer: fs.readFileSync(file)};
+    };
+    const files = Array.from({length: 25}, (_, i) => image(i + 32, i === 0 || i === 24 ? "same.png" : `${i}.png`));
+    const summary = () => el("batchSummary").innerText();
+    const review = async () => {
+      await el("batchQueueInfo").locator(".queue-details").locator("summary").click();
+      await rows.first().waitFor();
+    };
+    const rows = el("batchQueueInfo").locator(".queue-list").locator("li");
+    const edit = index => rows.nth(index).locator("button").click();
+    const next = el("batchQueueInfo").locator(".queue-advance");
+    const toggle = () => el("studioLanguageBtn").click();
+    const widths = data => data.items.map(item => item.report.before.width);
+    const before = requests;
+    await select(files.slice(0, 24));
+    assert.match(await summary(), /Queued 24 · Waiting 0/);
+    await select(files);
+    assert.match(await summary(), /Selected 25 · Queued 24 · Waiting 1 · Removed 0.*Limit of 24/s);
+    assert.equal(await run.innerText(), "Run 24 & Audit");
+    assert.ok(await next.isHidden());
+    await review();
+    assert.equal(await rows.count(), 24);
+    await el("batchQueueInfo").locator(".queue-next").click();
+    assert.match(await rows.first().innerText(), /same.png.*#25.*Waiting/s);
+    await toggle();
+    assert.match(await summary(), /已选 25 · 本批待处理 24 · 候补 1 · 已移除 0.*最多 24/s);
+    assert.match(await rows.first().innerText(), /same.png.*候补/s);
+    await edit(0);
+    assert.match(await summary(), /候补 0 · 已移除 1/);
+    await edit(0);
+    await el("batchQueueInfo").locator(".queue-previous").click();
+    await edit(1);
+    assert.match(await summary(), /本批待处理 24 · 候补 0 · 已移除 1/);
+    await toggle();
+    assert.equal(requests, before);
+    assert.deepEqual(widths(await submit()), files.map((_, i) => i + 32).filter(w => w !== 33));
+    await edit(1);
+    assert.ok(await el("batchResults").isHidden());
+    await checkNoSheet();
+    assert.deepEqual(widths(await submit()), files.slice(0, 24).map((_, i) => i + 32));
+    assert.ok(await next.isVisible());
+    await next.click();
+    assert.equal(requests, before + 2);
+    assert.match(await summary(), /Queued 1 · Waiting 0 · Removed 0 · Processed 24/);
+    await review();
+    assert.match(await rows.first().innerText(), /same.png.*#25.*Queued/s);
+    await checkNoSheet();
+    assert.deepEqual(widths(await submit()), [56]);
+
+    // A queue edit must supersede the held request even without a new picker event.
+    await select(files.slice(0, 2));
+    await review();
+    const late = await hold(200);
+    await edit(0);
+    assert.deepEqual(widths(await submit()), [33]);
+    await late();
+    assert.doesNotMatch(await el("batchItemList").innerText(), /same.png/);
+    await edit(1);
+    assert.ok(await run.isDisabled());
+    assert.match(await summary(), /Queued 0 · Waiting 0 · Removed 2/);
+    await edit(0);
+    assert.ok(await run.isEnabled());
+
+    await page.locator('[data-surface="single"]').click();
+    await el("fileInput").setInputFiles(files[0]);
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "32×24");
+    const preview = await el("afterImg").getAttribute("src");
+    await el("dropStage").evaluate(stage => {
+      const dataTransfer = new DataTransfer();
+      for (let i = 0; i < 1000; i++) {
+        dataTransfer.items.add(new File(["x"], i === 0 ? "<img>" + "a".repeat(200) + ".png" : i + ".png"));
+      }
+      stage.dispatchEvent(new DragEvent("drop", {dataTransfer, bubbles: true}));
+    });
+    assert.match(await summary(), /Selected 1000 · Queued 24 · Waiting 976/);
+    await review();
+    assert.equal(await rows.count(), 24);
+    assert.match(await rows.first().innerText(), /<img>/);
+    assert.equal(await rows.locator("img").count(), 0);
+    await el("studioThemeBtn").click();
+    await toggle();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await page.locator('[data-surface="single"]').click();
+    assert.equal(await el("afterImg").getAttribute("src"), preview);
+    await page.locator('[data-surface="batch"]').click();
+    assert.match(await summary(), /候补 976/);
+    await toggle();
+    console.log("Batch selection, ordering, duplicate names, manual continuation, stale requests and drop passed");
+
+    const limit = 128 * 1024 * 1024;
+    const large = path.join(dir, "large.png");
+    fs.writeFileSync(large, "");
+    fs.truncateSync(large, limit);
+    const small = path.join(dir, "32.png");
+    await select(small);
+    await submit();
+    const previous = page.waitForEvent("download");
+    await el("downloadBatchAuditBtn").click();
+    await previous;
+    assert.ok(await el("toast").isVisible());
+    await select([large, small]);
+    assert.ok(await el("toast").isHidden());
+    assert.ok(await run.isDisabled());
+    assert.match(await summary(), /reach or exceed/);
+    await select(large);
+    assert.ok(await run.isDisabled());
+    fs.truncateSync(large, limit - 1);
+    await select([large, small]);
+    await review();
+    await edit(1);
+    assert.ok(await run.isEnabled());
+    assert.match(await summary(), /including form data/);
+    // Exercise the real multipart limit once without buffering a huge response.
+    if (browser.browserType().name() === "chromium") {
+      const oversized = page.waitForResponse("**/api/batch");
+      await run.click();
+      assert.equal((await oversized).status(), 413);
+    } else {
+      await page.route("**/api/batch", route => route.fulfill({status: 413, body: "Too large"}), {times: 1});
+      await run.click();
+    }
+    await page.waitForSelector("#runWebBatchBtn:enabled");
+    assert.match(await summary(), /rejected the request/);
+    assert.ok(await el("toast").isHidden());
+    await toggle();
+    assert.match(await summary(), /体积超限/);
+    await edit(0);
+    await edit(1);
+    assert.doesNotMatch(await summary(), /体积超限/);
+    assert.deepEqual(widths(await submit()), [32]);
+    console.log("Batch preflight, 413 recovery and language switching passed");
+    await checkStandaloneAudit(page, hold, files, large, small);
+    await page.locator('[data-surface="single"]').click();
+    assert.equal(await stored(), JSON.stringify(" \n审计期间编辑\t "));
+    await el("clearTabDraft").click();
+    assert.equal(await stored(), null);
+    assert.equal(await editor.inputValue(), " \n审计期间编辑\t ");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+async function checkStandaloneAudit(page, hold, files, large, small) {
+  const el = id => page.locator("#" + id);
+  const select = files => el("auditFilesInput").setInputFiles(files);
+  const run = el("runStandaloneAuditBtn");
+  const report = el("downloadStandaloneAuditBtn");
+  const toast = el("toast");
+  const queue = el("auditQueueInfo");
+  const summary = el("auditSummary");
+  const rows = queue.locator(".queue-list li");
+  const review = async () => {
+    await queue.locator("summary").click();
+    await rows.first().waitFor();
+  };
+  const hash = data => createHash("sha256").update(data).digest("hex");
+  const unavailable = async () => {
+    assert.ok(await el("standaloneAuditResults").isHidden());
+    assert.equal(await el("standaloneAuditList").textContent(), "");
+    assert.ok(await report.isDisabled());
+  };
+  const submit = async expectedWidths => {
+    const response = page.waitForResponse("**/api/audit");
+    await run.click();
+    const data = await (await response).json();
+    await page.waitForSelector("#downloadStandaloneAuditBtn:enabled");
+    assert.deepEqual(data.items.map(item => item.width), expectedWidths);
+    const download = page.waitForEvent("download");
+    await report.click();
+    const downloaded = fs.readFileSync(await (await download).path());
+    const digest = hash(downloaded);
+    assert.equal(digest, hash(JSON.stringify(data, null, 2)));
+    return digest;
+  };
+  const original = files[0];
+  const replacement = files[24];
+  await el("studioLanguageBtn").click();
+  await select([original, replacement]);
+  const first = await submit([32, 56]);
+  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+  await review();
+  await rows.first().locator("button").click();
+  assert.ok(await toast.isHidden());
+  await unavailable();
+  const second = await submit([56]);
+  assert.notEqual(first, second);
+  await select(original);
+  await unavailable();
+  const lateSuccess = await hold(200, "/api/audit", run);
+  await select(replacement);
+  assert.ok(await run.isEnabled());
+  assert.equal(await submit([56]), second);
+  await page.locator('[data-surface="single"]').click();
+  await el("recipeJsonArea").fill(" \n审计期间编辑\t ");
+  await page.locator('[data-surface="batch"]').click();
+  await lateSuccess();
+  assert.ok(await toast.isVisible());
+  assert.match(await el("standaloneAuditList").innerText(), /56×24/);
+  assert.doesNotMatch(await el("standaloneAuditList").innerText(), /32×24/);
+
+  // Re-submitting the same queue must invalidate the last download even on failure.
+  await page.route("**/api/audit", route => route.abort("connectionrefused"), {times: 1});
+  await run.click();
+  await summary.locator(".batch-warning").waitFor();
+  assert.ok(await toast.isHidden());
+  await unavailable();
+  assert.ok(await run.isEnabled());
+  assert.equal(await submit([56]), second);
+  assert.equal(await summary.locator(".batch-warning").count(), 0);
+
+  await page.route("**/api/audit", route => route.fulfill({
+    status: 400, json: {error: "Old audit failed"}
+  }), {times: 1});
+  const lateError = await hold(400, "/api/audit", run);
+  await unavailable();
+  await select(original);
+  const current = await hold(200, "/api/audit", run);
+  await lateError();
+  assert.ok(await run.isDisabled());
+  await unavailable();
+  assert.doesNotMatch(await summary.innerText(), /Old audit failed/);
+  await current();
+  await page.waitForSelector("#downloadStandaloneAuditBtn:enabled");
+  assert.match(await el("standaloneAuditList").innerText(), /32×24/);
+
+  await select(files);
+  assert.match(await summary.innerText(), /Selected 25 · Queued 24 · Waiting 1/);
+  assert.equal(await run.innerText(), "Audit 24 files");
+  await submit(files.slice(0, 24).map((_, i) => i + 32));
+  await queue.locator(".queue-advance").click();
+  await unavailable();
+  assert.equal(await submit([56]), second);
+
+  await select([large, small]);
+  assert.ok(await toast.isHidden());
+  await unavailable();
+  assert.ok(await run.isDisabled());
+  assert.match(await summary.innerText(), /reach or exceed/);
+  await review();
+  await rows.nth(1).locator("button").click();
+  if (page.context().browser().browserType().name() !== "chromium") {
+    await page.route("**/api/audit", route => route.fulfill({status: 413, body: "Too large"}), {times: 1});
+  }
+  const oversized = page.waitForResponse("**/api/audit");
+  await run.click();
+  assert.equal((await oversized).status(), 413);
+  await page.waitForSelector("#runStandaloneAuditBtn:enabled");
+  await unavailable();
+  const warning = summary.locator(".batch-warning");
+  assert.match(await warning.innerText(), /rejected the request/);
+  assert.ok(await toast.isHidden());
+  assert.ok(await warning.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= innerHeight;
+  }));
+  await el("studioLanguageBtn").click();
+  assert.match(await warning.innerText(), /体积超限/);
+  await rows.first().locator("button").click();
+  await rows.nth(1).locator("button").click();
+  assert.equal(await warning.count(), 0);
+  const recovered = await submit([32]);
+  assert.notEqual(recovered, second);
+  assert.match(await toast.innerText(), /已下载 pixelpatch-audit-report/);
+  await el("batchFilesInput").setInputFiles(original);
+  assert.ok(await toast.isVisible());
+  await el("studioLanguageBtn").click();
+  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+
+  // Exercise a delayed timeout deterministically, even if the browser canceled it.
+  await page.evaluate(() => {
+    const schedule = window.setTimeout;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay === 2400) {
+        window.previousToast = callback;
+        window.setTimeout = schedule;
+      }
+      return schedule(callback, delay, ...args);
+    };
+  });
+  await report.click();
+  await select(original);
+  assert.ok(await toast.isHidden());
+  await submit([32]);
+  await page.evaluate(() => window.previousToast());
+  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+  await el("suggestBtn").click();
+  assert.match(await toast.innerText(), /Enter a repair intent/);
+  await select(replacement);
+  assert.match(await toast.innerText(), /Enter a repair intent/);
+  console.log("Standalone audit stale responses, local errors and report SHA-256 recovery passed", second, recovered);
 }
 
 // Hold a real response after the server has processed the request.
@@ -892,7 +1371,12 @@ async function main() {
   try {
     const [data] = await once(server.stdout, "data");
     const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
-    browser = await chromium.launch({headless: true});
+    const engine = process.argv[3];
+    const browserType = engine ? {chromium, firefox, webkit}[engine] : chromium;
+    browser = await browserType.launch({headless: true});
+    console.log(browserType.name(), browser.version());
+    await checkBatchResults(browser, url, binary);
+    if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);
     await checkLanguages(browser, url);

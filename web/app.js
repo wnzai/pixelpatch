@@ -4,6 +4,7 @@
   const BATCH_BODY_LIMIT = 128 * 1024 * 1024;
   const TAB_DRAFT_KEY = "pixelpatch_studio_tab_draft";
   const tabDraft = { enabled: false, pending: null, error: null };
+  const composing = new Map();
 
   const initialRecipe = () => ({
     version: 1,
@@ -903,8 +904,33 @@
       loadImageFile(imageFile, name, message("Pasted image from clipboard"));
     });
 
+    // A composing Enter can still cause a native submit before compositionend.
+    // Let the IME handle the key and guard the form instead.
+    let composingEnter = false;
+    for (const field of [els.intentInput, els.recipeJsonArea]) {
+      field.addEventListener("compositionstart", () => composing.set(field, field.value));
+      const finishComposition = event => {
+        const previous = composing.get(field);
+        composing.delete(field);
+        // A field can lose focus without a final composition event. Never
+        // carry an unconfirmed candidate into the next submit or draft.
+        if ((event.type === "blur" || event.data === "") && previous !== undefined && field.value !== previous) {
+          field.value = previous;
+        }
+        if (event.type === "compositionend" && field === els.recipeJsonArea) saveTabDraft();
+      };
+      field.addEventListener("compositionend", finishComposition);
+      field.addEventListener("blur", event => {
+        if (composing.has(field)) finishComposition(event);
+        if (field === els.intentInput) composingEnter = false;
+      });
+    }
+
     // Global keyboard shortcuts: Escape, Cmd/Ctrl+K, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Space peek
     window.addEventListener("keydown", (e) => {
+      const composingKey = e.isComposing || e.keyCode === 229 || composing.has(e.target);
+      if (e.target === els.intentInput && e.key === "Enter") composingEnter = composingKey;
+      if (composingKey) return;
       if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         state.suggestionSeq++;
@@ -976,6 +1002,7 @@
 
     window.addEventListener("blur", endPeek);
     window.addEventListener("keyup", (e) => {
+      if (e.key === "Enter") composingEnter = false;
       if (e.code === "Space") endPeek();
     });
 
@@ -1008,6 +1035,7 @@
     // Natural-language intent suggestion
     els.intentForm.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (composingEnter || composing.has(els.intentInput)) return;
       const prompt = els.intentInput.value.trim();
       if (!prompt) {
         showToast(message("Enter a repair intent first (EN or 中文)."));
@@ -1062,9 +1090,9 @@
     });
 
     // Recipe JSON Validate/Apply + Save/Load file
-    els.recipeJsonArea.addEventListener("input", () => {
+    els.recipeJsonArea.addEventListener("input", event => {
       state.importSeq++;
-      saveTabDraft();
+      if (!event.isComposing) saveTabDraft();
     });
     els.enableTabDraft.addEventListener("click", () => {
       tabDraft.enabled = true;
@@ -1896,7 +1924,7 @@
   }
 
   function saveTabDraft() {
-    if (!tabDraft.enabled) return;
+    if (!tabDraft.enabled || composing.has(els.recipeJsonArea)) return;
     try {
       sessionStorage.setItem(TAB_DRAFT_KEY, JSON.stringify(els.recipeJsonArea.value));
     } catch (err) {
@@ -1934,7 +1962,7 @@
   }
 
   function saveDraft() {
-    const text = els.recipeJsonArea.value;
+    const text = composing.get(els.recipeJsonArea) ?? els.recipeJsonArea.value;
     if (text === state.editorText || state.savedDrafts.includes(text)) return;
     state.savedDrafts.push(text);
     renderDrafts();

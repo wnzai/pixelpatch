@@ -354,20 +354,21 @@
     // Keep the download control clear even when focus moves during the request.
     // Leave space for the 2px outline, its 2px offset and rounding.
     const gap = 6;
-    const protectedElements = [toast.trigger, document.activeElement];
-    if (toast.owner === state.pack?.data) {
-      protectedElements.push(els.packActions.querySelector(".filter-pills"));
-    }
-    const controls = protectedElements
+    const visibleRects = elements => elements
       .filter(el => el?.isConnected && el !== document.body && el !== document.documentElement)
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
+    const essential = visibleRects([toast.trigger, document.activeElement]);
+    const controls = toast.owner === state.pack?.data
+      ? [...essential, ...visibleRects([...els.packActions.children])]
+      : essential;
     const candidates = [preferred, top, bottom - box.height];
     for (const rect of controls) {
       candidates.push(rect.bottom + gap, rect.top - gap - box.height);
     }
-    const y = candidates.find(pos => pos >= top && pos + box.height <= bottom &&
-      controls.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap)) ?? preferred;
+    const findPosition = obstacles => candidates.find(pos => pos >= top && pos + box.height <= bottom &&
+      obstacles.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap));
+    const y = findPosition(controls) ?? findPosition(essential) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;
     if (toast.x !== dx || toast.y !== dy) {

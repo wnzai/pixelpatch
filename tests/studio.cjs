@@ -1142,7 +1142,8 @@ async function checkPackNotice(browser, url, binary) {
             await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
             const notice = document.querySelector("#toast");
             const box = notice.getBoundingClientRect();
-            const controls = [target, document.activeElement, document.querySelector("#packAuditBar .filter-pills")];
+            const actions = document.querySelector("#packAuditBar .audit-bar-actions");
+            const controls = [target, document.activeElement, ...actions.children];
             return {
               visible: box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
                 box.left >= 0 && box.right <= innerWidth,
@@ -1188,13 +1189,30 @@ async function checkPackNotice(browser, url, binary) {
             assert.equal(await page.evaluate(() => document.activeElement.dataset.packFilter), "pass");
             await check(button);
           }
-          await page.locator("[data-pack-filter=all]").focus();
+          if (selector !== downloads.at(-1)[0]) await page.locator("[data-pack-filter=all]").focus();
           await page.locator("#packAuditBar").evaluate(el => el.scrollIntoView({block: "end"}));
           await check(button);
           await page.setViewportSize({width: 390, height: 650});
           await check(button);
           await page.setViewportSize({width: 320, height: 780});
           assert.deepEqual(fs.readFileSync(await file.path()), bytes);
+        }
+        if (!chinese) {
+          // Tap the unfocused controls after scrolling the second variant out of view.
+          await page.locator("#packAuditBar").evaluate(el => el.scrollIntoView({block: "end"}));
+          await check(page.locator(downloads.at(-1)[0]));
+          for (const [selector, filename, bytes] of downloads.slice(0, 2)) {
+            const button = page.locator(selector);
+            const box = await button.boundingBox();
+            const scroll = await page.evaluate(() => scrollY);
+            const pending = page.waitForEvent("download");
+            await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+            const file = await pending;
+            assert.equal(file.suggestedFilename(), filename);
+            assert.deepEqual(fs.readFileSync(await file.path()), bytes);
+            assert.equal(await page.evaluate(() => scrollY), scroll);
+            await check(button);
+          }
         }
         await template.selectOption("social-pack");
         assert.ok(await toast.isHidden());

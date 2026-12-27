@@ -256,6 +256,179 @@ async function checkLanguages(browser, url) {
   }
 }
 
+const tabDraftKey = "pixelpatch_studio_tab_draft";
+
+async function checkTabDraft(browser, url, locale, theme, width) {
+  const context = await browser.newContext({locale, viewport: {width, height: 844}});
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const el = id => page.locator("#" + id);
+  const editor = el("recipeJsonArea");
+  const status = el("tabDraftStatus");
+  const stored = () => page.evaluate(key => sessionStorage.getItem(key), tabDraftKey);
+  const draft = ' \t{\n  "名称": "春日🌸",\n  "operations": [\n  ';
+  const chinese = locale === "zh-CN";
+  try {
+    await page.goto(url + "?theme=" + theme);
+    await page.locator('[data-tab="history"]').click();
+    const original = await editor.inputValue();
+    await editor.fill(draft);
+    assert.equal(await stored(), null);
+    await page.reload();
+    await page.locator('[data-tab="history"]').click();
+    assert.equal(await editor.inputValue(), original);
+    assert.match(await status.innerText(), chinese ? /已关闭/ : /off/);
+    await el("aiSettingsBtn").click();
+    await el("aiKeyInput").fill("private-key");
+    await el("closeAiDrawerBtn").click();
+    await el("sampleBtn").click();
+    await page.waitForFunction(() => document.querySelector("#afterImg").src.startsWith("data:"));
+    await editor.fill(draft);
+    await el("enableTabDraft").click();
+    assert.equal(await stored(), JSON.stringify(draft));
+    assert.deepEqual(await page.evaluate(() => Object.keys(sessionStorage)), [tabDraftKey]);
+    assert.equal(await page.evaluate(key => localStorage.getItem(key), tabDraftKey), null);
+    const other = await context.newPage();
+    await other.goto(url);
+    assert.equal(await other.evaluate(key => sessionStorage.getItem(key), tabDraftKey), null);
+    await other.close();
+
+    for (const text of ["", " \n\t ", draft]) {
+      await editor.fill(text);
+      await page.reload();
+      await el("restoreTabDraft").waitFor();
+      assert.equal(await editor.inputValue(), original);
+      assert.equal(await stored(), JSON.stringify(text));
+      assert.match(await status.innerText(), chinese ? /暂停/ : /paused/);
+      assert.ok(await el("enableTabDraft").isHidden());
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      for (const id of ["restoreTabDraft", "clearTabDraft"]) {
+        assert.ok((await el(id).boundingBox()).height >= 32);
+      }
+      if (text !== draft) {
+        await el("restoreTabDraft").click();
+        assert.equal(await editor.inputValue(), text);
+      }
+    }
+    // A pending draft must survive new edits and recipe changes until a choice.
+    await el("sampleBtn").click();
+    await page.waitForFunction(() => document.querySelector("#afterImg").src.startsWith("data:"));
+    await page.locator('[data-tab="presets"]').click();
+    await page.locator(".preset-item").first().click();
+    await page.waitForFunction(() => document.querySelector("#historyCounter").textContent === "2/2" &&
+      ["APPLIED", "已应用"].includes(document.querySelector("#applyStateBadge").textContent));
+    await page.locator('[data-tab="history"]').click();
+    const applied = await editor.inputValue();
+    const current = " \n新的草稿\t ";
+    await holdNextProcess(page, true);
+    await editor.fill(original);
+    await el("applyJsonBtn").click();
+    await page.waitForFunction(() => window.heldResponse);
+    await editor.fill(current);
+    await el("studioLanguageBtn").click();
+    assert.match(await status.innerText(), chinese ? /paused/ : /暂停/);
+    assert.equal(await stored(), JSON.stringify(draft));
+    const snapshot = () => page.evaluate(() => ({
+      history: document.querySelector("#historyList").innerHTML,
+      preview: document.querySelector("#afterImg").src,
+      pipeline: document.querySelector("#pipelineList").innerHTML,
+      settings: document.querySelector("#exportFormat").value,
+    }));
+    const before = await snapshot();
+    const requests = [];
+    page.on("request", request => requests.push(request.url()));
+    await el("restoreTabDraft").click();
+    await page.evaluate(() => window.releaseResponse());
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await editor.inputValue(), draft);
+    assert.deepEqual(await snapshot(), before);
+    await el("savedDrafts").locator("button").click();
+    assert.equal(await editor.inputValue(), current);
+    assert.equal(await stored(), JSON.stringify(current));
+    assert.deepEqual(requests, []);
+    await el("resetRecipeBtn").click();
+    assert.equal(await stored(), JSON.stringify(await editor.inputValue()));
+    await el("savedDrafts").locator("button").first().click();
+    assert.equal(await editor.inputValue(), current);
+    await editor.fill(applied);
+    assert.equal(await stored(), JSON.stringify(applied));
+    await page.reload();
+    await el("restoreTabDraft").click();
+    assert.equal(await editor.inputValue(), applied);
+    assert.equal(await el("historyCounter").innerText(), "1/1");
+    await el("clearTabDraft").click();
+    assert.equal(await stored(), null);
+    await editor.fill(draft);
+    assert.equal(await stored(), null);
+    await el("enableTabDraft").click();
+    await page.reload();
+    await editor.fill(current);
+    await el("clearTabDraft").click();
+    assert.equal(await editor.inputValue(), current);
+    assert.equal(await stored(), null);
+    await page.reload();
+    assert.ok(await el("restoreTabDraft").isHidden());
+    assert.deepEqual(errors, []);
+    console.log("tab drafts", locale, theme, width);
+  } finally {
+    await context.close();
+  }
+}
+
+async function checkTabDraftFailures(browser, url, locale) {
+  const page = await browser.newPage({locale});
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const el = id => page.locator("#" + id);
+  const editor = el("recipeJsonArea");
+  const status = el("tabDraftStatus");
+  const chinese = locale === "zh-CN";
+  try {
+    await page.goto(url);
+    for (const value of ["{", '{"draft":"unexpected"}', "null"]) {
+      await page.evaluate(([key, text]) => sessionStorage.setItem(key, text), [tabDraftKey, value]);
+      await page.reload();
+      await page.locator('[data-tab="history"]').click();
+      assert.match(await status.innerText(), chinese ? /损坏/ : /damaged/);
+      assert.ok(await el("restoreTabDraft").isHidden());
+      await editor.fill("still editable");
+      assert.equal(await page.evaluate(key => sessionStorage.getItem(key), tabDraftKey), value);
+      await el("clearTabDraft").click();
+      assert.equal(await editor.inputValue(), "still editable");
+    }
+    await el("enableTabDraft").click();
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+      Storage.prototype.removeItem = () => { throw new DOMException("blocked", "SecurityError"); };
+    });
+    await editor.fill("new edit");
+    assert.match(await status.innerText(), chinese ? /已满/ : /full/);
+    await el("clearTabDraft").click();
+    assert.match(await status.innerText(), chinese ? /无法清除/ : /Could not clear/);
+    await editor.fill("next edit");
+    assert.equal(await page.evaluate(key => sessionStorage.getItem(key), tabDraftKey), JSON.stringify("still editable"));
+    await page.reload();
+    await el("clearTabDraft").click();
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException("blocked", "SecurityError"); };
+    });
+    await el("enableTabDraft").click();
+    assert.match(await status.innerText(), chinese ? /无法保存/ : /could not be saved/);
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "sessionStorage", {get() { throw new DOMException("blocked", "SecurityError"); }});
+    });
+    await page.reload();
+    await page.locator('[data-tab="history"]').click();
+    assert.match(await status.innerText(), chinese ? /无法访问/ : /unavailable/);
+    await editor.fill("editable");
+    assert.equal(await editor.inputValue(), "editable");
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkDynamicLabels(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const el = id => page.locator("#" + id);
@@ -308,6 +481,9 @@ async function checkBatchResults(browser, url, binary) {
   const run = el("runWebBatchBtn");
   const sheet = el("batchSheetImg");
   const download = el("downloadBatchSheetBtn");
+  const editor = el("recipeJsonArea");
+  const draft = ' \t{\n  "名称": "未完成",\n  ';
+  const stored = () => page.evaluate(key => sessionStorage.getItem(key), tabDraftKey);
   const select = files => el("batchFilesInput").setInputFiles(files);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-batch-"));
   let requests = 0;
@@ -373,7 +549,14 @@ async function checkBatchResults(browser, url, binary) {
     assert.ok(await run.isDisabled());
     await select([good]);
     assert.ok(await run.isEnabled());
+    await page.locator('[data-surface="single"]').click();
+    await page.locator('[data-tab="history"]').click();
+    await editor.fill(draft);
+    assert.equal(await stored(), null);
+    await el("enableTabDraft").click();
     await page.reload();
+    await el("restoreTabDraft").waitFor();
+    assert.notEqual(await editor.inputValue(), draft);
     await page.locator('[data-surface="batch"]').click();
     assert.equal(await el("batchFilesInput").evaluate(input => input.files.length), 0);
     assert.match(await el("batchQueueInfo").innerText(), /No batch files selected/);
@@ -386,6 +569,28 @@ async function checkBatchResults(browser, url, binary) {
     const mixed = await submit();
     assert.equal(mixed.succeeded, 1);
     assert.equal(mixed.failed, 1);
+    // Recover the text with both queues populated. Only the editor should change.
+    await el("auditFilesInput").setInputFiles(good);
+    const results = () => page.evaluate(() => ({
+      batch: document.querySelector("#batchSummary").textContent,
+      audit: document.querySelector("#auditSummary").textContent,
+      items: document.querySelector("#batchItemList").textContent,
+      sheet: document.querySelector("#batchSheetImg").src,
+      history: document.querySelector("#historyCounter").textContent,
+    }));
+    const beforeRestore = await results();
+    await page.locator('[data-surface="single"]').click();
+    await editor.fill("new edit");
+    await el("studioLanguageBtn").click();
+    assert.match(await el("tabDraftStatus").innerText(), /暂停/);
+    assert.equal(await stored(), JSON.stringify(draft));
+    await el("restoreTabDraft").click();
+    assert.equal(await editor.inputValue(), draft);
+    assert.equal(await el("savedDrafts").locator("button").getAttribute("title"), "new edit");
+    await el("studioLanguageBtn").click();
+    await page.locator('[data-surface="batch"]').click();
+    assert.deepEqual(await results(), beforeRestore);
+    assert.equal(requests, 1);
     await checkSheet(mixed);
 
     await select([bad]);
@@ -424,6 +629,10 @@ async function checkBatchResults(browser, url, binary) {
     const releaseSuccess = await hold(200);
     await select([bad]);
     assert.ok(await el("batchResults").isHidden());
+    await page.locator('[data-surface="single"]').click();
+    await editor.fill(" \n后续编辑\t ");
+    assert.equal(await stored(), JSON.stringify(await editor.inputValue()));
+    await page.locator('[data-surface="batch"]').click();
     await submit();
     await releaseSuccess();
     await checkNoSheet();
@@ -577,6 +786,11 @@ async function checkBatchResults(browser, url, binary) {
     assert.deepEqual(widths(await submit()), [32]);
     console.log("Batch preflight, 413 recovery and language switching passed");
     await checkStandaloneAudit(page, hold, files, large, small);
+    await page.locator('[data-surface="single"]').click();
+    assert.equal(await stored(), JSON.stringify(" \n审计期间编辑\t "));
+    await el("clearTabDraft").click();
+    assert.equal(await stored(), null);
+    assert.equal(await editor.inputValue(), " \n审计期间编辑\t ");
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
@@ -634,6 +848,9 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await select(replacement);
   assert.ok(await run.isEnabled());
   assert.equal(await submit([56]), second);
+  await page.locator('[data-surface="single"]').click();
+  await el("recipeJsonArea").fill(" \n审计期间编辑\t ");
+  await page.locator('[data-surface="batch"]').click();
   await lateSuccess();
   assert.ok(await toast.isVisible());
   assert.match(await el("standaloneAuditList").innerText(), /56×24/);
@@ -1165,6 +1382,9 @@ async function main() {
     await checkLanguages(browser, url);
     await checkDynamicLabels(browser, url);
     for (const locale of ["en-US", "zh-CN"]) {
+      await checkTabDraft(browser, url, locale, "light", 1440);
+      await checkTabDraft(browser, url, locale, "dark", 320);
+      await checkTabDraftFailures(browser, url, locale);
       await checkSourceChange(browser, url, binary, locale);
       await checkCrop(browser, url, binary, locale);
     }

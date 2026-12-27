@@ -611,6 +611,15 @@
               </div>
             </div>
             <div class="json-drawer">
+              <div class="tab-draft">
+                <p>Only JSON editor text is saved in this tab. It stays in your browser. Keep secrets out of the editor.</p>
+                <p id="tabDraftStatus" role="status"></p>
+                <div class="json-actions">
+                  <button type="button" class="btn-secondary" id="enableTabDraft">Enable tab drafts</button>
+                  <button type="button" class="btn-secondary hidden" id="restoreTabDraft">Restore &amp; resume saving</button>
+                  <button type="button" class="btn-ghost hidden" id="clearTabDraft">Clear draft</button>
+                </div>
+              </div>
               <textarea id="recipeJsonArea" spellcheck="false" aria-label="Recipe JSON"></textarea>
               <div class="json-actions">
                 <button type="button" class="btn-secondary btn-sm" id="applyJsonBtn">Validate &amp; Apply JSON</button>

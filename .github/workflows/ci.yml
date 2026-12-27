@@ -50,3 +50,11 @@ jobs:
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright@1.66.1
+          npx playwright install --with-deps chromium
+
+      - name: Test Studio in Chromium
+        run: node tests/studio.cjs

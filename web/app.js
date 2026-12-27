@@ -1205,6 +1205,7 @@
     clearToast();
     try {
       const text = file ? await file.text() : input;
+      if (!current()) return;
       const action = file ? "Choose the recipe file again." : "Retry Validate & Apply JSON.";
       const data = await requestWithRecovery("/api/recipe/validate", {
         method: "POST",
@@ -1555,6 +1556,8 @@
   }
 
   async function loadImageFile(file, displayName = null, toastMessage = null) {
+    // A pending import must not change the recipe the replacement will reuse.
+    state.importSeq++;
     cropExportDialog.close();
     clearPack();
     // Invalidate an outstanding retry as soon as a replacement is chosen.

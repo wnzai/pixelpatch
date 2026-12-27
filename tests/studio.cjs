@@ -2964,6 +2964,128 @@ async function checkCropFallback(browser, url, binary) {
   }
 }
 
+async function checkRecipeFiles(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-import-"));
+  const sample = (name, width, height) => {
+    const file = path.join(dir, name + ".png");
+    execFileSync(binary, ["sample", "--width", String(width), "--height", String(height), "-o", file]);
+    return file;
+  };
+  const recipe = (...operations) => JSON.stringify({version: 1, strip_metadata: true, operations});
+  const crop = recipe({op: "crop", x: 0, y: 0, width: 24, height: 16});
+  const gray = recipe({op: "grayscale"});
+  const draft = '{"名称":"草稿", "operations": [';
+  try {
+    const first = sample("first", 96, 64);
+    const second = sample("second", 80, 48);
+    const original = fs.readFileSync(second);
+    for (const [locale, theme, width] of [["zh-CN", "dark", 320], ["en-US", "light", 390]]) {
+      const page = await browser.newPage({locale, viewport: {width, height: 844}});
+      const el = id => page.locator("#" + id);
+      const editor = el("recipeJsonArea");
+      const input = el("recipeFileInput");
+      const validations = [];
+      page.on("request", request => {
+        if (request.url().endsWith("/api/recipe/validate")) validations.push(request.postData());
+      });
+      const choose = async text => {
+        await input.setInputFiles({name: "same.json", mimeType: "application/json", buffer: Buffer.from(text)});
+        assert.equal(await input.inputValue(), "");
+      };
+      const load = async file => {
+        await el("fileInput").setInputFiles(file);
+        await page.waitForFunction(name => document.querySelector("#sourceFilename").textContent === name, path.basename(file));
+      };
+      const holdRead = async () => {
+        await page.evaluate(() => {
+          const read = File.prototype.text;
+          File.prototype.text = async function () {
+            File.prototype.text = read;
+            const text = await read.call(this);
+            await new Promise(resolve => { window.releaseRead = resolve; });
+            return text;
+          };
+        });
+        await choose(crop);
+        await page.waitForFunction(() => window.releaseRead);
+      };
+      const release = key => page.evaluate(async key => {
+        window[key]();
+        window[key] = null;
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }, key);
+      const snapshot = () => page.evaluate(key => ({
+        source: document.querySelector("#sourceFilename").textContent,
+        history: document.querySelector("#historyCounter").textContent,
+        editor: document.querySelector("#recipeJsonArea").value,
+        saved: JSON.parse(sessionStorage.getItem(key)),
+        preview: document.querySelector("#afterImg").src,
+        warning: document.querySelector("#errorBannerText").textContent,
+      }), tabDraftKey);
+      try {
+        await page.goto(url + "?theme=" + theme);
+        await load(first);
+        await page.locator('[data-tab="history"]').click();
+        await editor.fill(draft);
+        await el("enableTabDraft").click();
+        await holdRead();
+        await choose(gray);
+        await el("toast").waitFor();
+        const committed = await snapshot();
+        assert.equal(committed.history, "2/2");
+        assert.deepEqual(JSON.parse(committed.editor).operations, JSON.parse(gray).operations);
+        await release("releaseRead");
+        assert.deepEqual(await snapshot(), committed);
+        assert.deepEqual(validations, [gray]);
+        await el("savedDrafts").locator("button").first().click();
+        assert.equal(await editor.inputValue(), draft);
+        await holdNextResponse(page, "/api/recipe/validate");
+        await choose(crop);
+        await page.waitForFunction(() => window.heldResponse === 200);
+        await editor.fill(draft + "继续编辑");
+        const edited = await snapshot();
+        await release("releaseResponse");
+        assert.deepEqual(await snapshot(), edited);
+        await choose("{bad");
+        await el("errorBanner").waitFor();
+        assert.equal(await editor.inputValue(), edited.editor);
+        await choose(gray);
+        await el("toast").waitFor();
+        assert.ok(await el("errorBanner").isHidden());
+        await editor.fill(draft);
+        await holdRead();
+        await holdNextProcess(page);
+        await el("fileInput").setInputFiles(second);
+        await page.waitForFunction(() => window.heldResponse === 200);
+        const pending = await snapshot();
+        await release("releaseRead");
+        assert.deepEqual(await snapshot(), pending);
+        assert.deepEqual(validations, [gray, crop, "{bad", gray]);
+        await release("releaseResponse");
+        await page.waitForFunction(() => document.querySelector("#sourceFilename").textContent === "second.png");
+        const result = await snapshot();
+        assert.equal(result.editor, draft);
+        assert.equal(result.saved, draft);
+        assert.equal(result.history, "2/2");
+        const download = page.waitForEvent("download");
+        await el("exportBtn").click();
+        const bytes = fs.readFileSync(await (await download).path());
+        const output = path.join(dir, "expected.png");
+        const file = path.join(dir, "gray.json");
+        fs.writeFileSync(file, gray);
+        execFileSync(binary, ["apply", "-i", second, "-o", output, "-r", file, "--overwrite"]);
+        assert.deepEqual(bytes, fs.readFileSync(output));
+        assert.deepEqual(bytes, Buffer.from(result.preview.split(",")[1], "base64"));
+        assert.deepEqual(fs.readFileSync(second), original);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkSourceChange(browser, url, binary, locale) {
   const chinese = locale === "zh-CN";
   const page = await browser.newPage({locale, viewport: {width: 1440, height: 900}});
@@ -3385,6 +3507,7 @@ async function main() {
     await checkSourceDetails(browser, url);
     await checkComposition(browser, url);
     await checkSuggestionValidity(browser, url);
+    await checkRecipeFiles(browser, url, binary);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

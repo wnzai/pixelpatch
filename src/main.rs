@@ -7,7 +7,9 @@ use pixelpatch::audit::{
     AuditPolicy, AuditSummary, FailOnThreshold, audit_path_with_report, builtin_audit_profiles,
     find_audit_profile,
 };
-use pixelpatch::batch::{BatchOptions, ResumeMode, run_batch_with_resume, scan_images};
+use pixelpatch::batch::{
+    BatchOptions, BatchSummary, ResumeMode, run_batch_with_resume, scan_images,
+};
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
@@ -827,7 +829,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
         }
         if let Some(audit) = &summary.audit {
-            print_audit_human(audit);
+            print_audit_human(audit, Some(&summary));
         }
         if let Some(report_path) = &args.audit.audit_report
             && !(args.verify_existing && summary.failed > 0)
@@ -842,6 +844,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 "verified batch failed for {} file(s); no outputs published",
                 summary.failed
             );
+        }
+        if !args.json {
+            // The complete list of paths and causes has already been printed.
+            bail!("batch completed with {} failed file(s)", summary.failed);
         }
         let first = summary
             .items
@@ -949,7 +955,7 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
             println!("  Contact sheet: {sheet}");
         }
         if let Some(audit) = &summary.audit {
-            print_audit_human(audit);
+            print_audit_human(audit, None);
         }
         if let Some(report_path) = &args.audit.audit_report {
             println!("  Audit report : {}", report_path.display());
@@ -1020,7 +1026,7 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
             args.input.display(),
             summary.total_items
         );
-        print_audit_human(&summary);
+        print_audit_human(&summary, None);
         if let Some(report_path) = &args.report {
             println!("  Audit report : {}", report_path.display());
         }
@@ -1073,7 +1079,7 @@ fn resolve_audit_flags(
     Ok((profile.id, policy, fail_on))
 }
 
-fn print_audit_human(audit: &AuditSummary) {
+fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>) {
     println!(
         "  Quality Audit [{}]: {} ({} pass, {} warn, {} fail)",
         audit.policy_id,
@@ -1082,18 +1088,39 @@ fn print_audit_human(audit: &AuditSummary) {
         audit.warned,
         audit.failed
     );
-    for item in &audit.items {
+    for (index, item) in audit.items.iter().enumerate() {
+        // Batch and audit items share scan order. Delivery is independent of
+        // quality, including when a gate fails after the file was written.
+        let (label, reported_error) = if let Some(batch) = batch {
+            let result = &batch.items[index];
+            let verified = batch.verified_existing.is_some();
+            let delivery = match (result.ok, result.skipped, verified) {
+                (true, _, _) => "written",
+                (_, true, true) => "verified",
+                (_, true, false) => "skipped",
+                (_, _, true) => "not published",
+                _ => "not written",
+            };
+            (format!("[{delivery}] {}", item.id), result.error.is_some())
+        } else {
+            (item.filename.clone(), false)
+        };
         if item.findings.is_empty() {
             println!(
                 "    [PASS] {:<24} {}x{}  {} B",
-                item.filename, item.width, item.height, item.bytes
+                label, item.width, item.height, item.bytes
             );
         } else {
             for finding in &item.findings {
+                if reported_error && finding.code == "processing_failed" {
+                    // The full cause already appears once on stderr.
+                    println!("    [FAIL] {label}");
+                    continue;
+                }
                 println!(
                     "    [{}] {:<24} {} — {}",
                     finding.severity.as_str().to_uppercase(),
-                    item.filename,
+                    label,
                     finding.code,
                     finding.message
                 );

@@ -935,6 +935,91 @@ async function checkExportNotice(browser, url) {
   }
 }
 
+async function checkPageExportNames(browser, url) {
+  const context = await browser.newContext({locale: "zh-CN", viewport: {width: 320, height: 844}});
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-page-names-"));
+  const ids = new Set();
+  try {
+    const first = await context.newPage();
+    const second = await context.newPage();
+    const exportBoth = async (page, color) => {
+      const el = id => page.locator("#" + id);
+      const button = el("exportBtn");
+      const pick = async (fill, name) => {
+        const data = await page.evaluate(fill => {
+          const canvas = document.createElement("canvas");
+          canvas.width = 56;
+          canvas.height = 40;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = fill;
+          ctx.fillRect(0, 0, 56, 40);
+          return canvas.toDataURL().split(",")[1];
+        }, fill);
+        const old = await el("afterImg").getAttribute("src");
+        await el("fileInput").setInputFiles({name, mimeType: "image/png", buffer: Buffer.from(data, "base64")});
+        await page.waitForFunction(src => {
+          const img = document.querySelector("#afterImg");
+          return img.src.startsWith("data:") && img.src !== src;
+        }, old);
+      };
+      const collect = async (change, type) => {
+        const bytes = Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64");
+        await holdNextResponse(page, "/api/export");
+        await button.click();
+        await page.waitForFunction(() => window.heldResponse === 200);
+        await change();
+        const download = page.waitForEvent("download");
+        await page.evaluate(() => window.releaseResponse());
+        const file = await download;
+        const name = file.suggestedFilename();
+        const match = name.match(/-(version|source)-1-([a-f0-9]{12})\.png$/);
+        assert.equal(match?.[1], type);
+        assert.ok((await el("toast").ariaSnapshot()).normalize("NFC").includes(name.normalize("NFC")));
+        assert.ok((await el("activityLog").locator("li").first().innerText()).normalize("NFC").includes(name.normalize("NFC")));
+        const output = path.join(dir, name);
+        fs.writeFileSync(output, fs.readFileSync(await file.path()), {flag: "wx"});
+        assert.deepEqual(fs.readFileSync(output), bytes);
+        return match[2];
+      };
+      await pick(color, "海岸é.png");
+      const version = await collect(async () => {
+        const old = await el("afterImg").getAttribute("src");
+        await el("ctrlGrayscale").check();
+        await page.waitForFunction(src => document.querySelector("#afterImg").src !== src, old);
+      }, "version");
+      const source = await collect(() => pick("yellow", "海岸e\u0301.png"), "source");
+      assert.equal(source, version);
+      assert.ok(!ids.has(version));
+      ids.add(version);
+      assert.equal(await page.evaluate(key => sessionStorage.getItem(key), tabDraftKey), null);
+    };
+    await first.goto(url + "?theme=dark");
+    await second.goto(url + "?theme=light");
+    await exportBoth(first, "red");
+    await first.reload();
+    await exportBoth(first, "blue");
+    await exportBoth(second, "cyan");
+    assert.equal(fs.readdirSync(dir).length, 6);
+    const downloads = [];
+    second.on("download", file => downloads.push(file.suggestedFilename()));
+    await context.setOffline(true);
+    await second.locator("#exportBtn").click();
+    await second.locator("#errorBanner").waitFor();
+    assert.deepEqual(downloads, []);
+    await context.setOffline(false);
+    const retry = second.waitForEvent("download");
+    await second.locator("#exportBtn").click();
+    const file = await retry;
+    assert.equal(file.suggestedFilename().normalize("NFC"), "海岸é-pixelpatch.png");
+    assert.ok(await second.locator("#errorBanner").isHidden());
+    assert.deepEqual(fs.readFileSync(await file.path()), Buffer.from(
+      (await second.locator("#afterImg").getAttribute("src")).split(",")[1], "base64"));
+  } finally {
+    await context.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkExportRevision(browser, url) {
   for (const locale of ["en-US", "zh-CN"]) {
     const zh = locale === "zh-CN";
@@ -990,7 +1075,7 @@ async function checkExportRevision(browser, url) {
       assert.match(await button.innerText(), earlier);
       const newer = await el("toast").innerText();
       const old = await finish(color);
-      assert.match(old, /-pixelpatch-version-\d+\.png$/);
+      assert.match(old, /-pixelpatch-version-\d+-[a-f0-9]{12}\.png$/);
       assert.match(await activity(), earlier);
       assert.ok((await activity()).includes(old));
       assert.equal(await el("toast").innerText(), newer);
@@ -999,7 +1084,7 @@ async function checkExportRevision(browser, url) {
       await el("undoBtn").click();
       await page.waitForFunction(() => document.querySelector("#metricDims").textContent === "760×500");
       assert.match(await button.innerText(), earlier);
-      assert.match(await finish(crop), /-version-\d+\.png$/);
+      assert.match(await finish(crop), /-version-\d+-[a-f0-9]{12}\.png$/);
       await el("exportFormat").selectOption("jpeg");
       await page.waitForFunction(() => document.querySelector("#afterImg").src.startsWith("data:image/jpeg"));
       const jpeg = await start();
@@ -1007,7 +1092,7 @@ async function checkExportRevision(browser, url) {
       await el("ctrlJpegQuality").fill("90");
       await el("ctrlJpegQuality").press("Tab");
       assert.match(await button.innerText(), earlier);
-      assert.match(await finish(jpeg), /-version-\d+\.jpg$/);
+      assert.match(await finish(jpeg), /-version-\d+-[a-f0-9]{12}\.jpg$/);
       assert.match(await el("toast").innerText(), earlier);
       const count = downloads.length;
       await page.evaluate(() => {
@@ -1088,7 +1173,7 @@ async function checkPreviousExport(browser, url) {
       assert.match(await button.innerText(), zh ? /先前图片/ : /previous image/);
       await el("sourceInfoBtn").focus();
       const first = await finish();
-      assert.equal(first.suggestedFilename(), "same-pixelpatch-source-1.png");
+      assert.match(first.suggestedFilename(), /^same-pixelpatch-source-1-[a-f0-9]{12}\.png$/);
       assert.deepEqual(fs.readFileSync(await first.path()), old);
       assert.notDeepEqual(await preview(), old);
       assert.ok((await toast.ariaSnapshot()).includes(first.suggestedFilename()));
@@ -1208,8 +1293,9 @@ async function checkPreviousExport(browser, url) {
         await button.tap();
         const currentFile = await nextFile;
         const oldName = previousFile.suggestedFilename().normalize("NFC");
-        assert.equal(oldName.replace(/-source-\d+\.png$/, ".png"), a.normalize("NFC") + "-pixelpatch.png");
-        assert.equal(/-source-\d+\.png$/.test(oldName), collision);
+        const suffix = /-source-\d+-[a-f0-9]{12}\.png$/;
+        assert.equal(oldName.replace(suffix, ".png"), a.normalize("NFC") + "-pixelpatch.png");
+        assert.equal(suffix.test(oldName), collision);
         assert.equal(currentFile.suggestedFilename().normalize("NFC"), b.normalize("NFC") + "-pixelpatch.png");
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-names-"));
         try {
@@ -3856,6 +3942,7 @@ async function main() {
     await checkToastFocus(browser, url);
     await checkExportNotice(browser, url);
     await checkExportRevision(browser, url);
+    await checkPageExportNames(browser, url);
     await checkPreviousExport(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);

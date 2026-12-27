@@ -2323,6 +2323,10 @@
 
   let activeExport = null;
   let exportNumber = 0;
+  // Counters restart on reload. Keep a separate, non-persistent discriminator
+  // for each document without deriving it from the image or the user.
+  const pageExportId = Array.from(crypto.getRandomValues(new Uint8Array(6)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
 
   function exportSettings(previous = null) {
     const { quality, targetKb } = getValidatedCompressionParams(previous);
@@ -2385,6 +2389,7 @@
       let suffix = "";
       if (previous && nameKey(state.sourceName) === nameKey(filename)) suffix = `-source-${sourceNumber}`;
       if (earlier && format === els.exportFormat.value) suffix = `-version-${activeExport.number}`;
+      if (suffix) suffix += `-${pageExportId}`;
       const name = `${filename}-pixelpatch${suffix}.${ext}`;
       requestDownload(blob, name);
       if (previous) {

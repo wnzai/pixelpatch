@@ -22,6 +22,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked --all-targets
+      - name: Probe Windows album junctions
+        if: always()
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:TEMP = Join-Path $env:RUNNER_TEMP 'album-probe'
+          [void][IO.Directory]::CreateDirectory($env:TEMP)
+          $binary = (Resolve-Path -LiteralPath target/debug/pixelpatch.exe).Path
+          Get-FileHash -LiteralPath tests/windows-album-probe.ps1
+          try {
+            & ./tests/windows-album-probe.ps1 -Binary $binary
+          } finally {
+            Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'pp-junction-*' | ForEach-Object {
+              Get-Content -LiteralPath (Join-Path $_.FullName 'binary.json')
+              Get-Content -LiteralPath (Join-Path $_.FullName 'links.jsonl')
+            }
+          }
+      - name: Save album probe evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-album-probe
+          path: |
+            ${{ runner.temp }}/album-probe/pp-junction-*/*.json
+            ${{ runner.temp }}/album-probe/pp-junction-*/*.jsonl
+            ${{ runner.temp }}/album-probe/pp-junction-*/*.stdout
+            ${{ runner.temp }}/album-probe/pp-junction-*/*.stderr
+          if-no-files-found: error
       - name: Extract Studio batch ZIPs with PowerShell
         run: node tests/windows-studio-zip.cjs target/debug/pixelpatch.exe
 

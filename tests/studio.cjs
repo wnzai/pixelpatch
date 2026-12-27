@@ -680,7 +680,7 @@ async function checkQueueStatus(browser, url) {
         new MutationObserver(() => window.queueLog.push(node.innerText))
           .observe(node, {childList: true, subtree: true});
       });
-      for (const status of [413, 500, 200]) {
+      for (const status of [0, 413, 500, 200]) {
         let release, started;
         const gate = new Promise(resolve => { release = resolve; });
         const entered = new Promise(resolve => { started = resolve; });
@@ -689,8 +689,9 @@ async function checkQueueStatus(browser, url) {
           requests++;
           started();
           await gate;
-          if (status === 200) await route.continue();
-          else await route.fulfill({status, json: {error: "Rejected"}});
+          if (status === 0) await route.abort("connectionrefused");
+          else if (status === 200) await route.continue();
+          else await route.fulfill({status, json: {error: "Failed to fetch"}});
         };
         await page.route("**" + endpoint, handler);
         await run.press("Enter");
@@ -724,6 +725,29 @@ async function checkQueueStatus(browser, url) {
         assert.match(log[0], audit ? /审计中/ : /Running/);
         assert.match(log[1], status === 200 ? (audit ? /审计完成/ : /Batch complete/) : (audit ? /审计失败/ : /Batch processing failed/));
         if (status === 413) assert.match(log[1], /too large|体积超限/);
+        if (status === 0) {
+          const banner = page.locator("#errorBannerText");
+          const checkRecovery = async chinese => {
+            const warning = await summary.locator(".batch-warning").innerText();
+            assert.match(warning, chinese
+              ? /保留本页.*原地址重启.*手动重试.*刷新前.*保存/
+              : /Keep this page open.*same address.*retry.*Save unsubmitted edits and results before reloading/);
+            assert.ok(warning.includes(chinese ? (audit ? "本次审计" : "本批处理") : (audit ? "this audit" : "this batch")));
+            if (audit) assert.ok(await banner.isHidden());
+            else assert.equal(await banner.innerText(), warning);
+            assert.ok((await summary.ariaSnapshot()).includes(warning));
+          };
+          await checkRecovery(audit);
+          const language = page.locator("#studioLanguageBtn");
+          await language.click();
+          await checkRecovery(!audit);
+          await language.click();
+          await page.evaluate(() => window.queueLog.splice(0));
+          assert.equal(requests, 1);
+        } else {
+          assert.doesNotMatch(log[1], /same address|原地址重启|reload this page|刷新页面/);
+          if (status === 413) assert.ok(await page.locator("#errorBanner").isHidden());
+        }
       }
       if (!audit) {
         const toast = page.locator("#toast");

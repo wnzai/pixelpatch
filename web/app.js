@@ -403,8 +403,8 @@
     return /(^|: )(Failed to fetch|Load failed|NetworkError when attempting to fetch)/i.test(String(msg || ""));
   }
 
-  function errorText(raw) {
-    if (isNetworkFailure(raw)) return t(SERVER_GONE_MESSAGE);
+  function errorText(raw, checkConnection = true) {
+    if (checkConnection && isNetworkFailure(raw)) return t(SERVER_GONE_MESSAGE);
     const crop = raw.match(/^invalid crop rectangle \((\d+), (\d+), (\d+)x(\d+)\) for (\d+)x(\d+) image$/);
     if (crop) {
       return t("Invalid crop rectangle ({0}, {1}, {2}x{3}) for {4}x{5} image", ...crop.slice(1));
@@ -2296,6 +2296,7 @@
 
   function clearQueueResults(queue) {
     if (state.toast?.owner === queue) clearToast();
+    if (queue.error && state.error === queue.error) clearError();
     queue.result = null;
     queue.error = null;
     if (queue === batch) {
@@ -2415,11 +2416,7 @@
       note(t("Files {0} MiB · 128 MiB limit including form data", size));
       if (queue.bytes >= BATCH_BODY_LIMIT) {
         note(t("The files alone reach or exceed the limit. Remove files to run this batch."), true);
-      } else if (queue.error) {
-        const failure = t(queue === batch ? "Batch processing failed" : "Audit failed");
-        const detail = queue.error();
-        note(detail === failure ? failure : `${failure} · ${detail}`, true);
-      }
+      } else if (queue.error) note(queue.error(), true);
     }
     // Keep the live region mounted and avoid announcing unchanged counts again.
     if (!summary.isEqualNode(queue.summary)) {
@@ -2515,6 +2512,14 @@
     }
   }
 
+  function queueFailure(queue, detail) {
+    return () => {
+      const failure = t(queue === batch ? "Batch processing failed" : "Audit failed");
+      const reason = detail();
+      return reason === failure ? failure : `${failure} · ${reason}`;
+    };
+  }
+
   async function runQueue(queue, keyboard) {
     if (queue.run.disabled || queue.controller) return;
     const seq = ++queue.seq;
@@ -2536,7 +2541,7 @@
       const res = await fetch(queue.endpoint, { method: "POST", body: form, signal: queue.controller.signal });
       if (seq !== queue.seq) return;
       if (res.status === 413) {
-        queue.error = message("The server rejected the request as too large. Remove files and retry.");
+        queue.error = queueFailure(queue, message("The server rejected the request as too large. Remove files and retry."));
         return;
       }
       const data = await res.json();
@@ -2545,7 +2550,6 @@
 
       queue.result = data;
       if (queue === batch) {
-        clearError();
         batch.zipPlan = batchZip.plan(data.items);
         renderBatchSheet();
         renderBatchItems();
@@ -2560,8 +2564,13 @@
     } catch (err) {
       if (seq !== queue.seq) return;
       clearQueueResults(queue);
-      queue.error = () => errorText(err.message);
-      if (queue === batch) showError(err.message);
+      const disconnected = err instanceof TypeError && isNetworkFailure(err.message);
+      const detail = disconnected
+        ? message("Lost connection to the local PixelPatch server. Keep this page open. Restart the server at the same address, then retry {0}. Save unsubmitted edits and results before reloading.",
+          () => t(queue === batch ? "this batch" : "this audit"))
+        : () => errorText(err.message, false);
+      queue.error = queueFailure(queue, detail);
+      if (queue === batch) showError(queue.error);
     } finally {
       if (seq === queue.seq) {
         queue.controller = null;

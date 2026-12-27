@@ -2188,6 +2188,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   const select = files => el("auditFilesInput").setInputFiles(files);
   const run = el("runStandaloneAuditBtn");
   const report = el("downloadStandaloneAuditBtn");
+  const positioned = el("downloadAuditPositionsBtn");
   const toast = el("toast");
   const queue = el("auditQueueInfo");
   const summary = el("auditSummary");
@@ -2204,16 +2205,35 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
       assert.equal(await el(id).textContent(), "");
     }
     assert.ok(await report.isDisabled());
+    assert.ok(await positioned.isDisabled());
   };
-  const submit = async expectedWidths => {
+  const submit = async (expectedWidths, positions, round = 1) => {
+    const before = await page.evaluate(() => window.downloadLinks.length);
     const response = page.waitForResponse("**/api/audit");
     await run.click();
     const data = await (await response).json();
     await page.waitForSelector("#downloadStandaloneAuditBtn:enabled");
     assert.deepEqual(data.items.map(item => item.width), expectedWidths);
+    assert.equal(await page.evaluate(() => window.downloadLinks.length), before);
+    if (positions) {
+      const event = page.waitForEvent("download");
+      await positioned.press("Enter");
+      const file = await event;
+      const suffix = round === 1 ? "" : "-run-" + round;
+      assert.equal(file.suggestedFilename(), "pixelpatch-audit-positions" + suffix + ".json");
+      const snapshot = JSON.parse(fs.readFileSync(await file.path()));
+      assert.deepEqual(snapshot, {batch_number: round, original_positions: positions, report: data});
+      assert.ok((await toast.ariaSnapshot()).includes(file.suggestedFilename()));
+      assert.equal(await page.evaluate(() => window.downloadLinks.length), before + 1);
+    }
     const download = page.waitForEvent("download");
     await report.click();
-    const downloaded = fs.readFileSync(await (await download).path());
+    const plain = await download;
+    if (positions) {
+      const suffix = round === 1 ? "" : "-run-" + round;
+      assert.equal(plain.suggestedFilename(), "pixelpatch-audit-report" + suffix + ".json");
+    }
+    const downloaded = fs.readFileSync(await plain.path());
     const digest = hash(downloaded);
     assert.equal(digest, hash(JSON.stringify(data, null, 2)));
     return digest;
@@ -2272,17 +2292,18 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await select(files);
   assert.match(await summary.innerText(), /Selected 25 · Queued 24 · Waiting 1/);
   assert.equal(await run.innerText(), "Audit 24 files");
-  await submit(files.slice(0, 24).map((_, i) => i + 32));
+  await submit(files.slice(0, 24).map((_, i) => i + 32), files.slice(0, 24).map((_, i) => i + 1));
   assert.match(await el("standaloneAuditList").locator(".variant-tile-head").nth(3).innerText(), /^#4 春天.png/);
   await queue.locator(".queue-advance").press("Enter");
   assert.ok(await run.evaluate(button => button === document.activeElement));
   await unavailable();
-  assert.equal(await submit([56]), second);
+  assert.equal(await submit([56], [25], 2), second);
   assert.match(await el("standaloneAuditList").innerText(), /^#25 same.png/);
 
   const budget = el("auditMaxKbInput");
   const profile = el("auditProfileSelect");
   const old = await report.elementHandle();
+  const oldPositions = await positioned.elementHandle();
   let requests = 0;
   page.on("request", req => { if (req.url().endsWith("/api/audit")) requests++; });
   await profile.selectOption("ecommerce");
@@ -2309,6 +2330,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.notEqual(updated, limited);
   const links = await page.evaluate(() => window.downloadLinks.length);
   await old.evaluate(button => button.click());
+  await oldPositions.evaluate(button => button.click());
   assert.equal(await page.evaluate(() => window.downloadLinks.length), links);
   const lateBudget = await hold(200, "/api/audit", run);
   await budget.fill("2");
@@ -2331,6 +2353,30 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await budget.fill("");
   await profile.selectOption("balanced");
   console.log("Standalone audit effective policy, budget and continuation validity passed");
+
+  const same = files.map(file => ({...file, name: "同名.png"}));
+  same.push(...files.slice(0, 5).map(file => ({...file, name: "同名.png"})));
+  for (const index of [2, 25]) {
+    same[index] = {name: "同名.png", mimeType: "image/png", buffer: Buffer.from("broken " + index)};
+  }
+  await select(same);
+  await review();
+  for (const index of [4, 4, 3]) await rows.nth(index).locator(".queue-edit").click();
+  const firstPositions = Array.from({length: 25}, (_, i) => i + 1).filter(n => n !== 4);
+  await submit(firstPositions.map(n => n === 3 ? 0 : n + 31), firstPositions);
+  await queue.locator(".queue-advance").press("Enter");
+  await page.route("**/api/audit", route => route.abort("connectionrefused"), {times: 1});
+  await run.click();
+  await summary.locator(".batch-warning").waitFor();
+  await unavailable();
+  await el("studioLanguageBtn").click();
+  await submit([0, 33, 34, 35, 36], [26, 27, 28, 29, 30], 2);
+  assert.match(await positioned.innerText(), /原序号/);
+  assert.match(await el("standaloneAuditMeta").innerText(), /第 2 批/);
+  await el("studioLanguageBtn").click();
+  await select([same[29], same[0]]);
+  await submit([36, 32], [1, 2]);
+  console.log("Standalone audit positions, damaged files, continuation retry and reselection passed");
 
   await select([large, small]);
   assert.ok(await toast.isHidden());

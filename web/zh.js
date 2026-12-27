@@ -70,6 +70,8 @@ const zh = {
   "Select up to 24 local files to inspect, or run": "选择最多 24 个本地文件，或在命令行运行",
   "from CLI.": "。",
   "Download Audit JSON": "下载审计 JSON",
+  "Audit JSON with positions": "下载含原序号的审计 JSON",
+  "Batch {0}": "第 {0} 批",
   "SUGGESTED · UNAPPLIED": "建议 · 未应用",
   "Apply Suggestion": "应用建议",
   "Dismiss": "忽略",

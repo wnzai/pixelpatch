@@ -658,6 +658,88 @@ async function checkToastFocus(browser, url) {
   }
 }
 
+async function checkExportNotice(browser, url) {
+  const engine = browser.browserType().name();
+  for (const locale of ["en-US", "zh-CN"]) {
+    const page = await browser.newPage({
+      locale, viewport: {width: 320, height: 780}, hasTouch: true, isMobile: engine !== "firefox",
+    });
+    try {
+      await page.goto(url + "?theme=" + (locale === "en-US" ? "light" : "dark"));
+      await page.addStyleTag({content: ".error-banner, .toast { font-size: 24px }"});
+      const button = page.locator("#exportBtn");
+      const format = page.locator("#exportFormat");
+      const toast = page.locator("#toast");
+      await page.locator("#sampleBtn").click();
+      await page.waitForSelector("#exportBtn:enabled");
+      await format.selectOption("jpeg");
+      await page.waitForFunction(() => document.querySelector("#afterImg").src.startsWith("data:image/jpeg"));
+      const jpeg = await page.locator("#afterImg").evaluate(img => img.src.split(",")[1]);
+      await page.evaluate(() => {
+        const request = window.fetch;
+        window.fetch = async (...args) => {
+          if (args[0] !== "/api/export") return request(...args);
+          window.fetch = request;
+          const response = await request(...args);
+          await new Promise(resolve => { window.releaseExport = resolve; });
+          return response;
+        };
+      });
+      const result = page.waitForEvent("download");
+      await button.tap();
+      await page.waitForFunction(() => window.releaseExport);
+      await page.route("**/api/process", route => route.abort("connectionrefused"), {times: 1});
+      await format.selectOption("png");
+      await page.locator("#errorBanner").waitFor();
+      const warning = await page.locator("#errorBannerText").innerText();
+      const focus = page.locator("#errorDismissBtn");
+      await focus.focus();
+      await page.evaluate(() => window.releaseExport());
+      const file = await result;
+      assert.deepEqual(fs.readFileSync(await file.path()), Buffer.from(jpeg, "base64"));
+      assert.equal(await page.locator("#errorBannerText").innerText(), warning);
+      assert.ok((await toast.ariaSnapshot()).includes(file.suggestedFilename()));
+      assert.equal(await toast.locator(".compact-toast").innerText(), locale === "en-US" ? "Download requested" : "已请求下载");
+      const check = async () => {
+        const state = await page.evaluate(async () => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const rect = document.querySelector("#toast").getBoundingClientRect();
+          const viewport = visualViewport;
+          const clear = el => {
+            const b = el.getBoundingClientRect();
+            return rect.right <= b.left - 4 || rect.left >= b.right + 4 ||
+              rect.bottom <= b.top - 4 || rect.top >= b.bottom + 4;
+          };
+          return {
+            visible: rect.width > 0 && rect.height > 0 && rect.left >= viewport.offsetLeft &&
+              rect.top >= viewport.offsetTop && rect.right <= viewport.offsetLeft + viewport.width &&
+              rect.bottom <= viewport.offsetTop + viewport.height,
+            focus: document.activeElement.id,
+            clearFocus: clear(document.activeElement),
+            clearButton: clear(document.querySelector("#exportBtn")),
+          };
+        });
+        assert.deepEqual(state, {visible: true, focus: "errorDismissBtn", clearFocus: true, clearButton: true});
+      };
+      await check();
+      if (engine === "chromium") {
+        const session = await page.context().newCDPSession(page);
+        await session.send("Emulation.setPageScaleFactor", {pageScaleFactor: 2});
+        await check();
+        await session.send("Emulation.setPageScaleFactor", {pageScaleFactor: 1});
+      }
+      await page.setViewportSize({width: 390, height: 650});
+      await check();
+      const bounds = await button.boundingBox();
+      const next = page.waitForEvent("download");
+      await page.touchscreen.tap(bounds.x + 4, bounds.y + 4);
+      assert.match((await next).suggestedFilename(), /\.png$/);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function checkQueueStatus(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
   try {
@@ -2063,6 +2145,7 @@ async function main() {
     await checkBatchResults(browser, url, binary);
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
+    await checkExportNotice(browser, url);
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);
     if (engine) return;

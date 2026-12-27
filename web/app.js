@@ -1157,6 +1157,7 @@
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
     els.auditProfileSelect.addEventListener("input", checkPackInputs);
+    els.auditProfileSelect.addEventListener("input", checkBatchInputs);
     els.exportTemplateSelect.addEventListener("input", checkPackInputs);
     els.auditProfileSelect.addEventListener("change", updateAuditProfileSummary);
     els.auditMaxKbInput.addEventListener("input", updateAuditProfileSummary);
@@ -1173,19 +1174,7 @@
     });
 
     bindQueue(batch, els.pickBatchFilesBtn, els.batchFilesInput);
-    els.downloadBatchZipBtn.addEventListener("click", () => downloadBatchZip(0, els.downloadBatchZipBtn));
     bindQueue(standalone, els.pickAuditFilesBtn, els.auditFilesInput);
-    els.downloadBatchSheetBtn.addEventListener("click", () => {
-      const sheet = batch.result?.contact_sheet_base64;
-      if (sheet) {
-        downloadBase64(sheet, "image/png", "pixelpatch-batch-contact-sheet.png");
-      }
-    });
-    els.downloadBatchAuditBtn.addEventListener("click", () => {
-      if (batch.result?.audit) {
-        downloadJson(batch.result.audit, "pixelpatch-batch-audit.json", batch, els.downloadBatchAuditBtn);
-      }
-    });
 
     document.querySelectorAll("[data-batch-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1324,6 +1313,7 @@
 
   function updateAuditProfileSummary() {
     checkPackInputs();
+    checkBatchInputs();
     const id = els.auditProfileSelect.value;
     const prof = state.auditProfiles.find((p) => p.id === id);
     if (!prof) return;
@@ -1354,38 +1344,48 @@
     els.auditProfileSummary.textContent = t("{0} Active gates: {1}.", t(prof.summary), rules.join(" · "));
   }
 
-  function appendAuditParams(form) {
+  function appendAuditParams(form, previous = null) {
     if (els.auditProfileSelect.value) {
       form.append("audit_profile", els.auditProfileSelect.value);
     }
     const maxKbRaw = els.auditMaxKbInput.value.trim();
-    if (maxKbRaw) {
+    if (maxKbRaw || els.auditMaxKbInput.validity.badInput) {
       const parsed = parseInt(maxKbRaw, 10);
       if (!Number.isFinite(parsed) || parsed < 1 || parsed > 50000) {
+        if (previous) {
+          if (previous.has("max_kb")) form.append("max_kb", previous.get("max_kb"));
+          return;
+        }
         throw new Error("Audit Max KB must be an integer between 1 and 50000.");
       }
       form.append("max_kb", String(parsed));
     }
   }
 
-  function getValidatedCompressionParams() {
+  function getValidatedCompressionParams(previous = null) {
     const qText = els.ctrlJpegQuality.value.trim();
     let quality = 90;
-    if (qText !== "") {
+    if (qText !== "" || els.ctrlJpegQuality.validity.badInput) {
       const qRaw = Number(qText);
-      if (!Number.isInteger(qRaw) || qRaw < 1 || qRaw > 100) {
+      if (Number.isInteger(qRaw) && qRaw >= 1 && qRaw <= 100) {
+        quality = qRaw;
+      } else if (previous) {
+        quality = Number(previous.get("quality"));
+      } else {
         throw new Error("JPEG Quality must be an integer between 1 and 100.");
       }
-      quality = qRaw;
     }
     const kbRaw = els.ctrlTargetKb.value.trim();
     let targetKb = null;
-    if (kbRaw !== "") {
+    if (kbRaw !== "" || els.ctrlTargetKb.validity.badInput) {
       const parsed = Number(kbRaw);
-      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50000) {
+      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 50000) {
+        targetKb = parsed;
+      } else if (previous) {
+        targetKb = previous.has("target_kb") ? Number(previous.get("target_kb")) : null;
+      } else {
         throw new Error("Target Max Size (KB) must be an integer between 1 and 50000.");
       }
-      targetKb = parsed;
     }
     return { quality, targetKb };
   }
@@ -1811,6 +1811,7 @@
 
   function renderPipeline() {
     checkPackInputs();
+    checkBatchInputs();
     els.pipelineList.innerHTML = "";
     const ops = state.recipe.operations || [];
     const count = t(ops.length === 1 ? "{0} op" : "{0} ops", ops.length);
@@ -1998,6 +1999,7 @@
   }
 
   function scheduleProcess(immediate, edit = null) {
+    checkBatchInputs();
     cancelProcess();
     if (!state.sourceBlob) return;
     state.previewFailure = null;
@@ -2463,6 +2465,52 @@
     });
   }
 
+  function batchSettings(previous = null) {
+    const form = new FormData();
+    const { quality, targetKb } = getValidatedCompressionParams(previous);
+    form.append("recipe", JSON.stringify(state.recipe));
+    form.append("format", els.exportFormat.value);
+    form.append("quality", String(quality));
+    if (targetKb !== null) form.append("target_kb", String(targetKb));
+    appendAuditParams(form, previous);
+    return form;
+  }
+
+  function checkBatchInputs() {
+    if (!batch.inputs) return;
+    // Compare the effective fields, preserving the last submitted value for
+    // invalid intermediate edits. Only JPEG encoding consumes quality.
+    const current = batchSettings(batch.inputs);
+    const fields = ["recipe", "format", "target_kb", "audit_profile", "max_kb"];
+    if (current.get("format") === "jpeg") fields.push("quality");
+    if (fields.every(name => current.get(name) === batch.inputs.get(name))) return;
+    cancelQueue(batch);
+    batch.stale = true;
+    setQueueBusy(batch);
+    renderQueue(batch);
+  }
+
+  function bindBatchDownloads(data) {
+    const bind = (key, download) => {
+      const previous = els[key];
+      const button = previous.cloneNode(true);
+      previous.replaceWith(button);
+      els[key] = button;
+      button.addEventListener("click", () => {
+        if (batch.result === data && button.isConnected) download(button);
+      });
+    };
+    bind("downloadBatchZipBtn", button => downloadBatchZip(0, button));
+    bind("downloadBatchAuditBtn", button => {
+      downloadJson(data.audit, "pixelpatch-batch-audit.json", batch, button);
+    });
+    bind("downloadBatchSheetBtn", button => {
+      const filename = "pixelpatch-batch-contact-sheet.png";
+      downloadBase64(data.contact_sheet_base64, "image/png", filename);
+      showDownloadRequest(filename, batch, button);
+    });
+  }
+
   function renderBatchSheet() {
     const sheet = batch.result?.contact_sheet_base64;
     if (sheet) {
@@ -2481,7 +2529,10 @@
     queue.result = null;
     queue.error = null;
     if (queue === batch) {
+      batch.inputs = null;
+      batch.stale = false;
       els.batchResults.classList.add("hidden");
+      els.downloadBatchAuditBtn.disabled = true;
       els.downloadBatchZipBtn.disabled = true;
       els.downloadBatchZipBtn.textContent = "";
       els.batchZipInfo.replaceChildren();
@@ -2489,12 +2540,22 @@
       batch.zipPlan = null;
       batch.zipError = null;
       els.batchItemList.replaceChildren();
+      els.batchAuditStatus.textContent = "";
+      els.batchAuditCounts.textContent = "";
+      els.batchMetaText.textContent = "";
       renderBatchSheet();
     } else {
       els.standaloneAuditResults.classList.add("hidden");
       els.standaloneAuditList.replaceChildren();
       els.downloadStandaloneAuditBtn.disabled = true;
     }
+  }
+
+  function cancelQueue(queue) {
+    queue.seq++;
+    queue.controller?.abort();
+    queue.controller = null;
+    clearQueueResults(queue);
   }
 
   function setQueueBusy(queue, running = false) {
@@ -2546,10 +2607,7 @@
     queue.waiting = waiting;
     // Editing only the waiting list leaves the current request and its downloads valid.
     if (queued.length !== queue.files.length || queued.some((entry, i) => entry !== queue.files[i])) {
-      queue.seq++;
-      queue.controller?.abort();
-      queue.controller = null;
-      clearQueueResults(queue);
+      cancelQueue(queue);
       queue.files = queued;
       queue.bytes = queued.reduce((sum, entry) => sum + entry.file.size, 0);
     }
@@ -2587,6 +2645,8 @@
       }
     } else if (queue.controller) {
       note(t(queue === batch ? "Running..." : "Auditing..."));
+    } else if (queue.stale) {
+      note(t("Batch settings changed. Run & Audit again to create new downloads."), true);
     }
     if (queue.waiting) {
       note(t("Limit of 24 per run. Waiting files stay here until you queue the next batch."));
@@ -2713,13 +2773,9 @@
       const form = new FormData();
       queue.files.forEach(({ file }) => form.append("images", file, file.name));
       if (queue === batch) {
-        const { quality, targetKb } = getValidatedCompressionParams();
-        form.append("recipe", JSON.stringify(state.recipe));
-        form.append("format", els.exportFormat.value);
-        form.append("quality", String(quality));
-        if (targetKb !== null) form.append("target_kb", String(targetKb));
-      }
-      appendAuditParams(form);
+        batch.inputs = batchSettings();
+        for (const [name, value] of batch.inputs) form.append(name, value);
+      } else appendAuditParams(form);
       const res = await fetch(queue.endpoint, { method: "POST", body: form, signal: queue.controller.signal });
       if (seq !== queue.seq) return;
       if (res.status === 413) {
@@ -2735,6 +2791,8 @@
       queue.result = data;
       if (queue === batch) {
         batch.zipPlan = batchZip.plan(data.items);
+        bindBatchDownloads(data);
+        els.downloadBatchAuditBtn.disabled = false;
         renderBatchSheet();
         renderBatchItems();
         els.batchResults.classList.remove("hidden");
@@ -2774,6 +2832,8 @@
   function renderBatchItems() {
     const data = batch.result;
     if (!data) return;
+    els.downloadBatchAuditBtn.textContent = t("Audit JSON");
+    els.downloadBatchSheetBtn.textContent = t("Contact Sheet");
     renderBatchZip(data.items);
     const audit = data.audit;
     applyAuditPill(els.batchAuditStatus, audit.overall_status);
@@ -2806,6 +2866,7 @@
         const button = tile.querySelector("button");
         button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
         button.addEventListener("click", () => {
+          if (batch.result !== data || !button.isConnected) return;
           const filename = batch.files[idx]?.duplicate ? `#${position}-${item.output_filename}` : item.output_filename;
           downloadBase64(item.image_base64, item.mime_type, filename);
           showDownloadRequest(filename, batch, button);
@@ -2875,7 +2936,7 @@
           part.className = "btn-primary";
           part.setAttribute("aria-describedby", "batchZipInfo");
           part.addEventListener("click", () => {
-            if (part.isConnected) downloadBatchZip(index, part);
+            if (batch.result?.items === items && part.isConnected) downloadBatchZip(index, part);
           });
           els.batchZipParts.appendChild(part);
         }

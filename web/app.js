@@ -2328,6 +2328,7 @@
     setBusy(els.exportBtn, "Export", "Exporting...");
 
     const filename = state.sourceName;
+    const originalName = state.sourceFilename;
     const source = state.sourceUrl;
     const sourceNumber = state.sourceNumber;
     const previousError = state.error;
@@ -2335,10 +2336,16 @@
     const revision = state.processSeq;
     const importSeq = state.importSeq;
     const format = els.exportFormat.value;
+    const notifyPrevious = (notice, compactKey) => {
+      logActivity(notice);
+      if (!state.toast || state.toast === previousToast) {
+        showToast(notice, null, els.exportBtn, compactKey);
+      }
+    };
     try {
       const { quality, targetKb } = getValidatedCompressionParams();
       const form = new FormData();
-      form.append("image", state.sourceBlob, state.sourceFilename || `${state.sourceName}.png`);
+      form.append("image", state.sourceBlob, originalName || `${filename}.png`);
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("format", format);
       form.append("quality", String(quality));
@@ -2354,18 +2361,18 @@
       const name = `${filename}-pixelpatch${suffix}.${ext}`;
       requestDownload(blob, name);
       if (previous) {
-        const notice = message("Download requested for previous image: {0}. Check your browser downloads.", name);
-        logActivity(notice);
-        if (!state.toast || state.toast === previousToast) {
-          showToast(notice, null, els.exportBtn, "Previous image: download requested");
-        }
+        notifyPrevious(message("Download requested for previous image: {0}. Check your browser downloads.", name),
+          "Previous image: download requested");
       } else {
         logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
         if (previousError && state.error === previousError && previousError === exportError) clearError();
         if (!state.toast || state.toast === previousToast) showDownloadRequest(name, null, els.exportBtn);
       }
     } catch (err) {
-      if (state.sourceUrl === source && state.error === previousError &&
+      if (state.sourceUrl !== source) {
+        notifyPrevious(message("Export failed for previous image {0}. No download was requested. Select the original image again and retry Export.", originalName),
+          "Previous image export failed. No download requested. Reselect to retry.");
+      } else if (state.error === previousError &&
           revision === state.processSeq && importSeq === state.importSeq) {
         showError(err.recovery || err.message);
         exportError = state.error;

@@ -282,6 +282,8 @@ const zh = {
   "Exporting previous image…": "正在导出先前图片…",
   "Download requested for previous image: {0}. Check your browser downloads.": "已请求下载先前图片：{0}。请在浏览器中确认。",
   "Previous image: download requested": "已请求下载先前图片",
+  "Export failed for previous image {0}. No download was requested. Select the original image again and retry Export.": "先前图片 {0} 导出失败，未发起下载。请重新选择原图，再点击「导出」。",
+  "Previous image export failed. No download requested. Reselect to retry.": "先前图片导出失败，未发起下载。重选原图后重试。",
   "Download requested for {0}": "已请求下载 {0}",
   "Download requested for {0} ({1})": "已请求下载 {0}（{1}）",
   "Download requested for {0}. Check your browser downloads.": "已请求下载 {0}，请在浏览器中确认。",

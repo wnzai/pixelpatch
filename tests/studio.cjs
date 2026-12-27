@@ -1018,23 +1018,60 @@ async function checkPreviousExport(browser, url) {
       const saved = await recipe;
       assert.equal((await finishOther()).suggestedFilename(), "same-pixelpatch.png");
       assert.ok((await toast.ariaSnapshot()).includes(saved.suggestedFilename()));
-      let release;
-      const pending = new Promise(resolve => { release = resolve; });
-      await page.route("**/api/export", async route => {
-        await pending;
-        await route.abort("failed");
-      }, {times: 1});
-      const request = page.waitForRequest("**/api/export");
-      await button.tap();
-      await request;
+      const downloads = [];
+      page.on("download", file => downloads.push(file.suggestedFilename()));
+      const interrupt = async () => {
+        await holdNextResponse(page, "/api/export");
+        await page.evaluate(() => {
+          const request = window.fetch;
+          window.fetch = async (...args) => {
+            if (args[0] !== "/api/export") return request(...args);
+            const response = await request(...args);
+            response.blob = async () => { throw new TypeError("Interrupted response"); };
+            return response;
+          };
+        });
+        await button.tap();
+        await page.waitForFunction(() => window.heldResponse === 200);
+      };
+      const releaseFailure = async () => {
+        await page.evaluate(() => window.releaseResponse());
+        await page.waitForSelector("#exportBtn:enabled");
+      };
+      await interrupt();
+      await pick(cyan, "middle.png");
+      await pick(red, "latest.png");
       await pick(cyan);
       await el("fileInput").setInputFiles({name: "broken.png", mimeType: "image/png", buffer: Buffer.from("bad")});
       await el("errorBanner").waitFor();
       const currentError = await el("errorBannerText").innerText();
-      release();
-      await page.waitForSelector("#exportBtn:enabled");
+      await el("errorDismissBtn").focus();
+      await releaseFailure();
       assert.equal(await el("errorBannerText").innerText(), currentError);
       assert.deepEqual(await preview(), fs.readFileSync(await current.path()));
+      assert.deepEqual(downloads, []);
+      assert.equal(await page.evaluate(() => document.activeElement.id), "errorDismissBtn");
+      const notice = zh ? /previous image different.png.*No download.*Select the original image again/ :
+        /先前图片 different.png.*未发起下载.*重新选择原图/;
+      assert.match(await toast.ariaSnapshot(), notice);
+      assert.match(await el("activityLog").locator("li").first().textContent(), notice);
+      await el("studioLanguageBtn").click();
+      assert.match(await toast.ariaSnapshot(), zh ? /未发起下载/ : /No download was requested/);
+      await el("errorDismissBtn").click();
+      await interrupt();
+      await pick(red, "different.png");
+      const newer = page.waitForEvent("download");
+      await el("saveRecipeFileBtn").click();
+      const newerFile = await newer;
+      await releaseFailure();
+      assert.ok((await toast.ariaSnapshot()).includes(newerFile.suggestedFilename()));
+      assert.match(await el("activityLog").locator("li").first().textContent(), zh ? /未发起下载/ : /No download was requested/);
+      assert.deepEqual(downloads, [newerFile.suggestedFilename()]);
+      assert.ok(await el("errorBanner").isHidden());
+      await interrupt();
+      await releaseFailure();
+      assert.match(await el("errorBannerText").innerText(), zh ? /响应传输中断/ : /response was interrupted/);
+      assert.deepEqual(downloads, [newerFile.suggestedFilename()]);
     } finally {
       await page.close();
     }

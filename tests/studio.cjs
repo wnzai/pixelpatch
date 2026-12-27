@@ -326,6 +326,13 @@ async function checkComposition(browser, url) {
       await page.keyboard.press("Escape");
       assert.ok(await suggestion.isVisible());
       await finish(prompt, "");
+      assert.ok(await suggestion.isVisible());
+      await begin(prompt);
+      await finish(prompt, candidate);
+      assert.ok(await suggestion.isHidden());
+      assert.deepEqual(requests, ["提亮 " + candidate]);
+      await prompt.press("Enter");
+      await suggestion.waitFor();
       await page.keyboard.press("Escape");
       assert.ok(await suggestion.isHidden());
       await el("applyJsonBtn").click();
@@ -353,10 +360,95 @@ async function checkComposition(browser, url) {
       await editor.focus();
       await prompt.press("Enter");
       await suggestion.waitFor();
-      assert.deepEqual(requests, ["提亮 " + candidate, "去灰"]);
+      assert.deepEqual(requests, ["提亮 " + candidate, "提亮 " + candidate + candidate, "去灰"]);
     } finally {
       await page.close();
     }
+  }
+}
+
+async function checkSuggestionValidity(browser, url) {
+  const page = await browser.newPage({locale: "zh-CN", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  const prompt = el("intentInput");
+  const card = el("suggestionBox");
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/suggest")) requests.push(request.postDataJSON().prompt);
+  });
+  const submit = async text => {
+    await prompt.fill(text);
+    await prompt.press("Enter");
+    await card.waitFor();
+  };
+  const hold = async () => {
+    // Delay delivery of the parsed local response, including the failure path.
+    await page.evaluate(() => {
+      const fetch = window.fetch;
+      window.fetch = async (...args) => {
+        if (args[0] !== "/api/suggest") return fetch(...args);
+        window.fetch = fetch;
+        const response = await fetch(...args);
+        const data = await response.json();
+        const fail = await new Promise(resolve => { window.releaseSuggestion = resolve; });
+        if (fail) throw new Error("Late suggestion failure");
+        return {ok: true, json: () => data};
+      };
+    });
+    await prompt.fill("提亮");
+    await prompt.press("Enter");
+    await page.waitForFunction(() => window.releaseSuggestion);
+  };
+  const release = fail => page.evaluate(async fail => {
+    window.releaseSuggestion(fail);
+    window.releaseSuggestion = null;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  }, fail);
+  try {
+    await page.goto(url + "?theme=dark");
+    await el("sampleBtn").click();
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-tab="history"]').click();
+    const draft = '{"operations": [';
+    await el("recipeJsonArea").fill(draft);
+    await el("enableTabDraft").click();
+    await el("applyJsonBtn").click();
+    await el("errorBanner").waitFor();
+    const warning = await el("errorBannerText").innerText();
+    await submit("提亮");
+    const old = await el("applySuggestionBtn").elementHandle();
+    const dismiss = await el("dismissSuggestionBtn").elementHandle();
+    await prompt.fill(" 提亮 ");
+    await el("studioLanguageBtn").click();
+    assert.ok(await card.isVisible());
+    await el("studioLanguageBtn").click();
+    await prompt.fill("转黑白");
+    await prompt.fill("提亮");
+    assert.ok(await card.isHidden());
+    await prompt.fill("");
+    await prompt.press("Enter");
+    assert.deepEqual(requests, ["提亮"]);
+    await hold();
+    await prompt.fill("转黑白");
+    await prompt.fill("提亮");
+    await release(false);
+    assert.ok(await card.isHidden());
+    await hold();
+    await submit("转黑白");
+    await release(true);
+    await old.evaluate(button => button.dispatchEvent(new MouseEvent("click")));
+    await dismiss.evaluate(button => button.click());
+    assert.ok(await card.isVisible());
+    assert.equal(await el("errorBannerText").innerText(), warning);
+    assert.equal(await el("historyCounter").innerText(), "1/1");
+    assert.equal(await el("recipeJsonArea").inputValue(), draft);
+    assert.equal(await page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), tabDraftKey), draft);
+    assert.deepEqual(requests, ["提亮", "提亮", "提亮", "转黑白"]);
+    await el("applySuggestionBtn").click();
+    assert.equal(await el("historyCounter").innerText(), "2/2");
+    assert.ok(JSON.parse(await el("recipeJsonArea").inputValue()).operations.some(op => op.op === "grayscale"));
+  } finally {
+    await page.close();
   }
 }
 
@@ -3292,6 +3384,7 @@ async function main() {
     await checkCropFallback(browser, url, binary);
     await checkSourceDetails(browser, url);
     await checkComposition(browser, url);
+    await checkSuggestionValidity(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

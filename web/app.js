@@ -30,6 +30,7 @@
     auditProfiles: [],
     activePresetId: null,
     pendingSuggestion: null,
+    suggestionPrompt: null,
     suggestionSeq: 0,
     recipe: initialRecipe(),
     history: [
@@ -918,6 +919,7 @@
           field.value = previous;
         }
         if (event.type === "compositionend" && field === els.recipeJsonArea) saveTabDraft();
+        if (field === els.intentInput) checkSuggestionPrompt();
       };
       field.addEventListener("compositionend", finishComposition);
       field.addEventListener("blur", event => {
@@ -933,7 +935,7 @@
       if (composingKey) return;
       if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
-        state.suggestionSeq++;
+        if (!state.pendingSuggestion) clearSuggestion();
         if (!els.aiDrawer.classList.contains("hidden")) {
           e.preventDefault();
           els.aiDrawer.classList.add("hidden");
@@ -943,8 +945,7 @@
         }
         if (!els.suggestionBox.classList.contains("hidden")) {
           e.preventDefault();
-          state.pendingSuggestion = null;
-          els.suggestionBox.classList.add("hidden");
+          clearSuggestion();
           els.intentInput.focus();
           return;
         }
@@ -1033,60 +1034,19 @@
     });
 
     // Natural-language intent suggestion
+    els.intentInput.addEventListener("input", event => {
+      if (!event.isComposing && !composing.has(els.intentInput)) checkSuggestionPrompt();
+    });
     els.intentForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (composingEnter || composing.has(els.intentInput)) return;
       const prompt = els.intentInput.value.trim();
       if (!prompt) {
+        clearSuggestion();
         showToast(message("Enter a repair intent first (EN or 中文)."));
         return;
       }
       await requestSuggestion(prompt);
-    });
-
-    els.applySuggestionBtn.addEventListener("click", async () => {
-      if (!state.pendingSuggestion) return;
-      const suggestion = state.pendingSuggestion;
-      if (hasPixelCrop(suggestion.recipe)) {
-        const revision = state.processSeq;
-        if (!state.sourceBlob) {
-          showError("Load an image before applying a pixel crop.");
-          return;
-        }
-        try {
-          await processRecipe(suggestion.recipe, undefined, state, "Retry Apply Suggestion.");
-        } catch (err) {
-          if (revision === state.processSeq && suggestion === state.pendingSuggestion) showError(err.recovery || err.message);
-          return;
-        }
-        if (revision !== state.processSeq || suggestion !== state.pendingSuggestion) return;
-      }
-      state.recipe = structuredClone(suggestion.recipe);
-      state.cropFallback = false;
-      state.activePresetId = null;
-      els.ctrlTargetKb.value = suggestion.suggested_target_kb ?? "";
-      if (suggestion.suggested_format && ["png", "jpeg", "webp"].includes(suggestion.suggested_format)) {
-        els.exportFormat.value = suggestion.suggested_format;
-      }
-      const label = message("Suggestion: {0}", suggestion.prompt.slice(0, 28));
-      els.suggestionBox.classList.add("hidden");
-      state.pendingSuggestion = null;
-      pushHistory(label, state.recipe, null);
-      renderPresets();
-      syncControlsFromRecipe();
-      renderPipeline();
-      syncJson();
-      logActivity(
-        suggestion.suggested_target_kb
-          ? message("Applied suggested recipe (target <= {0} KB)", suggestion.suggested_target_kb)
-          : message("Applied suggested recipe")
-      );
-      scheduleProcess(true);
-    });
-
-    els.dismissSuggestionBtn.addEventListener("click", () => {
-      state.pendingSuggestion = null;
-      els.suggestionBox.classList.add("hidden");
     });
 
     // Recipe JSON Validate/Apply + Save/Load file
@@ -1435,10 +1395,68 @@
     return { quality, targetKb };
   }
 
-  async function requestSuggestion(prompt) {
-    const seq = ++state.suggestionSeq;
+  function clearSuggestion() {
+    state.suggestionSeq++;
+    state.suggestionPrompt = null;
     state.pendingSuggestion = null;
     els.suggestionBox.classList.add("hidden");
+    els.applySuggestionBtn.disabled = true;
+  }
+
+  function checkSuggestionPrompt() {
+    if (state.suggestionPrompt !== null && els.intentInput.value.trim() !== state.suggestionPrompt) {
+      clearSuggestion();
+    }
+  }
+
+  async function applySuggestion() {
+    if (composing.has(els.intentInput)) return;
+    checkSuggestionPrompt();
+    const suggestion = state.pendingSuggestion;
+    if (!suggestion) return;
+    if (hasPixelCrop(suggestion.recipe)) {
+      const revision = state.processSeq;
+      if (!state.sourceBlob) {
+        showError("Load an image before applying a pixel crop.");
+        return;
+      }
+      try {
+        await processRecipe(suggestion.recipe, undefined, state, "Retry Apply Suggestion.");
+      } catch (err) {
+        if (revision === state.processSeq && suggestion === state.pendingSuggestion) showError(err.recovery || err.message);
+        return;
+      }
+      if (revision !== state.processSeq || suggestion !== state.pendingSuggestion) return;
+    }
+    state.recipe = structuredClone(suggestion.recipe);
+    state.cropFallback = false;
+    state.activePresetId = null;
+    els.ctrlTargetKb.value = suggestion.suggested_target_kb ?? "";
+    if (suggestion.suggested_format && ["png", "jpeg", "webp"].includes(suggestion.suggested_format)) {
+      els.exportFormat.value = suggestion.suggested_format;
+    }
+    const label = message("Suggestion: {0}", suggestion.prompt.slice(0, 28));
+    clearSuggestion();
+    pushHistory(label, state.recipe, null);
+    renderPresets();
+    syncControlsFromRecipe();
+    renderPipeline();
+    syncJson();
+    logActivity(
+      suggestion.suggested_target_kb
+        ? message("Applied suggested recipe (target <= {0} KB)", suggestion.suggested_target_kb)
+        : message("Applied suggested recipe")
+    );
+    scheduleProcess(true);
+  }
+
+  let suggestionError = null;
+
+  async function requestSuggestion(prompt) {
+    clearSuggestion();
+    state.suggestionPrompt = prompt;
+    const seq = state.suggestionSeq;
+    const previousError = state.error;
     try {
       const payload = {
         prompt,
@@ -1457,13 +1475,28 @@
       const suggestion = await res.json();
       if (seq !== state.suggestionSeq) return;
       state.pendingSuggestion = suggestion;
-      clearError();
+      if (previousError && previousError === suggestionError && state.error === previousError) clearError();
 
+      // Keep detached controls from acting on a later response.
+      for (const key of ["applySuggestionBtn", "dismissSuggestionBtn"]) {
+        const old = els[key];
+        els[key] = old.cloneNode(true);
+        old.replaceWith(els[key]);
+      }
+      els.applySuggestionBtn.addEventListener("click", () => {
+        if (seq === state.suggestionSeq) applySuggestion();
+      });
+      els.dismissSuggestionBtn.addEventListener("click", () => {
+        if (seq === state.suggestionSeq) clearSuggestion();
+      });
       renderSuggestion();
       els.suggestionBox.classList.remove("hidden");
       logActivity(message("Suggested recipe ({0}) — unapplied", () => t(suggestion.source)));
     } catch (err) {
-      if (seq === state.suggestionSeq) showError(err.message || "Suggestion request failed");
+      if (seq === state.suggestionSeq && state.error === previousError && (!previousError || previousError === suggestionError)) {
+        showError(err.message || "Suggestion request failed");
+        suggestionError = state.error;
+      }
     }
   }
 
@@ -1509,6 +1542,7 @@
     els.suggestionHints.textContent = hints.map(suggestionText).join(" ");
     els.suggestionHints.classList.toggle("hidden", !hints.length);
     const unsupported = !tags.length && !intents.length && hints.length > 0;
+    els.dismissSuggestionBtn.textContent = t("Dismiss");
     els.applySuggestionBtn.disabled = unsupported;
     els.applySuggestionBtn.textContent = t(unsupported ? "Unsupported" : "Apply Suggestion");
     els.suggestionFallback.textContent = suggestion.fallback_reason
@@ -1624,9 +1658,7 @@
   function commitSourceImage(blob, filename, tempUrl, { preview, incompatibility }) {
     state.cropFallback = !!incompatibility?.startsWith("invalid crop rectangle ");
     cancelProcess();
-    state.suggestionSeq++;
-    state.pendingSuggestion = null;
-    els.suggestionBox.classList.add("hidden");
+    clearSuggestion();
     clearPack();
     clearToast();
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);

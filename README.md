@@ -36,6 +36,7 @@
 ### What's new in v0.5.1
 
 - **Batch resume** now checks skipped outputs for the same `size_growth` warning as newly written files. An output above 64 KiB and more than twice the source size without upscaling triggers the warning. `--fail-on warn` exits with status 1 even when every output already exists.
+- **Verify existing exports** with `batch --verify-existing` when inputs or settings may have changed. PixelPatch renders each current input with the resolved recipe, format, JPEG quality and byte budget, then compares existing outputs byte for byte. A match confirms the current result only. Different inputs or recipes can produce the same bytes. Verification costs a full render per image, including encoding and any size retries. Matches count as skipped and JSON reports their number in `verified_existing`. A mismatch, unreadable file or processing error exits nonzero with per-item diagnostics and discards all staged images, sheets and reports. Missing outputs are published on success. Use fresh auxiliary paths. The flag conflicts with `--overwrite`. Quality gates still run after publication.
 - The audit reads the source as it exists at resume time and uses the current recipe to estimate content scale. Changed inputs or settings can change the result. To regenerate outputs after edits, use a fresh directory or `--overwrite`.
 - **Installer coverage** adds public Linux and Windows install and upgrade tests in CI. The installer scripts are unchanged.
 

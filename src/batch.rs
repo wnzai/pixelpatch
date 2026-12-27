@@ -51,6 +51,9 @@ pub struct BatchSummary {
     /// Outputs that already existed and were kept because `--overwrite` was not set.
     #[serde(default)]
     pub skipped: usize,
+    /// Number of existing outputs matched byte for byte in verification mode.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_existing: Option<usize>,
     pub failed: usize,
     pub total_bytes_before: usize,
     pub total_bytes_after: usize,
@@ -90,6 +93,38 @@ pub fn run_batch_with_outputs(
     recipe_path: Option<&Path>,
     report_path: Option<&Path>,
 ) -> Result<BatchSummary> {
+    run_batch_with_resume(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        ResumeMode::Skip,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResumeMode {
+    Skip,
+    VerifyExisting,
+}
+
+pub fn run_batch_with_resume(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+) -> Result<BatchSummary> {
+    let verify = resume == ResumeMode::VerifyExisting;
+    if verify && options.overwrite {
+        return Err(PixelPatchError::BatchConflict(
+            "--verify-existing conflicts with --overwrite".into(),
+        ));
+    }
     recipe.validate()?;
     audit_policy.validate()?;
 
@@ -200,7 +235,8 @@ pub fn run_batch_with_outputs(
             .unwrap_or(&fname)
             .to_string();
 
-        if output_path.exists() && !options.overwrite {
+        let existing = output_path.exists() && !options.overwrite;
+        if existing && !verify {
             // Rerunning a batch must not report finished outputs as failures.
             // The existing file is kept untouched, but it is still audited
             // read-only so a `--fail-on` gate judges what is on disk instead
@@ -276,12 +312,25 @@ pub fn run_batch_with_outputs(
                 )
             });
 
+        let process_outcome = if existing {
+            process_outcome.and_then(|processed| {
+                verify_existing(&output_path, &processed.encoded)?;
+                Ok(processed)
+            })
+        } else {
+            process_outcome
+        };
+
         match process_outcome {
             Ok(processed) => {
-                tx.stage(&output_path, &processed.encoded)?;
-                succeeded += 1;
-                total_before += processed.report.before.bytes;
-                total_after += processed.report.after.bytes;
+                if existing {
+                    skipped += 1;
+                } else {
+                    tx.stage(&output_path, &processed.encoded)?;
+                    succeeded += 1;
+                    total_before += processed.report.before.bytes;
+                    total_after += processed.report.after.bytes;
+                }
                 audit_items.push(audit_processed_item_with_bytes(
                     rel_display,
                     fname,
@@ -298,9 +347,9 @@ pub fn run_batch_with_outputs(
                 items.push(BatchItemResult {
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
-                    ok: true,
-                    skipped: false,
-                    report: Some(processed.report),
+                    ok: !existing,
+                    skipped: existing,
+                    report: (!existing).then_some(processed.report),
                     error: None,
                 });
             }
@@ -314,7 +363,15 @@ pub fn run_batch_with_outputs(
             }
             Err(err) => {
                 failed += 1;
-                let msg = err.to_string();
+                let msg = if existing {
+                    format!(
+                        "Cannot verify existing output `{}` against `{}`: {err}",
+                        output_path.display(),
+                        input_path.display()
+                    )
+                } else {
+                    err.to_string()
+                };
                 audit_items.push(audit_failed_item(
                     rel_display,
                     fname,
@@ -331,6 +388,25 @@ pub fn run_batch_with_outputs(
                 });
             }
         }
+    }
+
+    // A failed strict run publishes nothing. Reflect discarded work in the
+    // summary so neither the CLI nor JSON claims a staged image was written.
+    let abort = verify && failed > 0;
+    if abort {
+        for (item, audit) in items.iter_mut().zip(&mut audit_items) {
+            if item.ok {
+                let message = "Not published because the verified batch failed";
+                item.ok = false;
+                item.report = None;
+                item.error = Some(message.into());
+                *audit = audit_failed_item(&audit.id, &audit.label, &audit.filename, message);
+            }
+        }
+        failed += succeeded;
+        succeeded = 0;
+        total_before = 0;
+        total_after = 0;
     }
 
     let mut contact_sheet_written = None;
@@ -350,16 +426,19 @@ pub fn run_batch_with_outputs(
     }
 
     let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
-    if let Some(path) = report_path {
-        tx.stage(path, serde_json::to_vec_pretty(&audit)?)?;
+    if !abort {
+        if let Some(path) = report_path {
+            tx.stage(path, serde_json::to_vec_pretty(&audit)?)?;
+        }
+        tx.commit()?;
     }
-    tx.commit()?;
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
     Ok(BatchSummary {
         total_files: items.len(),
         succeeded,
         skipped,
+        verified_existing: verify.then_some(skipped),
         failed,
         total_bytes_before: total_before,
         total_bytes_after: total_after,
@@ -370,6 +449,19 @@ pub fn run_batch_with_outputs(
         items,
         audit: Some(audit),
     })
+}
+
+fn verify_existing(path: &Path, expected: &[u8]) -> Result<()> {
+    let actual = std::fs::read(path)
+        .map_err(|err| PixelPatchError::path_io("read existing output", path, err))?;
+    if actual != expected {
+        return Err(PixelPatchError::BatchConflict(format!(
+            "output bytes differ (existing {} B, recomputed {} B)",
+            actual.len(),
+            expected.len()
+        )));
+    }
+    Ok(())
 }
 
 impl BatchSummary {

@@ -944,3 +944,161 @@ fn unwritable_sidecars_preserve_existing_outputs_and_leave_no_directories() {
     }
     fs::set_permissions(&deny, fs::Permissions::from_mode(0o755)).unwrap();
 }
+
+#[test]
+fn verify_existing_matches_bytes_and_rejects_changed_inputs_and_recipes() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --brightness 0.1 --json";
+    let first: serde_json::Value = serde_json::from_str(&succeed(root, base)).unwrap();
+    assert!(first.get("verified_existing").is_none());
+    let before = snapshot(root);
+    let verified: serde_json::Value =
+        serde_json::from_str(&succeed(root, &format!("{base} --verify-existing"))).unwrap();
+    assert_eq!(verified["verified_existing"], 2);
+    assert_eq!(verified["skipped"], 2);
+    assert_eq!(verified["succeeded"], 0);
+    assert_eq!(verified["audit"], first["audit"]);
+    assert_eq!(snapshot(root), before);
+
+    let source = root.join("src/a.png");
+    let mut image = image::open(&source).unwrap().into_rgba8();
+    image.get_pixel_mut(10, 10).0[0] ^= 128;
+    image.save(&source).unwrap();
+    let skipped: serde_json::Value = serde_json::from_str(&succeed(root, base)).unwrap();
+    assert_eq!(skipped["skipped"], 2);
+    let before = snapshot(root);
+    let result = run(root, &format!("{base} --verify-existing"));
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["verified_existing"], 1);
+    assert_eq!(data["failed"], 1);
+    assert_eq!(data["audit"]["overall_status"], "fail");
+    assert!(
+        data["items"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("output bytes differ")
+    );
+    assert_eq!(snapshot(root), before);
+
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --brightness 0.2",
+        &["a.png", "b.png", "output bytes differ"],
+    );
+    reject(
+        root,
+        "batch -i src -o out --verify-existing --overwrite",
+        &["--overwrite", "--verify-existing"],
+    );
+    reject(
+        root,
+        "batch -i src -o src --verify-existing",
+        &["matches input directory"],
+    );
+}
+
+#[test]
+fn verify_existing_cancels_staged_outputs_on_any_error() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --verify-existing --json";
+    succeed(root, base);
+    let a = root.join("out/a.png");
+    let b = root.join("out/b.png");
+    let original = fs::read(&b).unwrap();
+    fs::remove_file(&a).unwrap();
+    let mut different = original.clone();
+    // A trailing byte leaves the decoded pixels identical.
+    different.push(0);
+    fs::write(&b, different).unwrap();
+    let before = snapshot(root);
+    let result = run(
+        root,
+        &format!("{base} --audit-report report.json --contact-sheet sheet.png"),
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(data["succeeded"], 0);
+    assert_eq!(data["failed"], 2);
+    assert_eq!(data["verified_existing"], 0);
+    assert!(
+        data["items"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("Not published")
+    );
+    assert!(
+        data["items"][1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("output bytes differ")
+    );
+    assert_eq!(snapshot(root), before);
+
+    fs::write(&b, &original).unwrap();
+    let partial: serde_json::Value = serde_json::from_str(&succeed(
+        root,
+        &format!("{base} --audit-report report.json --contact-sheet sheet.png"),
+    ))
+    .unwrap();
+    assert_eq!(partial["succeeded"], 1);
+    assert_eq!(partial["verified_existing"], 1);
+    assert_eq!(partial["contact_sheet_tiles"], 2);
+    assert_eq!(fs::read(&b).unwrap(), original);
+    reject(
+        root,
+        &format!("{base} --audit-report report.json"),
+        &["already exists"],
+    );
+    reject(
+        root,
+        &format!("{base} --contact-sheet out/a.png"),
+        &["a.png"],
+    );
+    fs::hard_link(&b, root.join("alias.json")).unwrap();
+    reject(
+        root,
+        &format!("{base} --audit-report alias.json"),
+        &["alias.json", "b.png"],
+    );
+    fs::write(root.join("src/a.png"), b"bad input").unwrap();
+    fs::write(&b, b"bad output").unwrap();
+    reject(
+        root,
+        "batch -i src -o out --verify-existing",
+        &[
+            "a.png",
+            "b.png",
+            "not a recognized image",
+            "output bytes differ",
+        ],
+    );
+}
+
+#[test]
+fn verify_existing_uses_encoding_options_and_preserves_audit_gates() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --format jpeg --quality 85 --verify-existing";
+    succeed(root, base);
+    succeed(root, base);
+    reject(
+        root,
+        "batch -i src -o out --format jpeg --quality 20 --verify-existing",
+        &["output bytes differ"],
+    );
+    reject(
+        root,
+        &format!("{base} --target-kb 1"),
+        &["output bytes differ"],
+    );
+    reject(
+        root,
+        &format!("{base} --min-width 4000 --fail-on fail"),
+        &["quality audit gate"],
+    );
+    // A different recipe that produces the same bytes still matches.
+    succeed(root, &format!("{base} --brightness 0"));
+}

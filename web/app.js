@@ -2336,7 +2336,7 @@
     const revision = state.processSeq;
     const importSeq = state.importSeq;
     const format = els.exportFormat.value;
-    const notifyPrevious = (notice, compactKey) => {
+    const notifyExport = (notice, compactKey) => {
       logActivity(notice);
       if (!state.toast || state.toast === previousToast) {
         showToast(notice, null, els.exportBtn, compactKey);
@@ -2357,11 +2357,13 @@
       const blob = await requestWithRecovery("/api/export", { method: "POST", body: form }, "Retry Export. Only the applied recipe is used.");
       const ext = format === "jpeg" ? "jpg" : format;
       const previous = state.sourceUrl !== source;
-      const suffix = previous && state.sourceName === filename ? `-source-${sourceNumber}` : "";
+      // Compare only the stems: the captured output format supplies both extensions.
+      const nameKey = stem => stem.normalize("NFC").toLowerCase();
+      const suffix = previous && nameKey(state.sourceName) === nameKey(filename) ? `-source-${sourceNumber}` : "";
       const name = `${filename}-pixelpatch${suffix}.${ext}`;
       requestDownload(blob, name);
       if (previous) {
-        notifyPrevious(message("Download requested for previous image: {0}. Check your browser downloads.", name),
+        notifyExport(message("Download requested for previous image: {0}. Check your browser downloads.", name),
           "Previous image: download requested");
       } else {
         logActivity(message("Download requested for {0} ({1})", name, formatBytes(blob.size)));
@@ -2370,12 +2372,16 @@
       }
     } catch (err) {
       if (state.sourceUrl !== source) {
-        notifyPrevious(message("Export failed for previous image {0}. No download was requested. Select the original image again and retry Export.", originalName),
+        notifyExport(message("Export failed for previous image {0}. No download was requested. Select the original image again and retry Export.", originalName),
           "Previous image export failed. No download requested. Reselect to retry.");
       } else if (state.error === previousError &&
           revision === state.processSeq && importSeq === state.importSeq) {
         showError(err.recovery || err.message);
         exportError = state.error;
+      } else {
+        // A failed replacement can leave this image active with its own warning.
+        notifyExport(message("Export failed for {0}. No download was requested. Retry Export.", originalName),
+          "Export failed. No download requested. Retry Export.");
       }
     } finally {
       setBusy(els.exportBtn, "Export");

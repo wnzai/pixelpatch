@@ -1072,6 +1072,50 @@ async function checkPreviousExport(browser, url) {
       await releaseFailure();
       assert.match(await el("errorBannerText").innerText(), zh ? /响应传输中断/ : /response was interrupted/);
       assert.deepEqual(downloads, [newerFile.suggestedFilename()]);
+      await el("errorDismissBtn").click();
+      await interrupt();
+      await el("fileInput").setInputFiles({name: "bad.png", mimeType: "image/png", buffer: Buffer.from("bad")});
+      await el("errorBanner").waitFor();
+      const damaged = await el("errorBannerText").innerText();
+      await releaseFailure();
+      assert.equal(await el("errorBannerText").innerText(), damaged);
+      assert.match(await toast.ariaSnapshot(), zh ? /different.png.*未发起下载.*导出/ :
+        /different.png.*No download.*Retry Export/);
+      assert.doesNotMatch(await toast.innerText(), /先前图片|previous image/i);
+      assert.deepEqual(downloads, [newerFile.suggestedFilename()]);
+      await el("errorDismissBtn").click();
+      // Use browser File names to retain the exact code points before download.
+      for (const [a, b, collision] of [
+        ["海岸\uF900", "海岸\u8C48", true],
+        ["海岸é", "海岸e\u0301", true],
+        ["海岸ABC", "海岸abc", true],
+        ["海岸A", "海岸B", false],
+      ]) {
+        await pick(cyan, a + ".png");
+        const oldBytes = await preview();
+        const finishOld = await start();
+        await pick(red, b + ".png");
+        assert.equal(await el("sourceFilename").innerText(), b + ".png");
+        const previousFile = await finishOld();
+        const nextFile = page.waitForEvent("download");
+        await button.tap();
+        const currentFile = await nextFile;
+        const oldName = previousFile.suggestedFilename().normalize("NFC");
+        assert.equal(oldName.replace(/-source-\d+\.png$/, ".png"), a.normalize("NFC") + "-pixelpatch.png");
+        assert.equal(/-source-\d+\.png$/.test(oldName), collision);
+        assert.equal(currentFile.suggestedFilename().normalize("NFC"), b.normalize("NFC") + "-pixelpatch.png");
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-names-"));
+        try {
+          for (const [file, bytes] of [[previousFile, oldBytes], [currentFile, await preview()]]) {
+            const pathOnDisk = path.join(dir, file.suggestedFilename());
+            fs.writeFileSync(pathOnDisk, fs.readFileSync(await file.path()), {flag: "wx"});
+            assert.deepEqual(fs.readFileSync(pathOnDisk), bytes);
+          }
+          assert.equal(fs.readdirSync(dir).length, 2);
+        } finally {
+          fs.rmSync(dir, {recursive: true, force: true});
+        }
+      }
     } finally {
       await page.close();
     }

@@ -186,6 +186,7 @@
     standaloneAuditMeta: document.getElementById("standaloneAuditMeta"),
     standaloneAuditList: document.getElementById("standaloneAuditList"),
     downloadStandaloneAuditBtn: document.getElementById("downloadStandaloneAuditBtn"),
+    downloadAuditPositionsBtn: document.getElementById("downloadAuditPositionsBtn"),
     // Controls
     ctrlExposure: document.getElementById("ctrlExposure"),
     ctrlBrightness: document.getElementById("ctrlBrightness"),
@@ -2453,7 +2454,7 @@
     queue.previous.addEventListener("click", event => changePage(-1, event));
     queue.next.addEventListener("click", event => changePage(1, event));
     queue.advance.addEventListener("click", event => {
-      if (queue === batch) batch.round++;
+      queue.round++;
       for (const entry of queue.files) entry.status = "finished";
       queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
       queue.details.open = false;
@@ -2573,6 +2574,8 @@
       els.standaloneAuditCounts.textContent = "";
       els.standaloneAuditMeta.textContent = "";
       els.downloadStandaloneAuditBtn.disabled = true;
+      els.downloadAuditPositionsBtn.disabled = true;
+      standalone.auditSnapshot = null;
     }
   }
 
@@ -2597,7 +2600,7 @@
   }
 
   function setQueueFiles(queue, files) {
-    if (queue === batch) batch.round = 1;
+    queue.round = 1;
     // Match the server's ASCII stem before the output format is known. Count
     // the entire selection so waiting and restored files keep their identity.
     const counts = new Map();
@@ -2798,7 +2801,11 @@
     let readingResponse = false;
     try {
       const form = new FormData();
-      queue.files.forEach(({ file }) => form.append("images", file, file.name));
+      const positions = queue.files.map(({ file, position }) => {
+        form.append("images", file, file.name);
+        return position;
+      });
+      const round = queue.round;
       queue.inputs = queueSettings(queue);
       for (const [name, value] of queue.inputs) form.append(name, value);
       const res = await fetch(queue.endpoint, { method: "POST", body: form, signal: queue.controller.signal });
@@ -2824,11 +2831,8 @@
         els.batchResults.classList.remove("hidden");
         logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(data.audit.overall_status.toUpperCase())));
       } else {
-        bindQueueDownload(standalone, "downloadStandaloneAuditBtn", button => {
-          downloadJson(data, "pixelpatch-audit-report.json", standalone, button);
-        });
+        bindAuditDownloads(data, round, positions);
         renderStandaloneAudit();
-        els.downloadStandaloneAuditBtn.disabled = false;
         els.standaloneAuditResults.classList.remove("hidden");
         logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(data.policy_id), () => t(data.overall_status.toUpperCase()), data.total_items));
       }
@@ -2921,20 +2925,38 @@
     return t(state.auditProfiles.find(profile => profile.id === id)?.label || id);
   }
 
+  function bindAuditDownloads(report, round, positions) {
+    if (report.items.length !== positions.length) throw new Error("Audit failed");
+    const snapshot = { batch_number: round, original_positions: positions, report };
+    standalone.auditSnapshot = snapshot;
+    const suffix = round === 1 ? "" : `-run-${round}`;
+    bindQueueDownload(standalone, "downloadStandaloneAuditBtn", button => {
+      downloadJson(report, `pixelpatch-audit-report${suffix}.json`, standalone, button);
+    });
+    bindQueueDownload(standalone, "downloadAuditPositionsBtn", button => {
+      downloadJson(snapshot, `pixelpatch-audit-positions${suffix}.json`, standalone, button);
+    });
+    els.downloadStandaloneAuditBtn.disabled = false;
+    els.downloadAuditPositionsBtn.disabled = false;
+  }
+
   function renderStandaloneAudit() {
     const audit = standalone.result;
     if (!audit) return;
     els.downloadStandaloneAuditBtn.textContent = t("Download Audit JSON");
+    els.downloadAuditPositionsBtn.textContent = t("Audit JSON with positions");
     applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
     els.standaloneAuditCounts.textContent = auditCounts(audit);
-    els.standaloneAuditMeta.textContent = t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));
+    const snapshot = standalone.auditSnapshot;
+    els.standaloneAuditMeta.textContent = t("Batch {0}", snapshot.batch_number) + " · " +
+      t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));
     els.standaloneAuditList.innerHTML = "";
     audit.items.forEach((item, idx) => {
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${item.status}`;
       tile.innerHTML = `
         <div class="variant-tile-head">
-          <span>#${standalone.files[idx]?.position ?? idx + 1} <bdi>${escapeHtml(item.filename)}</bdi></span>
+          <span>#${snapshot.original_positions[idx]} <bdi>${escapeHtml(item.filename)}</bdi></span>
           <div class="tile-head-right">
             <span class="meta-label">${escapeHtml(item.format === "unknown" ? t("unknown") : item.format.toUpperCase())}</span>
             <span class="audit-pill status-${item.status}">${t(item.status.toUpperCase())}</span>

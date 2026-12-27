@@ -1,0 +1,121 @@
+name: One-time synthetic resize exchange
+on:
+  push:
+    branches: [test/verified-resize-native]
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: mac
+            opposite: win
+            binary: candidate/target/release/pixelpatch
+          - os: windows-latest
+            name: win
+            opposite: mac
+            binary: candidate/target/release/pixelpatch.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/native-resize
+      - uses: actions/checkout@v4
+        with:
+          ref: 482e4414c8c69eb19efb5e1bc8c4e085de8a08a9
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.101.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build pinned candidate
+        working-directory: candidate
+        run: |
+          git rev-parse HEAD
+          rustc -Vv
+          cargo build --locked --release
+      - name: Render and verify local synthetic album
+        run: python scripts/native-resize/resize.py ${{ matrix.binary }} local
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resize-${{ matrix.name }}
+          path: |
+            local/input/*.png
+            local/original/out/*.png
+            local/logs/*.json
+            local/logs/*.stdout
+            local/logs/*.stderr
+          if-no-files-found: error
+          retention-days: 7
+  exchange:
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            name: mac
+            opposite: win
+            binary: candidate/target/release/pixelpatch
+          - os: windows-latest
+            name: win
+            opposite: mac
+            binary: candidate/target/release/pixelpatch.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/native-resize
+      - uses: actions/checkout@v4
+        with:
+          ref: 482e4414c8c69eb19efb5e1bc8c4e085de8a08a9
+          path: candidate
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.101.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build pinned candidate
+        working-directory: candidate
+        run: |
+          git rev-parse HEAD
+          rustc -Vv
+          cargo build --locked --release
+      - name: Restore this platform's originals
+        uses: actions/download-artifact@v4
+        with:
+          name: resize-${{ matrix.name }}
+          path: local
+      - name: Retrieve other native outputs
+        uses: actions/download-artifact@v4
+        with:
+          name: resize-${{ matrix.opposite }}
+          path: foreign
+      - name: Compare and recover
+        run: |
+          python scripts/native-resize/transfer.py ${{ matrix.binary }} local foreign exchange
+          python scripts/native-resize/native.py ${{ matrix.binary }} local foreign missing
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: exchange-${{ matrix.name }}
+          path: |
+            exchange/*.json
+            exchange/*.stdout
+            exchange/*.stderr
+            missing/logs/*.json
+            missing/logs/*.stdout
+            missing/logs/*.stderr
+          if-no-files-found: error
+          retention-days: 7

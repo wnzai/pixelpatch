@@ -187,6 +187,46 @@ def check_web_assets_and_bindings(errors: list[str]) -> None:
         check_file_non_empty(ROOT / inc, errors, "src/server.rs")
 
 
+def check_install_guides(version: str, errors: list[str]) -> None:
+    command = f"cargo install --git https://github.com/wnzai/pixelpatch --tag v{version} --locked"
+    site = read_text("site/app.js")
+    if command not in site:
+        errors.append("[site/app.js] expected the tagged Cargo install command")
+
+    previews = []
+    for rel in ("README.md", "README.zh-CN.md"):
+        text = read_text(rel)
+        if command not in text:
+            errors.append(f"[{rel}] expected the tagged Cargo install command")
+        sections = re.split(r"(?m)^## ", text)
+        preview = next((s for s in sections if re.match(r"[^\n]*\bmain\b", s)), "")
+        if not preview:
+            previews.append(None)
+            continue
+        stable = "\n".join(s for s in sections if s != preview)
+        for feature in ("--verify-existing", "original_positions", "pixelpatch-batch-run-2.zip", "sessionStorage"):
+            if feature in stable:
+                errors.append(f"[{rel}] {feature} belongs in the unreleased main section")
+        block = re.search(r"```sh\n(.*?)\n```", preview, re.DOTALL)
+        code = block[1] if block else ""
+        previews.append(code)
+        steps = (
+            "mktemp -d", "cargo build --release --locked",
+            "./target/release/pixelpatch batch --help", "grep -F -- '--verify-existing'",
+            "./target/release/pixelpatch serve --port 0",
+        )
+        if (not re.search(r"git checkout --detach [a-f0-9]{40}\b", code)
+                or not all(step in code for step in steps) or "cargo install" in code):
+            errors.append(f"[{rel}] expected an isolated, pinned main build and capability checks")
+    if previews[0] != previews[1]:
+        errors.append("README preview commands must match across languages")
+    if bool(previews[0]) != ('"hero.preview"' in site):
+        errors.append("Site release notice and README previews disagree")
+    if previews[0] and (site.count('"hero.preview"') != 2 or
+                        'data-i18n="hero.preview"' not in read_text("site/index.html")):
+        errors.append("Expected a bilingual site release notice and HTML fallback")
+
+
 def check_version_consistency(version: str, errors: list[str]) -> None:
     expected_tag = f"v{version}"
     checked_files = [
@@ -217,6 +257,7 @@ def main() -> int:
     check_site_assets(errors)
     check_web_assets_and_bindings(errors)
     check_version_consistency(version, errors)
+    check_install_guides(version, errors)
 
     if errors:
         print(f"Asset & consistency check FAILED ({len(errors)} issue(s)):", file=sys.stderr)

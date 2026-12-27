@@ -44,6 +44,7 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 
 1. Bump `version` in `Cargo.toml` and refresh `Cargo.lock` (`cargo check`).
 2. Update both READMEs, `site/`, `web/index.html`, `scripts/capture_showcase.mjs`, this guide and the example tag in the release workflow. Run `node scripts/capture_showcase.mjs` with Playwright and `img2webp` against the locked release build. Use its output and `python3 scripts/benchmark.py` to refresh the published measurements.
+   Compare the release build with both README preview sections. Move shipped features into the release guide, remove the pinned preview commands if no previews remain, and update or remove the matching `hero.preview` text in both site languages and the HTML fallback. Check capabilities with `batch --help` and Studio directly.
 3. Open a release PR against `main`. After review and merge, confirm Linux and Windows CI passed on the merged commit. The Pages workflow checks the version on current `main` on site changes. A missing tag leaves the existing site live.
 4. Check out the verified release commit and push its annotated tag. Release requires a stable `vMAJOR.MINOR.PATCH` tag matching the package version in `Cargo.toml`.
 

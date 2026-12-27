@@ -36,7 +36,6 @@
 ### What's new in v0.5.1
 
 - **Batch resume** now checks skipped outputs for the same `size_growth` warning as newly written files. An output above 64 KiB and more than twice the source size without upscaling triggers the warning. `--fail-on warn` exits with status 1 even when every output already exists.
-- **Verify existing exports** with `batch --verify-existing` when inputs or settings may have changed. PixelPatch renders each current input with the resolved recipe, format, JPEG quality and byte budget, then compares existing outputs byte for byte. A match confirms the current result only. Different inputs or recipes can produce the same bytes. Verification costs a full render per image, including encoding and any size retries. Matches count as skipped and JSON reports their number in `verified_existing`. A mismatch, unreadable file or processing error exits nonzero with per-item diagnostics and discards all staged images, sheets and reports. Missing outputs are published on success. When retrying, keep the existing files and change the path for each occupied option listed in the error, `--contact-sheet` or `--audit-report`. For example, use `--contact-sheet retry.png --audit-report retry.json` when both files exist. The flag conflicts with `--overwrite`. Quality gates still run after publication.
 - The audit reads the source as it exists at resume time and uses the current recipe to estimate content scale. Changed inputs or settings can change the result. To regenerate outputs after edits, use a fresh directory or `--overwrite`.
 - **Installer coverage** adds public Linux and Windows install and upgrade tests in CI. The installer scripts are unchanged.
 
@@ -71,6 +70,8 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 
 ### 1. Install
 
+The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [unreleased features](#try-unreleased-features-from-main) separately.
+
 **macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
 ```sh
@@ -83,13 +84,13 @@ curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | 
 irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 ```
 
-**From source (Rust 1.88+, zero C toolchain)**:
+**From the release tag (Rust 1.88+, zero C toolchain)**:
 
 ```sh
 cargo install --git https://github.com/wnzai/pixelpatch --tag v0.5.1 --locked
 ```
 
-**Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. Check the installed version with `pixelpatch --version`. You can reuse saved `version: 1` JSON recipes directly.
+**Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. Run `pixelpatch --version` to see the version number. You can reuse saved `version: 1` JSON recipes directly.
 
 ### 2. Run a full local pipeline in 30 seconds
 
@@ -124,9 +125,53 @@ When you open another image, Studio keeps the current preview available for expo
 
 During recipe recovery, Studio keeps numbered drafts in memory until you leave the page. Use **Restore draft 1** or another numbered draft to return to that text. Restoring a recipe or draft only changes the editor. Apply valid JSON to update the preview and history.
 
+---
+
+## Try unreleased features from main
+
+These features are available in the main source build. Both the release and this commit report `0.5.1`. Check the command help and Studio controls to distinguish them.
+
+On macOS or Linux, use Git and Rust 1.88+ to build this pinned main commit in a new temporary directory. Run the binary there to keep your installed copy intact.
+
+```sh
+work=$(mktemp -d) &&
+git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
+cd "$work/source" &&
+git checkout --detach a3ee8bd22a11a82e562ae89c75ed2070e9fac42c &&
+cargo build --release --locked --target-dir target &&
+./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
+./target/release/pixelpatch serve --port 0
+```
+
+Check that help lists `--verify-existing`, then open the address printed by Studio. Look for **Enable tab drafts** in History. In Standalone File Audit, select a file and run the audit to see **Audit JSON with positions**.
+
+### Verify existing exports
+
+**Verify existing exports** with `batch --verify-existing` when inputs or settings may have changed. PixelPatch renders each current input with the resolved recipe, format, JPEG quality and byte budget, then compares existing outputs byte for byte. A match confirms the current result only. Different inputs or recipes can produce the same bytes. Verification costs a full render per image, including encoding and any size retries. Matches count as skipped and JSON reports their number in `verified_existing`. A mismatch, unreadable file or processing error exits nonzero with per-item diagnostics and discards all staged images, sheets and reports. Missing outputs are published on success. When retrying, keep the existing files and change the path for each occupied option listed in the error, `--contact-sheet` or `--audit-report`. For example, use `--contact-sheet retry.png --audit-report retry.json` when both files exist. The flag conflicts with `--overwrite`. Quality gates still run after publication.
+
+### Tab drafts
+
 **Optional tab drafts** are off by default. In **History → Recipe JSON**, choose **Enable tab drafts** to save the current editor text and subsequent changes in this tab's `sessionStorage`. This includes invalid JSON, whitespace and empty text. Draft saving makes no network requests and stores no image data, AI credentials, file paths or history from elsewhere in Studio. Anything you type into the editor is included, so keep secrets out of it.
 
 After a reload at the same Studio address, saving pauses. Choose **Restore & resume saving** to load the text into the editor and resume saving. Studio keeps displaced edits as numbered drafts on the current page. **Clear draft** discards the stored copy and leaves the editor intact. **Turn off & clear** stops saving and removes the copy. If storage is blocked, full or damaged, Studio shows a warning and you can keep editing. Copy your text before reloading if saving has stopped. Save recipes to disk for long-term use. Browsers normally clear tab storage on close but may restore it with a browser session.
+
+### Working through a large selection in Studio
+
+In **Local Multi-File Batch** or **Standalone File Audit**, open **Review files** to inspect the selection in order. Each row shows the original position, name and size. Removing a queued file brings in the next waiting file. Restore puts a file back in its original position.
+
+In **Standalone File Audit**, **Download Audit JSON** saves the standard report. Choose **Audit JSON with positions** for one file containing the full `report`, the one-based `batch_number` and `original_positions`. Each position corresponds to the same index in `report.items`, including unreadable files. Manually queuing the next batch increments the number and adds a suffix such as `-run-2` to both suggested filenames. Retrying keeps the number. A new selection starts at 1.
+
+Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. ZIPs exclude those files, waiting files, the contact sheet and audit JSON.
+
+Each ZIP holds up to 64 MiB of image data. For larger batches, Studio groups images in their original order and shows each archive's number, image count and range of selection positions. Click each ZIP you need separately. Each archive opens independently. Studio lists images larger than 64 MiB for individual download and packs the remaining images. The ZIP button is disabled when no image qualifies.
+
+Studio builds only the requested ZIP offline from existing output bytes without re-encoding or uploading. Flat UTF-8 filenames start with the original position in the selection, including across manually queued batches. Subsequent batches include the run number in the suggested archive name, such as `pixelpatch-batch-run-2.zip`.
+
+Check your browser's downloads before clearing results. Studio can request a download, but only the browser can confirm it was saved. Choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. Changing the current files or starting another request clears the previous results and disables their download controls.
+
+The 128 MiB limit covers the entire multipart request, including filenames, fields and boundaries. Studio blocks a run when the files alone reach that limit. If the server returns HTTP 413, remove files and retry from the same selection.
+
+![Studio showing the 25th file waiting after 24 queued files](docs/studio-batch-queue-en.png)
 
 ---
 
@@ -167,24 +212,6 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 ![PixelPatch v0.5.1 desktop Export Pack and Quality Audit view showing 3 e-commerce deliverables, pure-Rust contact sheet, and PASS/FAIL byte-budget checks](docs/studio-batch-screenshot.png)
 
 </details>
-
-### Working through a large selection in Studio
-
-In **Local Multi-File Batch** or **Standalone File Audit**, open **Review files** to inspect the selection in order. Each row shows the original position, name and size. Removing a queued file brings in the next waiting file. Restore puts a file back in its original position.
-
-In **Standalone File Audit**, **Download Audit JSON** saves the standard report. Choose **Audit JSON with positions** for one file containing the full `report`, the one-based `batch_number` and `original_positions`. Each position corresponds to the same index in `report.items`, including unreadable files. Manually queuing the next batch increments the number and adds a suffix such as `-run-2` to both suggested filenames. Retrying keeps the number. A new selection starts at 1.
-
-Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. ZIPs exclude those files, waiting files, the contact sheet and audit JSON.
-
-Each ZIP holds up to 64 MiB of image data. For larger batches, Studio groups images in their original order and shows each archive's number, image count and range of selection positions. Click each ZIP you need separately. Each archive opens independently. Studio lists images larger than 64 MiB for individual download and packs the remaining images. The ZIP button is disabled when no image qualifies.
-
-Studio builds only the requested ZIP offline from existing output bytes without re-encoding or uploading. Flat UTF-8 filenames start with the original position in the selection, including across manually queued batches. Subsequent batches include the run number in the suggested archive name, such as `pixelpatch-batch-run-2.zip`.
-
-Check your browser's downloads before clearing results. Studio can request a download, but only the browser can confirm it was saved. Choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. Changing the current files or starting another request clears the previous results and disables their download controls.
-
-The 128 MiB limit covers the entire multipart request, including filenames, fields and boundaries. Studio blocks a run when the files alone reach that limit. If the server returns HTTP 413, remove files and retry from the same selection.
-
-![Studio showing the 25th file waiting after 24 queued files](docs/studio-batch-queue-en.png)
 
 ---
 

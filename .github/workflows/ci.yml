@@ -50,6 +50,8 @@ jobs:
             ${{ runner.temp }}/album-probe/pp-junction-*/*.jsonl
             ${{ runner.temp }}/album-probe/pp-junction-*/*.stdout
             ${{ runner.temp }}/album-probe/pp-junction-*/*.stderr
+            ${{ runner.temp }}/album-probe/pp-junction-*/real.png
+            ${{ runner.temp }}/album-probe/pp-junction-*/real-batch.png
           if-no-files-found: error
       - name: Extract Studio batch ZIPs with PowerShell
         run: node tests/windows-studio-zip.cjs target/debug/pixelpatch.exe

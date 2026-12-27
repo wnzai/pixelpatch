@@ -399,8 +399,10 @@ async function checkBatchResults(browser, url, binary) {
     const audit = page.waitForEvent("download");
     await el("downloadBatchAuditBtn").click();
     assert.deepEqual(JSON.parse(fs.readFileSync(await (await audit).path())), failed.audit);
+    assert.match(await el("toast").innerText(), /Downloaded pixelpatch-batch-audit/);
 
     await select([good]);
+    assert.ok(await el("toast").isHidden());
     const single = await submit();
     await checkSheet(single);
     // WebKit's route.fetch() can drop multipart file bytes. Replay the same batch without its sheet.
@@ -537,7 +539,14 @@ async function checkBatchResults(browser, url, binary) {
     fs.writeFileSync(large, "");
     fs.truncateSync(large, limit);
     const small = path.join(dir, "32.png");
+    await select(small);
+    await submit();
+    const previous = page.waitForEvent("download");
+    await el("downloadBatchAuditBtn").click();
+    await previous;
+    assert.ok(await el("toast").isVisible());
     await select([large, small]);
+    assert.ok(await el("toast").isHidden());
     assert.ok(await run.isDisabled());
     assert.match(await summary(), /reach or exceed/);
     await select(large);
@@ -559,6 +568,7 @@ async function checkBatchResults(browser, url, binary) {
     }
     await page.waitForSelector("#runWebBatchBtn:enabled");
     assert.match(await summary(), /rejected the request/);
+    assert.ok(await el("toast").isHidden());
     await toggle();
     assert.match(await summary(), /体积超限/);
     await edit(0);
@@ -579,6 +589,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   const select = files => el("auditFilesInput").setInputFiles(files);
   const run = el("runStandaloneAuditBtn");
   const report = el("downloadStandaloneAuditBtn");
+  const toast = el("toast");
   const queue = el("auditQueueInfo");
   const summary = el("auditSummary");
   const rows = queue.locator(".queue-list li");
@@ -610,8 +621,10 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await el("studioLanguageBtn").click();
   await select([original, replacement]);
   const first = await submit([32, 56]);
+  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
   await review();
   await rows.first().locator("button").click();
+  assert.ok(await toast.isHidden());
   await unavailable();
   const second = await submit([56]);
   assert.notEqual(first, second);
@@ -622,6 +635,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.ok(await run.isEnabled());
   assert.equal(await submit([56]), second);
   await lateSuccess();
+  assert.ok(await toast.isVisible());
   assert.match(await el("standaloneAuditList").innerText(), /56×24/);
   assert.doesNotMatch(await el("standaloneAuditList").innerText(), /32×24/);
 
@@ -629,6 +643,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await page.route("**/api/audit", route => route.abort("connectionrefused"), {times: 1});
   await run.click();
   await summary.locator(".batch-warning").waitFor();
+  assert.ok(await toast.isHidden());
   await unavailable();
   assert.ok(await run.isEnabled());
   assert.equal(await submit([56]), second);
@@ -658,6 +673,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.equal(await submit([56]), second);
 
   await select([large, small]);
+  assert.ok(await toast.isHidden());
   await unavailable();
   assert.ok(await run.isDisabled());
   assert.match(await summary.innerText(), /reach or exceed/);
@@ -673,6 +689,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   await unavailable();
   const warning = summary.locator(".batch-warning");
   assert.match(await warning.innerText(), /rejected the request/);
+  assert.ok(await toast.isHidden());
   assert.ok(await warning.evaluate(el => {
     const rect = el.getBoundingClientRect();
     return rect.top >= 0 && rect.bottom <= innerHeight;
@@ -684,6 +701,33 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.equal(await warning.count(), 0);
   const recovered = await submit([32]);
   assert.notEqual(recovered, second);
+  assert.match(await toast.innerText(), /已下载 pixelpatch-audit-report/);
+  await el("batchFilesInput").setInputFiles(original);
+  assert.ok(await toast.isVisible());
+  await el("studioLanguageBtn").click();
+  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+
+  // Exercise a delayed timeout deterministically, even if the browser canceled it.
+  await page.evaluate(() => {
+    const schedule = window.setTimeout;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay === 2400) {
+        window.previousToast = callback;
+        window.setTimeout = schedule;
+      }
+      return schedule(callback, delay, ...args);
+    };
+  });
+  await report.click();
+  await select(original);
+  assert.ok(await toast.isHidden());
+  await submit([32]);
+  await page.evaluate(() => window.previousToast());
+  assert.match(await toast.innerText(), /Downloaded pixelpatch-audit-report/);
+  await el("suggestBtn").click();
+  assert.match(await toast.innerText(), /Enter a repair intent/);
+  await select(replacement);
+  assert.match(await toast.innerText(), /Enter a repair intent/);
   console.log("Standalone audit stale responses, local errors and report SHA-256 recovery passed", second, recovered);
 }
 

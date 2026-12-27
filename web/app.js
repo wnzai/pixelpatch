@@ -272,7 +272,7 @@
     if (state.lastReport) renderReport(state.lastReport);
     if (state.pendingSuggestion) renderSuggestion();
     if (state.error) els.errorBannerText.textContent = state.error();
-    if (state.toast) els.toast.textContent = state.toast();
+    if (state.toast) els.toast.textContent = state.toast.message();
     for (const entry of els.activityLog.children) entry.textContent = entry.renderMessage();
     for (const button of busyButtons.keys()) renderBusyButton(button);
     for (const option of els.ctrlAspect.querySelectorAll("[data-custom]")) {
@@ -297,12 +297,22 @@
     return new Date().toLocaleTimeString([], { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
 
-  function showToast(msg) {
-    state.toast = msg;
+  function clearToast() {
+    clearTimeout(state.toast?.timer);
+    state.toast = null;
+    els.toast.classList.add("hidden");
+    els.toast.textContent = "";
+  }
+
+  function showToast(msg, owner = null) {
+    clearToast();
+    const toast = { message: msg, owner };
+    state.toast = toast;
     els.toast.textContent = msg();
     els.toast.classList.remove("hidden");
-    clearTimeout(showToast._t);
-    showToast._t = setTimeout(() => els.toast.classList.add("hidden"), 2400);
+    toast.timer = setTimeout(() => {
+      if (state.toast === toast) clearToast();
+    }, 2400);
   }
 
   // Browsers report a refused connection as a bare TypeError ("Failed to fetch",
@@ -1021,7 +1031,7 @@
     });
     els.downloadBatchAuditBtn.addEventListener("click", () => {
       if (batch.result?.audit) {
-        downloadJson(batch.result.audit, "pixelpatch-batch-audit.json");
+        downloadJson(batch.result.audit, "pixelpatch-batch-audit.json", batch);
       }
     });
 
@@ -1035,7 +1045,7 @@
 
     els.downloadStandaloneAuditBtn.addEventListener("click", () => {
       if (standalone.result) {
-        downloadJson(standalone.result, "pixelpatch-audit-report.json");
+        downloadJson(standalone.result, "pixelpatch-audit-report.json", standalone);
       }
     });
   }
@@ -1048,7 +1058,7 @@
     const current = () => seq === state.importSeq && revision === state.processSeq &&
       draft === els.recipeJsonArea.value;
     clearError();
-    els.toast.classList.add("hidden");
+    clearToast();
     try {
       const text = file ? await file.text() : input;
       const res = await fetch("/api/recipe/validate", {
@@ -1410,7 +1420,7 @@
     state.lastPackSheetB64 = null;
     els.packSheetImg.removeAttribute("src");
     els.packResults.classList.add("hidden");
-    els.toast.classList.add("hidden");
+    clearToast();
     if (state.sourceUrl) URL.revokeObjectURL(state.sourceUrl);
     state.sourceBlob = blob;
     state.sourceFilename = filename;
@@ -2131,6 +2141,7 @@
   }
 
   function clearQueueResults(queue) {
+    if (state.toast?.owner === queue) clearToast();
     queue.result = null;
     queue.error = null;
     if (queue === batch) {
@@ -2397,7 +2408,7 @@
     });
   }
 
-  function downloadJson(obj, filename) {
+  function downloadJson(obj, filename, owner) {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -2407,7 +2418,7 @@
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast(message("Downloaded {0}", filename));
+    showToast(message("Downloaded {0}", filename), owner);
   }
 
   function downloadBase64(b64, mime, filename) {

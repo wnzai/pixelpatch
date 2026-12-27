@@ -1116,6 +1116,98 @@ async function checkPreviewRetry(browser, url) {
   }
 }
 
+async function checkPackNotice(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-notice-"));
+  const source = path.join(dir, "long-name-" + "x".repeat(70) + ".png");
+  try {
+    execFileSync(binary, ["sample", "--width", "320", "--height", "240", "-o", source]);
+    for (const locale of ["en-US", "zh-CN"]) {
+      const chinese = locale === "zh-CN";
+      const page = await browser.newPage({locale, hasTouch: true, viewport: {width: 320, height: 780}});
+      try {
+        await page.goto(url + "?theme=" + (chinese ? "dark" : "light"));
+        await page.locator("#fileInput").setInputFiles(source);
+        await page.waitForSelector("#exportBtn:enabled");
+        await page.locator('[data-surface="batch"]').click();
+        await page.addStyleTag({content: ".toast, #packResults button { font-size: 24px }"});
+        const template = page.locator("#exportTemplateSelect");
+        await template.locator("option").first().waitFor({state: "attached"});
+        await template.selectOption("document-pack");
+        const response = page.waitForResponse("**/api/export-pack");
+        await page.locator("#runExportPackBtn").click();
+        const data = await (await response).json();
+        const toast = page.locator("#toast");
+        const check = async button => {
+          const geometry = await button.evaluate(async target => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const notice = document.querySelector("#toast");
+            const box = notice.getBoundingClientRect();
+            const controls = [target, document.activeElement, document.querySelector("#packAuditBar .filter-pills")];
+            return {
+              visible: box.width > 0 && box.height > 0 && box.top >= 0 && box.bottom <= innerHeight &&
+                box.left >= 0 && box.right <= innerWidth,
+              overlaps: controls.filter(el => el !== document.body).some(el => {
+                const rect = el.getBoundingClientRect();
+                return box.left < rect.right + 4 && box.right > rect.left - 4 &&
+                  box.top < rect.bottom + 4 && box.bottom > rect.top - 4;
+              }),
+              pointer: getComputedStyle(notice).pointerEvents,
+            };
+          });
+          assert.deepEqual(geometry, {visible: true, overlaps: false, pointer: "none"});
+        };
+        const stem = path.basename(source, ".png");
+        const downloads = [
+          ["#downloadPackAuditBtn", stem + "-export-pack-audit.json", Buffer.from(JSON.stringify(data.audit, null, 2))],
+          ["#downloadPackSheetBtn", stem + "-export-pack-sheet.png", Buffer.from(data.contact_sheet_base64, "base64")],
+          ...data.variants.map((variant, i) => [
+            "#packVariantList .variant-tile:nth-child(" + (i + 1) + ") button",
+            variant.summary.filename, Buffer.from(variant.image_base64, "base64"),
+          ]),
+        ];
+        for (const [selector, filename, bytes] of downloads) {
+          const button = page.locator(selector);
+          await button.evaluate(el => el.scrollIntoView({block: "end"}));
+          const pending = page.waitForEvent("download");
+          if (chinese) {
+            await page.locator("[data-pack-filter=all]").focus();
+            const box = await button.boundingBox();
+            await page.touchscreen.tap(box.x + box.width - 3, box.y + box.height - 3);
+          } else {
+            await button.press("Enter");
+            assert.ok(await button.evaluate(el => el === document.activeElement));
+          }
+          const file = await pending;
+          assert.equal(file.suggestedFilename(), filename);
+          assert.ok((await toast.ariaSnapshot()).includes(filename));
+          assert.equal(await toast.locator(".compact-toast").innerText(), chinese ? "已请求下载" : "Download requested");
+          await check(button);
+          if (!chinese && selector === "#downloadPackAuditBtn") {
+            const modifier = browser.browserType().name() === "webkit" ? "Alt+" : "";
+            await page.keyboard.press(modifier + "Shift+Tab");
+            assert.equal(await page.evaluate(() => document.activeElement.dataset.packFilter), "pass");
+            await check(button);
+          }
+          await page.locator("[data-pack-filter=all]").focus();
+          await page.locator("#packAuditBar").evaluate(el => el.scrollIntoView({block: "end"}));
+          await check(button);
+          await page.setViewportSize({width: 390, height: 650});
+          await check(button);
+          await page.setViewportSize({width: 320, height: 780});
+          assert.deepEqual(fs.readFileSync(await file.path()), bytes);
+        }
+        await template.selectOption("social-pack");
+        assert.ok(await toast.isHidden());
+        assert.equal(await toast.textContent(), "");
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkPackValidity(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 780}});
   const el = id => page.locator("#" + id);
@@ -2465,6 +2557,7 @@ async function main() {
     await checkQueueStatus(browser, url);
     await checkSingleRecovery(browser, url);
     await checkPreviewRetry(browser, url);
+    await checkPackNotice(browser, url, binary);
     await checkPackValidity(browser, url, binary);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);

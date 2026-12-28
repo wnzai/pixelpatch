@@ -2517,9 +2517,9 @@
     }
   }
 
-  function formatFindingsHtml(auditItem) {
+  function formatFindingsHtml(auditItem, { showExifNote = true } = {}) {
     if (!auditItem || !auditItem.findings || auditItem.findings.length === 0) {
-      const exifNote = auditItem?.metadata_stripped === false ? "" : " · " + t("EXIF clean");
+      const exifNote = showExifNote && auditItem?.metadata_stripped !== false ? " · " + t("EXIF clean") : "";
       return `<div class="tile-clean-note">${t("All quality gates passed")}${exifNote}</div>`;
     }
     return `<div class="finding-list">${auditItem.findings
@@ -3517,6 +3517,20 @@
     els.downloadAuditPositionsBtn.disabled = false;
   }
 
+  function auditProcessingFailed(item) {
+    return item.findings.some(finding => finding.code === "processing_failed");
+  }
+
+  function standaloneAuditMeta(item) {
+    // Failed reads and decodes have no scan, even though the report uses
+    // false for metadata_stripped and zero for the dimensions and bytes.
+    if (auditProcessingFailed(item)) {
+      return t("Dimensions and size unknown") + " · " + t("Metadata not checked");
+    }
+    const metadata = t(item.metadata_stripped ? "No metadata detected" : "Metadata found");
+    return `${item.width}×${item.height} · ${formatBytes(item.bytes)} · ${metadata}`;
+  }
+
   function renderStandaloneAudit() {
     const audit = standalone.result;
     if (!audit) return;
@@ -3525,8 +3539,13 @@
     applyAuditPill(els.standaloneAuditStatus, audit.overall_status);
     els.standaloneAuditCounts.textContent = auditCounts(audit);
     const snapshot = standalone.auditSnapshot;
+    const unreadable = audit.items.filter(auditProcessingFailed).length;
+    const size = formatBytes(audit.total_bytes);
+    const policy = auditProfileLabel(audit.policy_id);
     els.standaloneAuditMeta.textContent = t("Batch {0}", snapshot.batch_number) + " · " +
-      t("Policy: {0} · {1} total", auditProfileLabel(audit.policy_id), formatBytes(audit.total_bytes));
+      (unreadable === audit.items.length ? t("Policy: {0} · Total size unknown", policy)
+        : unreadable ? t("Policy: {0} · {1} in readable files", policy, size)
+        : t("Policy: {0} · {1} total", policy, size));
     els.standaloneAuditList.innerHTML = "";
     audit.items.forEach((item, idx) => {
       const tile = document.createElement("div");
@@ -3539,8 +3558,8 @@
             <span class="audit-pill status-${item.status}">${t(item.status.toUpperCase())}</span>
           </div>
         </div>
-        <div class="variant-tile-meta">${item.width}×${item.height} · ${formatBytes(item.bytes)} · ${t(item.metadata_stripped ? "EXIF clean" : "Metadata found")}</div>
-        ${formatFindingsHtml(item)}
+        <div class="variant-tile-meta">${standaloneAuditMeta(item)}</div>
+        ${formatFindingsHtml(item, { showExifNote: false })}
       `;
       els.standaloneAuditList.appendChild(tile);
     });

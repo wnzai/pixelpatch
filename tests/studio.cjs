@@ -3479,6 +3479,81 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
   }
 }
 
+async function checkStandaloneMetadata(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator('[data-surface="batch"]').click();
+    const clean = await (await page.request.get(url + "/api/sample")).body();
+    // Insert a valid PNG text chunk immediately after IHDR, leaving pixels intact.
+    const tagged = execFileSync("python3", ["-c", `
+import struct, sys, zlib
+data = sys.stdin.buffer.read()
+assert data[12:16] == b'IHDR'
+chunk = b'tEXtAuthor\\0PixelPatch'
+sys.stdout.buffer.write(data[:33] + struct.pack('>I', len(chunk) - 4) + chunk +
+                        struct.pack('>I', zlib.crc32(chunk)) + data[33:])
+`], {input: clean});
+    const files = [
+      {name: "clean.png", buffer: clean},
+      {name: "tagged.png", buffer: tagged},
+      {name: "broken.png", buffer: Buffer.from("not a valid png")},
+      {name: "truncated.png", buffer: clean.subarray(0, 40)},
+    ].map(file => ({...file, mimeType: "image/png"}));
+    const rows = el("standaloneAuditList").locator(".variant-tile");
+    const language = el("studioLanguageBtn");
+    for (const selection of [files, files.slice(2)]) {
+      await el("auditFilesInput").setInputFiles(selection);
+      const response = page.waitForResponse("**/api/audit");
+      await el("runStandaloneAuditBtn").click();
+      const data = await (await response).json();
+      await el("standaloneAuditResults").waitFor();
+      assert.equal(data.failed, selection.length === 4 ? 3 : 2);
+      for (const zh of [false, true]) {
+        if (zh) await language.click();
+        const summary = await el("standaloneAuditMeta").innerText();
+        assert.match(summary, selection.length === 4
+          ? (zh ? /可读文件共/ : /in readable files/)
+          : (zh ? /总体积未知/ : /Total size unknown/));
+        for (const [index, item] of data.items.entries()) {
+          const row = rows.nth(index);
+          const meta = await row.locator(".variant-tile-meta").innerText();
+          if (item.filename === "clean.png") {
+            assert.equal(item.metadata_stripped, true);
+            assert.match(meta, zh ? /未发现元数据/ : /No metadata detected/);
+            assert.doesNotMatch(await row.innerText(), /EXIF clean|无 EXIF/);
+          } else if (item.filename === "tagged.png") {
+            assert.equal(item.metadata_stripped, false);
+            assert.ok(item.findings.some(f => f.code === "metadata_present"));
+            assert.match(meta, zh ? /发现元数据/ : /Metadata found/);
+            assert.match(await row.innerText(), /PNG:tEXt/);
+          } else {
+            assert.equal(item.metadata_stripped, false);
+            assert.equal(item.findings[0].code, "processing_failed");
+            assert.match(meta, zh ? /尺寸和体积未知 · 未检测元数据/ : /Dimensions and size unknown · Metadata not checked/);
+            assert.doesNotMatch(meta, /0×0|0 B|Metadata found|发现元数据/);
+            assert.match(await row.innerText(), zh ? /处理失败/ : /processing_failed/);
+            if (!zh) assert.ok((await row.innerText()).includes(item.findings[0].message));
+          }
+        }
+      }
+      await language.click();
+      for (const id of ["downloadStandaloneAuditBtn", "downloadAuditPositionsBtn"]) {
+        const event = page.waitForEvent("download");
+        await el(id).click();
+        const downloaded = JSON.parse(fs.readFileSync(await (await event).path()));
+        assert.deepEqual(downloaded, id === "downloadStandaloneAuditBtn" ? data : {
+          batch_number: 1, original_positions: selection.map((_, i) => i + 1), report: data,
+        });
+      }
+    }
+    console.log("Standalone audit metadata, decode failures and report compatibility passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkStandaloneAudit(page, hold, files, large, small) {
   const el = id => page.locator("#" + id);
   const select = files => el("auditFilesInput").setInputFiles(files);
@@ -4659,6 +4734,7 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkStandaloneMetadata(browser, url);
     await checkBatchRetry(browser, url);
     await checkQueueJump(browser, url);
     await checkQueueKeyboard(browser, url);

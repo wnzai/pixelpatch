@@ -994,6 +994,24 @@ async function checkEditorDraftsBeforeSync(browser, url, binary, locale, theme, 
       await el("clearTabDraft").click();
       assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     }
+    // Tab drafts on: clear the editor, change exposure, restore the empty
+    // draft, reload, and restore the stored tab draft; it is still empty.
+    await page.reload();
+    await history();
+    await el("enableTabDraft").click();
+    await editor.fill("");
+    await page.locator('[data-tab="adjust"]').click();
+    await el("ctrlExposure").fill("0.5");
+    await page.waitForFunction(() => document.querySelector("#recipeJsonArea").value.includes('"exposure"'));
+    await history();
+    await restore("");
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem("pixelpatch_studio_tab_draft"))), "");
+    await page.reload();
+    await history();
+    await el("restoreTabDraft").click();
+    assert.equal(await editor.inputValue(), "", "the stored tab draft is still the empty text");
+    await el("clearTabDraft").click();
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     // Without tab drafts, an emptied editor is kept too; an unchanged one is not.
     await page.reload();
     await history();

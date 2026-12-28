@@ -155,6 +155,71 @@ fn metadata_chunk_is_stripped_by_default() {
     assert!(cleaned.report.metadata_stripped);
     assert!(!cleaned.encoded.windows(4).any(|w| w == b"tEXt"));
     assert!(!cleaned.encoded.windows(3).any(|w| w == b"GPS"));
+
+    for prompt in [
+        "别去掉元数据",
+        "不需要清理 EXIF",
+        "不要删除原图的元数据",
+        "Don’t remove EXIF",
+        "Do not strip the original metadata",
+        "不要锐化，保留元数据",
+        "No sharpening, preserve metadata",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(!suggestion.recipe.strip_metadata, "{prompt}");
+        let result = process_bytes(&png, &suggestion.recipe, EncodeOptions::default()).unwrap();
+        assert_eq!(result.encoded, png, "{prompt}");
+        assert!(!result.report.metadata_stripped);
+    }
+    for prompt in [
+        "不要保留元数据",
+        "别保留 EXIF",
+        "Don't keep metadata",
+        "Do not preserve EXIF",
+        "不要去掉元数据，去 GPS",
+        "保留 EXIF，去掉定位信息",
+        "Don't strip metadata, remove GPS",
+        "Keep metadata, strip EXIF",
+        "别去掉元数据；删除元数据",
+        "不要保留元数据，别去掉 EXIF",
+        "不要锐化，去掉元数据",
+        "Do not sharpen, remove metadata",
+        "黑白，别去掉原图的颜色；去掉元数据",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(suggestion.recipe.strip_metadata, "{prompt}");
+        let result = process_bytes(&png, &suggestion.recipe, EncodeOptions::default()).unwrap();
+        assert!(result.report.metadata_stripped);
+        assert!(
+            !detect_embedded_metadata(&result.encoded).has_metadata,
+            "{prompt}"
+        );
+        assert_eq!(
+            decode_rgba(&result.encoded).unwrap().0,
+            decode_rgba(&png).unwrap().0
+        );
+    }
+    for prompt in ["黑白，别去掉元数据", "Black and white, preserve metadata"] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(!suggestion.recipe.strip_metadata);
+        let result = process_bytes(&png, &suggestion.recipe, EncodeOptions::default()).unwrap();
+        assert!(result.report.metadata_stripped);
+        assert!(!detect_embedded_metadata(&result.encoded).has_metadata);
+        assert!(
+            result
+                .report
+                .warnings
+                .iter()
+                .any(|s| s.contains("Re-encoding removed metadata"))
+        );
+        assert!(
+            decode_rgba(&result.encoded)
+                .unwrap()
+                .0
+                .pixels()
+                .all(|p| p[0] == p[1] && p[1] == p[2])
+        );
+    }
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {
@@ -867,6 +932,78 @@ fn cli_audit_and_export_pack_batch_quality_gates() {
     assert!(!bad_prof.status.success());
     let stderr = String::from_utf8_lossy(&bad_prof.stderr);
     assert!(stderr.contains("unknown audit profile"));
+}
+
+#[test]
+fn gps_removal_overrides_retention_before_encoding() {
+    // Synthetic APP1 with little-endian TIFF, GPS IFD and two sets of
+    // rational coordinates (12°34'56" N, 45°12'30" E).
+    let source = include_bytes!("fixtures/synthetic-gps.jpg");
+    let tiff = &source[12..];
+    assert_eq!(&source[6..12], b"Exif\0\0");
+    assert_eq!(&tiff[22..24], &[0x25, 0x88]);
+    let gps = u32::from_le_bytes(tiff[30..34].try_into().unwrap()) as usize;
+    assert_eq!(&tiff[gps..gps + 2], &[5, 0]);
+    for (entry, values) in [(gps + 26, [12, 34, 56]), (gps + 50, [45, 12, 30])] {
+        let offset = u32::from_le_bytes(tiff[entry + 8..entry + 12].try_into().unwrap()) as usize;
+        for (i, value) in values.into_iter().enumerate() {
+            assert_eq!(
+                &tiff[offset + i * 8..offset + i * 8 + 8],
+                &[value, 0, 0, 0, 1, 0, 0, 0]
+            );
+        }
+    }
+    let options = EncodeOptions {
+        format: OutputFormat::Jpeg,
+        jpeg_quality: 90,
+        target_max_bytes: None,
+    };
+    for prompt in [
+        "别去掉元数据，但删掉 GPS",
+        "保留元数据，删掉GPS",
+        "保留元数据，删掉元数据",
+        "保留元数据，去掉照片中的 GPS",
+        "保留元数据，去掉图片里的定位信息",
+        "保留元数据，删掉地理位置",
+        "保留 EXIF，去掉：GPS",
+        "Keep metadata, remove GPS: location",
+        "Keep metadata, remove GPS:",
+        "Keep EXIF but remove geotags",
+        "Keep metadata; strip geo-tags",
+        "Keep metadata, remove geolocation",
+        "Keep metadata, remove the GPS",
+        "Keep EXIF, no GPS",
+        "Don't remove metadata, delete GPS data",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(suggestion.recipe.strip_metadata, "{prompt}");
+        assert!(suggestion.recipe.operations.is_empty(), "{prompt}");
+        assert!(!suggestion.unsupported_hints.is_empty(), "{prompt}");
+        let result = process_bytes(source, &suggestion.recipe, options).unwrap();
+        assert!(result.report.metadata_stripped);
+        assert!(!detect_embedded_metadata(&result.encoded).has_metadata);
+        assert!(!result.encoded.windows(6).any(|w| w == b"Exif\0\0"));
+    }
+    for prompt in [
+        "保留元数据，不要删掉 GPS",
+        "保留元数据，别去掉照片中的 GPS",
+        "Keep metadata, do not remove GPS: location",
+        "Keep EXIF but don’t remove geotags",
+        "Keep metadata, remove GPS123",
+        "Keep metadata, remove geotagsExtra",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(!suggestion.recipe.strip_metadata, "{prompt}");
+        assert!(suggestion.unsupported_hints.is_empty(), "{prompt}");
+        let result = process_bytes(source, &suggestion.recipe, options).unwrap();
+        assert_eq!(result.encoded, source, "{prompt}");
+    }
+    assert!(suggest_recipe_offline("不要锐化").recipe.strip_metadata);
+    assert!(
+        suggest_recipe_offline("保留元数据，锐化，删掉GPS")
+            .recipe
+            .strip_metadata
+    );
 }
 
 #[test]

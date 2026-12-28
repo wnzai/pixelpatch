@@ -4040,15 +4040,9 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
   }
 }
 
-async function checkStandaloneMetadata(browser, url) {
-  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
-  const el = id => page.locator("#" + id);
-  try {
-    await page.goto(url + "?theme=dark");
-    await page.locator('[data-surface="batch"]').click();
-    const clean = await (await page.request.get(url + "/api/sample")).body();
+function tagPng(clean) {
     // Insert a valid PNG text chunk immediately after IHDR, leaving pixels intact.
-    const tagged = execFileSync("python3", ["-c", `
+    return execFileSync("python3", ["-c", `
 import struct, sys, zlib
 data = sys.stdin.buffer.read()
 assert data[12:16] == b'IHDR'
@@ -4056,6 +4050,74 @@ chunk = b'tEXtAuthor\\0PixelPatch'
 sys.stdout.buffer.write(data[:33] + struct.pack('>I', len(chunk) - 4) + chunk +
                         struct.pack('>I', zlib.crc32(chunk)) + data[33:])
 `], {input: clean});
+}
+
+async function checkMetadataSuggestions(browser, url) {
+  const tagged = tagPng(Buffer.from(await (await fetch(url + "/api/sample")).arrayBuffer()));
+  const gps = fs.readFileSync(path.join(__dirname, "fixtures", "synthetic-gps.jpg"));
+  // Confirm the fixture has an EXIF GPS IFD before checking its removal.
+  assert.equal(gps.toString("ascii", 6, 12), "Exif\0\0");
+  assert.equal(gps.readUInt16LE(34), 0x8825);
+  assert.equal(gps.readUInt16LE(12 + gps.readUInt32LE(42)), 5);
+  for (const [locale, prompt, strip, kept, jpeg = false] of [
+    ["zh-CN", "别去掉元数据", false, true],
+    ["zh-CN", "不要保留元数据", true, false],
+    ["en-US", "Don’t keep metadata", true, false],
+    ["en-US", "Do not remove metadata", false, true],
+    ["en-US", "Don't strip metadata, remove GPS", true, false],
+    ["zh-CN", "黑白，别去掉元数据", false, false],
+    ["zh-CN", "别去掉元数据，但删掉 GPS", true, false, true],
+    ["en-US", "Keep metadata, remove GPS: location", true, false, true],
+    ["en-US", "Keep EXIF but remove geotags", true, false, true],
+    ["zh-CN", "保留元数据，不要删掉 GPS", false, true, true],
+    ["en-US", "Keep metadata, do not remove GPS", false, true, true],
+  ]) {
+    const page = await browser.newPage({locale, viewport: {width: 320, height: 844}});
+    const el = id => page.locator("#" + id);
+    try {
+      await page.goto(url);
+      if (jpeg) await el("exportFormat").selectOption("jpeg");
+      const buffer = jpeg ? gps : tagged;
+      await el("fileInput").setInputFiles({
+        name: jpeg ? "marked.jpg" : "marked.png",
+        mimeType: jpeg ? "image/jpeg" : "image/png",
+        buffer,
+      });
+      await page.waitForSelector("#exportBtn:enabled");
+      await el("aiSettingsBtn").click();
+      await el("localRulesOnly").check();
+      await el("closeAiDrawerBtn").click();
+      await el("intentInput").fill(prompt);
+      const suggested = page.waitForResponse("**/api/suggest/local");
+      await el("intentInput").press("Enter");
+      assert.equal((await (await suggested).json()).recipe.strip_metadata, strip);
+      await el("suggestionBox").waitFor();
+      if (jpeg && strip) assert.match(await el("suggestionHints").innerText(), /冲突|Conflicting/);
+      await el("applySuggestionBtn").click();
+      await page.waitForFunction(() => document.querySelector("#historyCounter").textContent === "2/2" &&
+        ["APPLIED", "已应用"].includes(document.querySelector("#applyStateBadge").textContent));
+      assert.match(await el("metricMeta").innerText(), kept ? /Kept|已保留/ : /Stripped|已移除/);
+      if (!strip) assert.match(await el("activeRecipePill").innerText(), /Keep if unchanged|原样输出时保留/);
+      const download = page.waitForEvent("download");
+      await el("exportBtn").click();
+      const bytes = fs.readFileSync(await (await download).path());
+      assert.equal(bytes.includes(jpeg ? "Exif\0\0" : "tEXtAuthor"), kept);
+      assert.equal(bytes.equals(buffer), kept);
+      assert.deepEqual(bytes, Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64"));
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function checkStandaloneMetadata(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator('[data-surface="batch"]').click();
+    const clean = await (await page.request.get(url + "/api/sample")).body();
+    const tagged = tagPng(clean);
     const files = [
       {name: "clean.png", buffer: clean},
       {name: "tagged.png", buffer: tagged},
@@ -5297,6 +5359,7 @@ async function main() {
     await checkBatchResults(browser, url, binary);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
+    await checkMetadataSuggestions(browser, url);
     await checkBatchRetry(browser, url);
     await checkQueueJump(browser, url);
     await checkQueueKeyboard(browser, url);

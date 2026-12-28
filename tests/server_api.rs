@@ -6,6 +6,7 @@ use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 use pixelpatch::fixture::generate_sample_png_bytes;
+use pixelpatch::intent::{AiEndpointConfig, suggest_recipe_offline};
 use pixelpatch::server::{AppState, build_router};
 
 #[tokio::test]
@@ -139,6 +140,49 @@ async fn web_endpoints_health_presets_sample_and_suggest() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn local_suggestions_bypass_configured_ai_and_accept_only_the_prompt() {
+    let app = build_router(AppState {
+        default_ai: Some(AiEndpointConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            model: "local-mock".into(),
+            api_key: None,
+        }),
+    });
+    let send = |body: &'static str| {
+        app.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/suggest/local")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(body))
+                .unwrap(),
+        )
+    };
+    let response = send(r#"{"prompt":"提亮"}"#).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let data = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(
+        data.as_ref(),
+        serde_json::to_vec(&suggest_recipe_offline("提亮")).unwrap()
+    );
+    assert_eq!(
+        send(r#"{"prompt":"  "}"#).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    for body in [
+        r#"{"prompt":"grayscale","ai_endpoint":"http://127.0.0.1:1/v1"}"#,
+        r#"{"prompt":"grayscale","ai_model":"local-mock"}"#,
+        r#"{"prompt":"grayscale","ai_api_key":null}"#,
+        r#"{"prompt":"grayscale","width":100,"height":100}"#,
+    ] {
+        assert_eq!(
+            send(body).await.unwrap().status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
+    }
 }
 
 #[tokio::test]

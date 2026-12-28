@@ -259,8 +259,9 @@ async function checkLanguages(browser, url) {
 
 const tabDraftKey = "pixelpatch_studio_tab_draft";
 
-async function checkComposition(browser, url) {
+async function checkComposition(browser, url, localOnly = false) {
   for (const [locale, theme, width] of [["zh-CN", "dark", 320], ["en-US", "light", 1440]]) {
+    if (localOnly && width !== 320) continue;
     const page = await browser.newPage({locale, viewport: {width, height: 844}});
     const el = id => page.locator("#" + id);
     const prompt = el("intentInput");
@@ -272,10 +273,15 @@ async function checkComposition(browser, url) {
     const candidate = "春日候选";
     const requests = [];
     page.on("request", r => {
-      if (r.url().endsWith("/api/suggest")) requests.push(r.postDataJSON().prompt);
+      if (r.url().endsWith(localOnly ? "/api/suggest/local" : "/api/suggest")) requests.push(r.postDataJSON().prompt);
     });
     try {
       await page.goto(url + "?theme=" + theme);
+      if (localOnly) {
+        await el("aiSettingsBtn").click();
+        await el("localRulesOnly").check();
+        await el("closeAiDrawerBtn").click();
+      }
       const cdp = browser.browserType().name() === "chromium" ? await page.context().newCDPSession(page) : null;
       // CDP exercises native defaults. Other engines can only simulate DOM events.
       const begin = async field => {
@@ -351,6 +357,14 @@ async function checkComposition(browser, url) {
       await page.reload();
       await el("restoreTabDraft").click();
       assert.equal(await editor.inputValue(), draft + candidate);
+      if (localOnly) {
+        assert.ok(!await el("localRulesOnly").isChecked());
+        assert.match(await el("suggestionMode").innerText(), /下次请求：本地规则 ·/);
+        assert.equal(requests.length, 2);
+        await el("aiSettingsBtn").click();
+        await el("localRulesOnly").check();
+        await el("closeAiDrawerBtn").click();
+      }
       await prompt.fill("去灰");
       // Missing compositionend on focus transfer must not leak the candidate.
       await prompt.evaluate(node => {
@@ -364,6 +378,91 @@ async function checkComposition(browser, url) {
     } finally {
       await page.close();
     }
+  }
+}
+
+async function checkLocalSuggestion(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
+  const el = id => page.locator("#" + id);
+  const toggle = el("localRulesOnly");
+  const prompt = el("intentInput");
+  const mode = el("suggestionMode");
+  const requests = [];
+  const endpoint = "http://127.0.0.1:1/v1";
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  try {
+    await page.route("**/api/health", route => route.fulfill({json: {version: "test", ai_endpoint_configured: true}}));
+    await page.route("**/api/suggest", async route => {
+      const body = route.request().postDataJSON();
+      requests.push(["configured", body.ai_endpoint === endpoint, body.ai_model === "local-mock"]);
+      await pending;
+      return route.fulfill({json: {
+        source: "open_ai_compatible", confidence: 0.9, recipe: {version: 1, operations: []},
+        rationale: "Suggested via OpenAI-compatible model `local-mock` (text-only; zero pixels uploaded).",
+      }});
+    });
+    await page.route("**/api/suggest/local", route => {
+      requests.push(Object.keys(route.request().postDataJSON()));
+      return route.continue();
+    });
+    await page.goto(url + "?theme=dark");
+    await page.waitForFunction(() => document.getElementById("suggestionMode").textContent.includes("Server AI"));
+    await el("aiSettingsBtn").tap();
+    await el("aiUrlInput").fill(endpoint);
+    await el("aiModelInput").fill("local-mock");
+    await toggle.press("Space");
+    assert.match(await mode.innerText(), /Next request: Local rules only until reload.*No AI service/);
+    assert.equal(await el("drawerSuggestionMode").innerText(), await mode.innerText());
+    await el("studioLanguageBtn").tap();
+    assert.match(await mode.innerText(), /本页仅用本地规则.*刷新.*不调用 AI/);
+    await el("closeAiDrawerBtn").tap();
+    await prompt.fill("提亮");
+    await el("suggestBtn").tap();
+    await el("suggestionBox").waitFor();
+    assert.match(await el("suggestionSource").innerText(), /本次来源：本地规则/);
+    await prompt.press("Enter");
+    await el("suggestionBox").waitFor();
+    assert.deepEqual(requests, [["prompt"], ["prompt"]]);
+    await el("aiSettingsBtn").tap();
+    await toggle.uncheck();
+    assert.match(await mode.innerText(), /页面地址/);
+    assert.equal(await el("aiUrlInput").inputValue(), endpoint);
+    assert.equal(await el("aiModelInput").inputValue(), "local-mock");
+    await el("closeAiDrawerBtn").tap();
+    const sent = page.waitForRequest("**/api/suggest");
+    await prompt.press("Enter");
+    await sent;
+    await el("aiSettingsBtn").tap();
+    await toggle.check();
+    assert.match(await mode.innerText(), /本页仅用本地规则/);
+    release();
+    await el("suggestionBox").waitFor();
+    assert.match(await el("suggestionSource").innerText(), /OpenAI/);
+    await el("closeAiDrawerBtn").tap();
+    for (const status of [404, 503, 0]) {
+      await page.route("**/api/suggest/local", route => {
+        requests.push(Object.keys(route.request().postDataJSON()));
+        return status ? route.fulfill({status}) : route.abort("connectionrefused");
+      }, {times: 1});
+      await prompt.press("Enter");
+      await el("errorBanner").waitFor();
+      assert.match(await el("errorBannerText").innerText(), /本地规则不可用/);
+      assert.ok(await el("suggestionBox").isHidden());
+      await el("errorDismissBtn").click();
+    }
+    assert.deepEqual(requests, [["prompt"], ["prompt"], ["configured", true, true], ["prompt"], ["prompt"], ["prompt"]]);
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    await page.reload();
+    await page.locator(".preset-item").first().waitFor({state: "attached"});
+    assert.ok(!await toggle.isChecked());
+    const restored = (await el("aiUrlInput").inputValue()).trim();
+    assert.match(await mode.innerText(), restored ? /下次请求：页面地址/ : /下次请求：服务端已配置/);
+    assert.equal(requests.length, 6);
+  } finally {
+    release();
+    await page.close();
   }
 }
 
@@ -5152,6 +5251,8 @@ async function main() {
     await checkCropFallback(browser, url, binary);
     await checkSourceDetails(browser, url);
     await checkComposition(browser, url);
+    await checkComposition(browser, url, true);
+    await checkLocalSuggestion(browser, url);
     await checkSuggestionMode(browser, url);
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);

@@ -469,6 +469,24 @@ button, select, input[type="number"], input[type="text"], input[type="url"], inp
   white-space: nowrap;
 }
 
+.local-rules-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.local-rules-option input {
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
 .ai-fields {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

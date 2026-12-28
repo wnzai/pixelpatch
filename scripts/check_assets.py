@@ -192,6 +192,7 @@ def check_web_assets_and_bindings(errors: list[str]) -> None:
 def check_install_guides(version: str, errors: list[str]) -> None:
     command = f"cargo install --git https://github.com/wnzai/pixelpatch --tag v{version} --locked"
     site = read_text("site/app.js")
+    site_html = read_text("site/index.html")
     if command not in site:
         errors.append("[site/app.js] expected the tagged Cargo install command")
 
@@ -262,7 +263,7 @@ def check_install_guides(version: str, errors: list[str]) -> None:
     hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
                   "pre-publication guards", "tab drafts")
     hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")
-    if not all(term in site for term in hero_terms) or not all(term in site for term in hero_zh_terms):
+    if not all(term in site for term in hero_terms) or not all(term in site_html for term in hero_terms) or not all(term in site for term in hero_zh_terms):
         errors.append("Site bilingual hero preview feature list is incomplete")
     for rel in ("README.md", "README.zh-CN.md"):
         text = read_text(rel)

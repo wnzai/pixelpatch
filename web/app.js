@@ -2332,36 +2332,51 @@
     return stem.normalize("NFC").toLowerCase();
   }
 
+  const nameEncoder = new TextEncoder();
+  let nameSegmenter;
+
   function imageDownloadName(stem, suffix, ext, prefix = "") {
     // Firefox can truncate names beyond 252 bytes (250 for WebP).
     // Reserve the ASCII ending first and keep whole user-visible characters.
     const ending = `-pixelpatch${suffix}.${ext}`;
-    const encoder = new TextEncoder();
+    const encoder = nameEncoder;
     const budget = (ext === "webp" ? 250 : 252) - prefix.length - ending.length;
     if (encoder.encode(stem).length <= budget) return prefix + stem + ending;
 
     // A 64-bit FNV-1a digest of the full stem distinguishes names whose
     // only difference would be omitted, even when exported independently.
-    let hash = 0xcbf29ce484222325n;
+    // Compute FNV-1a in two 32-bit words. The prime is 2^40 + 435,
+    // so both intermediate products fit exactly in a JavaScript number.
+    let high = 0xcbf29ce4;
+    let low = 0x84222325;
     for (const byte of encoder.encode(nameKey(stem))) {
-      hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+      low = (low ^ byte) >>> 0;
+      const product = low * 435;
+      high = (high * 435 + low * 256 + Math.floor(product / 0x100000000)) >>> 0;
+      low = product >>> 0;
     }
-    const marker = `…${hash.toString(16).padStart(16, "0")}…`;
+    const marker = `…${high.toString(16).padStart(8, "0")}${low.toString(16).padStart(8, "0")}…`;
     let remaining = budget - encoder.encode(marker).length;
-    const parts = Array.from(new Intl.Segmenter().segment(stem), part => part.segment);
+    // Printable ASCII and unified ideographs each form a separate grapheme
+    // in isolation. Keep the full segmenter for combining marks and emoji.
+    const simple = /^[ -~\p{Unified_Ideograph}]+$/u.test(stem);
+    const parts = simple ? Array.from(stem)
+      : Array.from((nameSegmenter ??= new Intl.Segmenter()).segment(stem), part => part.segment);
+    const sizeOf = part => simple ? (part.length === 2 ? 4 : part.charCodeAt(0) < 128 ? 1 : 3)
+      : encoder.encode(part).length;
     let head = "";
     let tail = "";
     const headBudget = Math.floor(remaining / 2);
     let used = 0;
     for (const part of parts) {
-      const size = encoder.encode(part).length;
+      const size = sizeOf(part);
       if (used + size > headBudget) break;
       head += part;
       used += size;
     }
     remaining -= used;
     for (let i = parts.length - 1; i >= 0; i--) {
-      const size = encoder.encode(parts[i]).length;
+      const size = sizeOf(parts[i]);
       if (size > remaining) break;
       tail = parts[i] + tail;
       remaining -= size;
@@ -2771,6 +2786,7 @@
 
   function checkBatchInputs() {
     checkQueueInputs(batch);
+    if (batch.entries.length) prepareBatchNames(els.exportFormat.value);
   }
 
   function effectiveBudget(inputs) {
@@ -2897,15 +2913,14 @@
     return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*\./i.test(stem) ? "_" + stem : stem || "image";
   }
 
-  function batchDownloadNames(ext) {
-    if (batch.downloadNames.has(ext)) return batch.downloadNames.get(ext);
-
+  function* batchDownloadNames(entries, ext) {
     // Plan the entire selection, including later rounds, with the actual
     // extension and byte budget. Only numbered names have a reserved prefix.
     const names = [];
     const unnumbered = new Map();
     const numbered = [];
-    for (const entry of batch.entries) {
+    for (const entry of entries) {
+      yield;
       if (entry.duplicate) {
         numbered.push(entry);
         continue;
@@ -2917,6 +2932,7 @@
       unnumbered.get(key).push(entry);
     }
     for (const [key, group] of unnumbered) {
+      yield;
       if (group.length > 1) {
         numbered.push(...group);
         unnumbered.delete(key);
@@ -2925,6 +2941,7 @@
     // A numbered name can displace an existing literal "#1-..." name.
     // Its own prefix may displace another, so process each newcomer too.
     for (const entry of numbered) {
+      yield;
       const name = imageDownloadName(entry.downloadStem, "", ext, `#${entry.position}-`);
       names[entry.position - 1] = name;
       const key = nameKey(name);
@@ -2934,8 +2951,40 @@
         unnumbered.delete(key);
       }
     }
-    batch.downloadNames.set(ext, names);
     return names;
+  }
+
+  function prepareBatchNames(format) {
+    const ext = format === "jpeg" ? "jpg" : format;
+    const plans = batch.downloadNames;
+    if (plans.has(ext)) return plans.get(ext);
+
+    const plan = { names: null };
+    plans.set(ext, plan);
+    const work = batchDownloadNames(batch.entries, ext);
+    const step = () => {
+      if (plans.get(ext) !== plan) return;
+      const deadline = performance.now() + 4;
+      do {
+        const next = work.next();
+        if (next.done) {
+          plan.names = next.value;
+          for (const button of els.batchItemList.querySelectorAll("button[data-preparing]")) {
+            if (button.dataset.preparing !== ext) continue;
+            button.textContent = `${t("Download")} #${button.dataset.position}`;
+            button.disabled = false;
+            delete button.dataset.preparing;
+          }
+          return;
+        }
+      } while (performance.now() < deadline);
+      setTimeout(step, 0);
+    };
+    // Small selections are bounded by one batch. Larger ones start outside
+    // the picker/response task and yield between slices, even on reselection.
+    if (batch.entries.length <= BATCH_LIMIT) step();
+    else setTimeout(step, 0);
+    return plan;
   }
 
   function setQueueFiles(queue, files) {
@@ -2961,6 +3010,7 @@
     queue.page = 0;
     queue.details.open = false;
     updateQueue(queue);
+    if (queue === batch) prepareBatchNames(els.exportFormat.value);
     queue.selection.closest(".batch-card").scrollIntoView({ block: "nearest" });
   }
 
@@ -3245,10 +3295,17 @@
         `;
         const button = tile.querySelector("button");
         button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
+        const ext = item.output_filename.split(".").pop();
+        const plan = prepareBatchNames(ext);
+        if (!plan.names) {
+          button.disabled = true;
+          button.dataset.preparing = ext;
+          button.dataset.position = position;
+          button.textContent = `${t("Preparing...")} #${position}`;
+        }
         button.addEventListener("click", () => {
-          if (batch.result !== data || !button.isConnected) return;
-          const ext = item.output_filename.split(".").pop();
-          const filename = batchDownloadNames(ext)[position - 1];
+          if (batch.result !== data || !button.isConnected || !plan.names) return;
+          const filename = plan.names[position - 1];
           downloadBase64(item.image_base64, item.mime_type, filename);
           showDownloadRequest(filename, batch, button);
         });

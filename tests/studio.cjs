@@ -13,7 +13,9 @@ const assert = require("node:assert/strict");
 // Each run gets its own downloads folder; main() creates and removes it.
 let downloadsDir = null;
 const FIREFOX_SAVE_MS = 10000;
-const CLOSE_MS = 15000;
+// Overridable so the cleanup self-test can exercise timeouts quickly.
+let CLOSE_MS = Number(process.env.PIXELPATCH_STUDIO_CLOSE_MS) || 15000;
+const EXIT_GRACE_MS = Number(process.env.PIXELPATCH_STUDIO_EXIT_GRACE_MS) || 5000;
 
 // Fail with a labelled error instead of waiting forever. The original promise
 // keeps running, so a later rejection is observed to avoid an unhandled error.
@@ -29,14 +31,38 @@ async function bounded(promise, ms, label) {
   }
 }
 
-// Close a page or context within a bound without hiding an earlier test failure.
-async function closeBounded(target, label, failure) {
+// Run `body`, then every cleanup in order, each within CLOSE_MS. All cleanups
+// are attempted even when the body or an earlier cleanup fails. The first
+// failure always wins: a body error is rethrown unchanged with any cleanup
+// failures attached, and cleanup failures alone are thrown after all ran.
+async function runWithCleanup(body, cleanups) {
+  let primary = null;
+  let result;
   try {
-    await bounded(target.close(), CLOSE_MS, label);
+    result = await body();
   } catch (error) {
-    if (!failure) throw error;
-    console.error(error.message);
+    primary = error instanceof Error ? error : new Error(String(error));
   }
+  const secondary = [];
+  for (const [label, cleanup] of cleanups) {
+    try {
+      await bounded(Promise.resolve().then(cleanup), CLOSE_MS, label);
+    } catch (error) {
+      secondary.push(new Error(`Cleanup ${label} failed: ${String(error?.message ?? error).split("\n")[0]}`, {cause: error}));
+    }
+  }
+  if (primary) {
+    if (secondary.length) {
+      primary.cleanupErrors = secondary.map(error => error.message);
+      if (typeof primary.stack === "string") {
+        primary.stack += "\n  Cleanup after this failure also failed:\n" + primary.cleanupErrors.map(text => "    " + text).join("\n");
+      }
+    }
+    throw primary;
+  }
+  if (secondary.length === 1) throw secondary[0];
+  if (secondary.length) throw new AggregateError(secondary, secondary.map(error => error.message).join("; "));
+  return result;
 }
 
 function savedWebpFiles() {
@@ -61,13 +87,13 @@ function watchFirefoxWebpSave(page) {
 
 async function firefoxSavedWebp(page, watch, name, expected, reset) {
   const label = `Firefox WebP save of ${name}`;
-  let tab;
-  try {
-    tab = await watch.opening;
-  } catch (error) {
-    throw new Error(`${label}: no tab opened for a saved file (${error.message.split("\n")[0]})`);
-  }
-  try {
+  let tab = null;
+  return runWithCleanup(async () => {
+    try {
+      tab = await watch.opening;
+    } catch (error) {
+      throw new Error(`${label}: no tab opened for a saved file (${error.message.split("\n")[0]})`);
+    }
     assert.equal(await tab.opener(), page, `${label}: the file tab belongs to another page`);
     await tab.waitForURL(/^file:/, {timeout: FIREFOX_SAVE_MS});
     const shown = fileURLToPath(tab.url());
@@ -90,10 +116,79 @@ async function firefoxSavedWebp(page, watch, name, expected, reset) {
     assert.ok(bytes.equals(expected), `${label}: saved ${bytes.length} bytes that differ from the ${expected.length}-byte preview`);
     archiveCheckedWebp(added[0]);
     return bytes;
-  } finally {
-    await bounded(tab.close(), CLOSE_MS, `${label}: closing the file tab`);
+  }, [
+    [`closing the file tab for ${name}`, () => tab?.close()],
     // Clear the navigation Firefox leaves pending on the exporting page.
-    await bounded(page.goto(reset), CLOSE_MS, `${label}: reloading the exporting page`);
+    [`reloading the page that exported ${name}`, () => page.goto(reset)],
+  ]);
+}
+
+// Deterministic checks of runWithCleanup and the Firefox WebP helper with fakes.
+async function checkCleanupOrdering() {
+  const saved = downloadsDir;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-cleanup-selftest-"));
+  const savedClose = CLOSE_MS;
+  const savedChecked = checkedWebp;
+  try {
+    downloadsDir = dir;
+    CLOSE_MS = 200;
+    const attempts = [];
+    const fake = (failing, hang) => {
+      const page = {goto: async () => { attempts.push("goto"); if (failing.includes("reload")) throw new Error("reload failed"); }};
+      const tab = {
+        opener: async () => page, waitForURL: async () => {},
+        url: () => require("node:url").pathToFileURL(path.join(dir, "a.webp")).href,
+        close: () => { attempts.push("close"); if (hang) return new Promise(() => {}); if (failing.includes("close")) throw new Error("close failed"); },
+      };
+      return {page, watch: {opening: Promise.resolve(tab), before: []}};
+    };
+    const run = async (bytes, expected, failing, hang = false) => {
+      attempts.length = 0;
+      fs.rmSync(path.join(dir, "checked"), {recursive: true, force: true});
+      fs.writeFileSync(path.join(dir, "a.webp"), bytes);
+      const {page, watch} = fake(failing, hang);
+      try {
+        return {value: await firefoxSavedWebp(page, watch, "a.webp", Buffer.from(expected), "reset"), attempts: [...attempts]};
+      } catch (error) {
+        return {error, attempts: [...attempts]};
+      }
+    };
+    const byteError = /saved 1 bytes that differ from the 1-byte preview/;
+    // A body failure stays primary whatever the cleanup does, and every cleanup still runs.
+    for (const [failing, hang, notes] of [
+      [[], false, []],
+      [["close"], false, [/closing the file tab for a\.webp failed: close failed/]],
+      [["reload"], false, [/reloading the page that exported a\.webp failed: reload failed/]],
+      [["close", "reload"], false, [/close failed/, /reload failed/]],
+      [[], true, [/closing the file tab for a\.webp failed: Timed out after 200 ms/]],
+    ]) {
+      const result = await run("A", "B", failing, hang);
+      assert.ok(result.error instanceof assert.AssertionError, `body failure must stay primary with ${failing} ${hang}`);
+      assert.match(result.error.message, byteError);
+      assert.deepEqual(result.attempts, ["close", "goto"], "every cleanup must be attempted");
+      assert.equal((result.error.cleanupErrors || []).length, notes.length);
+      notes.forEach((note, i) => assert.match(result.error.cleanupErrors[i], note));
+      if (notes.length) assert.match(result.error.stack, /Cleanup after this failure also failed/);
+    }
+    // Only cleanup fails: the passing body does not hide it.
+    const close = await run("A", "A", ["close"]);
+    assert.match(close.error.message, /^Cleanup closing the file tab for a\.webp failed: close failed$/);
+    assert.deepEqual(close.attempts, ["close", "goto"]);
+    const both = await run("A", "A", ["close", "reload"]);
+    assert.ok(both.error instanceof AggregateError);
+    assert.equal(both.error.errors.length, 2);
+    const hung = await run("A", "A", [], true);
+    assert.match(hung.error.message, /Timed out after 200 ms: closing the file tab/);
+    // A clean run still checks strictly and returns the bytes.
+    const ok = await run("A", "A", []);
+    assert.equal(ok.error, undefined);
+    assert.deepEqual(ok.value, Buffer.from("A"));
+    console.log("Cleanup keeps the first failure, reports cleanup-only failures and bounds hung cleanup");
+  } finally {
+    CLOSE_MS = savedClose;
+    checkedWebp = savedChecked;
+    downloadsDir = saved;
+    fs.rmSync(dir, {recursive: true, force: true});
   }
 }
 
@@ -1607,8 +1702,7 @@ async function checkLongExportNames(browser, url) {
     ["e\u0301".repeat(79) + "末尾", "png"],
     ["🌅".repeat(60) + "AB", "webp"],
   ];
-  let failure = null;
-  try {
+  await runWithCleanup(async () => {
     await page.goto(url + "?theme=dark");
     for (const [stem, format] of cases) {
       const ext = format === "jpeg" ? "jpg" : format;
@@ -1649,13 +1743,10 @@ async function checkLongExportNames(browser, url) {
       assert.deepEqual(fs.readFileSync(output), Buffer.from(preview.split(",")[1], "base64"));
       if (!diskOnly) await page.reload();
     }
-  } catch (error) {
-    failure = error;
-    throw error;
-  } finally {
-    await closeBounded(page, "checkLongExportNames: page.close", failure);
-    fs.rmSync(dir, {recursive: true, force: true});
-  }
+  }, [
+    ["checkLongExportNames page.close", () => page.close()],
+    ["checkLongExportNames removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
 }
 
 async function checkMiddleExportNames(browser, url) {
@@ -1665,8 +1756,7 @@ async function checkMiddleExportNames(browser, url) {
   const first = stem("甲");
   const second = stem("乙");
   const names = new Map();
-  let failure = null;
-  try {
+  await runWithCleanup(async () => {
     await context.addInitScript(() => {
       for (const key of ["sessionStorage", "localStorage"]) {
         Object.defineProperty(window, key, {get() { throw new DOMException("Unavailable", "SecurityError"); }});
@@ -1746,13 +1836,10 @@ async function checkMiddleExportNames(browser, url) {
         assert.equal(repeated.name, red.name);
       }
     }
-  } catch (error) {
-    failure = error;
-    throw error;
-  } finally {
-    await closeBounded(context, "checkMiddleExportNames: context.close", failure);
-    fs.rmSync(dir, {recursive: true, force: true});
-  }
+  }, [
+    ["checkMiddleExportNames context.close", () => context.close()],
+    ["checkMiddleExportNames removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
 }
 
 async function checkExportRevision(browser, url) {
@@ -6095,13 +6182,21 @@ async function main() {
   const binary = process.argv[2] || "target/release/pixelpatch";
   const server = spawn(binary, ["serve", "--port", "0"]);
   let browser;
-  try {
+  await runWithCleanup(async () => {
+    await checkCleanupOrdering();
     const [data] = await once(server.stdout, "data");
     const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     const engine = process.argv[3];
     const browserType = engine ? {chromium, firefox, webkit}[engine] : chromium;
     downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-studio-downloads-"));
     browser = await browserType.launch({headless: true, downloadsPath: downloadsDir});
+    // Self-test hooks: make browser.close hang, with or without an earlier failure.
+    const selftest = process.env.PIXELPATCH_STUDIO_SELFTEST;
+    if (selftest) {
+      browser.close = () => new Promise(() => {});
+      if (selftest === "failure-and-hung-close") throw new Error("Self-test primary failure");
+      return;
+    }
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
     await checkQueueDownloadLifecycle(browser, url);
@@ -6152,16 +6247,20 @@ async function main() {
       await checkSourceChange(browser, url, binary, locale);
       await checkCrop(browser, url, binary, locale);
     }
-  } finally {
-    try {
-      if (browser) await bounded(browser.close(), CLOSE_MS, "browser.close");
-    } finally {
-      server.kill();
-      if (downloadsDir) fs.rmSync(downloadsDir, {recursive: true, force: true});
-    }
-  }
+  }, [
+    ["browser.close", () => browser?.close()],
+    ["stopping the PixelPatch server", () => { server.kill(); }],
+    ["removing the downloads folder", () => downloadsDir && fs.rmSync(downloadsDir, {recursive: true, force: true})],
+  ]);
 }
 main().catch(error => {
   console.error(error);
   process.exitCode = 1;
+}).finally(() => {
+  // A hung browser can keep handles open after main settles. Exit within a
+  // bound; Playwright stops the browsers it launched when the process exits.
+  setTimeout(() => {
+    console.error(`Forcing exit ${EXIT_GRACE_MS} ms after the run settled`);
+    process.exit(process.exitCode ?? 1);
+  }, EXIT_GRACE_MS).unref();
 });

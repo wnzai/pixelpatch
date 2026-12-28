@@ -275,8 +275,13 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         errors.append("Site bilingual hero preview feature list is incomplete")
     for rel in ("README.md", "README.zh-CN.md"):
         text = read_text(rel)
-        if "only the current `main` build supports `--local-only`" in text or "仅当前 `main` 构建支持 `--local-only`" in text:
-            errors.append(f"[{rel}] local-only must mention the fixed preview")
+        if "--local-only" in text:
+            declaration = ("fixed preview and current `main` build support `--local-only`"
+                           if rel == "README.md" else "固定预览和当前 `main` 构建支持 `--local-only`")
+            if declaration not in text:
+                errors.append(f"[{rel}] local-only must mention the fixed preview")
+            if "only the current `main` build supports `--local-only`" in text or "仅当前 `main` 构建支持 `--local-only`" in text:
+                errors.append(f"[{rel}] local-only must mention the fixed preview")
 
 
 def check_version_consistency(version: str, errors: list[str]) -> None:

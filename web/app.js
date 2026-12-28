@@ -937,7 +937,7 @@
       const composingKey = e.isComposing || e.keyCode === 229 || composing.has(e.target);
       if (e.target === els.intentInput && e.key === "Enter") composingEnter = composingKey;
       if (composingKey) return;
-      if (e.target.closest(".queue-jump")) return;
+      if (e.target.closest(".queue-jump, .queue-find")) return;
       if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         if (!state.pendingSuggestion) clearSuggestion();
@@ -2712,9 +2712,15 @@
     const feedback = jump.querySelector('[role="status"]');
     feedback.id = root.id + "JumpFeedback";
     position.setAttribute("aria-describedby", feedback.id);
+    const find = root.querySelector(".queue-find");
+    const query = find.querySelector("input");
+    const matchStatus = find.querySelector('[role="status"]');
+    matchStatus.id = root.id + "MatchStatus";
+    query.setAttribute("aria-describedby", matchStatus.id);
     return {
       run, endpoint,
       jump, position, feedback,
+      find, query, matchStatus, matches: null, matchIndex: 0,
       summary: root.querySelector('[role="status"]'),
       selection: root.querySelector(".queue-selection"),
       advance: root.querySelector(".queue-advance"),
@@ -2740,6 +2746,38 @@
     };
   }
 
+  function focusQueueEntry(queue, index) {
+    queue.page = Math.floor(index / BATCH_LIMIT);
+    renderQueuePage(queue);
+    const row = queue.list.children[index % BATCH_LIMIT];
+    const view = row.querySelector(".queue-preview");
+    row.scrollIntoView({ block: "center", inline: "nearest" });
+    view.focus({ preventScroll: true });
+    view.scrollIntoView({ block: "nearest" });
+  }
+
+  function bindQueueInput(field, submit) {
+    field.addEventListener("compositionstart", () => composing.set(field, field.value));
+    field.addEventListener("compositionend", () => composing.delete(field));
+    field.addEventListener("blur", () => composing.delete(field));
+    field.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || composing.has(field)) return;
+      event.preventDefault();
+      if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) submit();
+    });
+  }
+
+  function renderQueueMatches(queue) {
+    const { find, matches, matchIndex, query, matchStatus } = queue;
+    const count = matches?.length || 0;
+    const text = count ? t("Match {0}/{1} · #{2}", matchIndex + 1, count, matches[matchIndex].position)
+      : matches ? t(query.value.trim() ? "No matching files." : "Enter part of a file name.") : "";
+    if (matchStatus.textContent !== text) matchStatus.textContent = text;
+    for (const button of find.querySelectorAll(".queue-match-prev, .queue-match-next")) {
+      button.classList.toggle("hidden", count < 2);
+    }
+  }
+
   function bindQueue(queue, pick, input) {
     pick.addEventListener("click", () => input.click());
     input.addEventListener("change", () => {
@@ -2758,6 +2796,7 @@
       if (queue.details.open !== !!queue.list.childElementCount) renderQueuePage(queue);
     });
     const changePage = (delta, event) => {
+      queue.matches = null;
       queue.page += delta;
       queue.list.scrollTop = 0;
       renderQueuePage(queue);
@@ -2775,28 +2814,41 @@
         field.focus();
         return;
       }
-      queue.page = Math.floor(index / BATCH_LIMIT);
-      renderQueuePage(queue);
-      const row = queue.list.children[index % BATCH_LIMIT];
-      const view = row.querySelector(".queue-preview");
-      row.scrollIntoView({ block: "center", inline: "nearest" });
-      view.focus({ preventScroll: true });
-      view.scrollIntoView({ block: "nearest" });
+      queue.matches = null;
+      focusQueueEntry(queue, index);
     };
     field.addEventListener("input", () => {
       field.removeAttribute("aria-invalid");
       queue.feedback.textContent = "";
     });
-    field.addEventListener("compositionstart", () => composing.set(field, field.value));
-    field.addEventListener("compositionend", () => composing.delete(field));
-    field.addEventListener("blur", () => composing.delete(field));
-    field.addEventListener("keydown", event => {
-      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || composing.has(field)) return;
-      event.preventDefault();
-      if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) jump();
-    });
+    bindQueueInput(field, jump);
     queue.jump.querySelector("button").addEventListener("click", jump);
+    const moveMatch = delta => {
+      const count = queue.matches?.length;
+      if (!count) return;
+      queue.matchIndex = (queue.matchIndex + delta + count) % count;
+      focusQueueEntry(queue, queue.matches[queue.matchIndex].position - 1);
+    };
+    const search = () => {
+      const term = nameKey(queue.query.value.trim());
+      queue.matches = term ? queue.entries.filter(entry => nameKey(entry.file.name).includes(term)) : [];
+      queue.matchIndex = 0;
+      if (queue.matches.length) moveMatch(0);
+      else {
+        renderQueueMatches(queue);
+        queue.query.focus();
+      }
+    };
+    queue.query.addEventListener("input", () => {
+      queue.matches = null;
+      renderQueueMatches(queue);
+    });
+    bindQueueInput(queue.query, search);
+    queue.find.querySelector(".queue-search").addEventListener("click", search);
+    queue.find.querySelector(".queue-match-prev").addEventListener("click", () => moveMatch(-1));
+    queue.find.querySelector(".queue-match-next").addEventListener("click", () => moveMatch(1));
     queue.advance.addEventListener("click", event => {
+      queue.matches = null;
       queue.round++;
       for (const entry of queue.files) entry.status = "finished";
       queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
@@ -3050,6 +3102,9 @@
     }
     queue.page = 0;
     queue.position.value = "";
+    queue.query.value = "";
+    queue.matches = null;
+    renderQueueMatches(queue);
     queue.position.removeAttribute("aria-invalid");
     queue.feedback.textContent = "";
     queue.details.open = false;
@@ -3215,6 +3270,8 @@
     }
     queue.pages.classList.toggle("hidden", queue.entries.length <= BATCH_LIMIT);
     queue.jump.classList.toggle("hidden", queue.entries.length <= BATCH_LIMIT);
+    queue.find.classList.toggle("hidden", queue.entries.length <= BATCH_LIMIT);
+    renderQueueMatches(queue);
     if (queue.position.hasAttribute("aria-invalid")) {
       queue.feedback.textContent = t("Enter a whole number from 1 to {0}.", queue.entries.length);
     }

@@ -1324,18 +1324,18 @@ kbd {
   padding: 6px 0;
 }
 
-.queue-jump, .queue-jump label {
+.queue-jump, .queue-jump label, .queue-find, .queue-find label {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
-.queue-jump {
+.queue-jump, .queue-find {
   padding-bottom: 6px;
 }
 
-.queue-jump input {
+.queue-jump input, .queue-find input {
   width: 6em;
   max-width: 100%;
   min-height: 36px;
@@ -1347,20 +1347,49 @@ kbd {
   border-radius: var(--radius-sm);
 }
 
-.batch-queue .queue-jump button {
+.queue-find label {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.queue-find input {
+  flex: 1 1 4em;
+  min-width: 0;
+}
+
+.batch-queue .queue-jump button, .batch-queue .queue-find button {
   min-height: 36px;
+}
+
+.queue-matches {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-basis: 100%;
+}
+
+.queue-matches [role="status"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.queue-find .queue-match-prev, .queue-find .queue-match-next {
+  font-size: 1.5em;
+  min-width: 36px;
 }
 
 .queue-jump [role="status"] {
   flex-basis: 100%;
 }
 
-.queue-jump [role="status"]:empty {
+.queue-jump [role="status"]:empty, .queue-find [role="status"]:empty {
   display: none;
 }
 
 .queue-jump input:focus-visible,
-.queue-jump button:focus-visible {
+.queue-jump button:focus-visible,
+.queue-find input:focus-visible,
+.queue-find button:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;
 }

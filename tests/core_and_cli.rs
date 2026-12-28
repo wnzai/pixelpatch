@@ -1292,6 +1292,124 @@ fn suggest_cli_supports_positional_and_flag_and_rejects_conflicts() {
 }
 
 #[test]
+fn suggest_local_only_rejects_explicit_ai_options_before_writing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let existing = tmp.path().join("saved.json");
+    std::fs::write(&existing, b"keep").unwrap();
+    for (flag, value) in [
+        ("--ai-url", "http://127.0.0.1:1/v1"),
+        ("--ai-model", "local-mock"),
+        ("--ai-key", "placeholder"),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(tmp.path())
+            .args([
+                "suggest",
+                "grayscale",
+                flag,
+                value,
+                "--local-only",
+                "-o",
+                "saved.json",
+                "--overwrite",
+            ])
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        let diagnostic = String::from_utf8_lossy(&result.stderr);
+        assert!(diagnostic.contains("--local-only") && diagnostic.contains(flag));
+        assert!(result.stdout.is_empty());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"keep");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn suggest_local_only_skips_environment_for_one_invocation() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let app = axum::Router::new().route("/v1/chat/completions", axum::routing::post(move || {
+        let count = count.clone();
+        async move {
+            count.fetch_add(1, Ordering::SeqCst);
+            axum::Json(serde_json::json!({"choices": [{"message": {
+                "content": r#"{"version":1,"name":"Mock","strip_metadata":true,"operations":[{"op":"grayscale"}]}"#
+            }}]}))
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let tmp = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(tmp.path())
+            .env("PIXELPATCH_AI_URL", &url)
+            .env("PIXELPATCH_AI_MODEL", "local-mock")
+            .env_remove("PIXELPATCH_AI_KEY")
+            .arg("suggest")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let prompt = "提亮，压到 500KB 以内";
+    let expected = suggest_recipe_offline(prompt);
+    let json = run(&[prompt, "--local-only", "--json", "-o", "nested/recipe.json"]);
+    assert!(json.status.success());
+    assert_eq!(
+        String::from_utf8(json.stdout).unwrap().trim_end(),
+        serde_json::to_string_pretty(&expected).unwrap()
+    );
+    let path = tmp.path().join("nested/recipe.json");
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(saved, expected.recipe.to_json_pretty().unwrap());
+    let text = run(&["--prompt", prompt, "--local-only"]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.contains("OfflineRules") && text.contains("TargetSize") && !text.contains("Fallback")
+    );
+    let conflict = run(&[
+        prompt,
+        "--local-only",
+        "--ai-url",
+        &url,
+        "-o",
+        "missing/recipe.json",
+    ]);
+    assert!(!conflict.status.success());
+    assert!(!tmp.path().join("missing").exists());
+    let occupied = run(&["grayscale", "--local-only", "-o", "nested/recipe.json"]);
+    assert!(!occupied.status.success());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+    let overwrite = run(&[
+        "grayscale",
+        "--local-only",
+        "-o",
+        "nested/recipe.json",
+        "--overwrite",
+    ]);
+    assert!(overwrite.status.success());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        suggest_recipe_offline("grayscale")
+            .recipe
+            .to_json_pretty()
+            .unwrap()
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let ordinary = run(&[prompt, "--json"]);
+    assert!(ordinary.status.success());
+    let normal: serde_json::Value = serde_json::from_slice(&ordinary.stdout).unwrap();
+    assert_eq!(normal["source"], "open_ai_compatible");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[test]
 fn intent_parser_platform_defaults_units_negations_conflicts_and_dedup_rationale() {
     // 1. Platform default sizes (Known Issue 3) & user overrides
     let xhs = suggest_recipe_offline("小红书封面 3:4");

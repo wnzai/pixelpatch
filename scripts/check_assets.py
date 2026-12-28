@@ -196,6 +196,7 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         errors.append("[site/app.js] expected the tagged Cargo install command")
 
     previews = []
+    local_suggestions = []
     for rel in ("README.md", "README.zh-CN.md"):
         text = read_text(rel)
         if command not in text:
@@ -212,9 +213,23 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         block = re.search(r"```sh\n(.*?)\n```", preview, re.DOTALL)
         code = block[1] if block else ""
         previews.append(code)
-        # The benchmark has its own build. The preview must have exactly one
-        # build and one server, both inside the fresh checkout.
-        if (preview.count("cargo build") != 1 or text.count("./target/release/pixelpatch serve") != 1
+        # Only the separate main checkout can demonstrate the new flag.
+        local = re.search(r"```sh\n(next=\$\(mktemp -d\).*?)\n```", preview, re.DOTALL)
+        local_code = local[1] if local else ""
+        local_suggestions.append(local_code)
+        if "--local-only" in preview:
+            binary = '"$next/target/release/pixelpatch"'
+            steps = [
+                "next=$(mktemp -d) &&",
+                'git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&',
+                'cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&',
+                f"{binary} suggest --help | grep -F -- '--local-only' &&",
+                f'{binary} suggest "提亮" --local-only --json',
+            ]
+            if local_code.splitlines() != steps:
+                errors.append(f"[{rel}] expected an isolated main build and local-only capability check")
+        pinned = preview.replace(local_code, "", 1) if local_code else preview
+        if (pinned.count("cargo build") != 1 or text.count("./target/release/pixelpatch serve") != 1
                 or text.count("git checkout --detach") != 1):
             errors.append(f"[{rel}] use only the pinned preview build and server")
         controls = {
@@ -238,6 +253,8 @@ def check_install_guides(version: str, errors: list[str]) -> None:
             errors.append(f"[{rel}] expected an isolated, pinned main build and capability checks")
     if previews[0] != previews[1]:
         errors.append("README preview commands must match across languages")
+    if len(set(local_suggestions)) > 1:
+        errors.append("README local-only commands must match across languages")
     if bool(previews[0]) != ('"hero.preview"' in site):
         errors.append("Site release notice and README previews disagree")
     if previews[0] and (site.count('"hero.preview"') != 2 or

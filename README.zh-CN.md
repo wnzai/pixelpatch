@@ -154,6 +154,20 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 
 在「本地批处理」中选择示例生成的 `$work/input/a/cover.png`，点击「处理并审计」。处理成功后，结果区应出现「下载本批完整 ZIP」。点击一次后在浏览器中确认下载，解压检查图片、审计 JSON 和联系表。
 
+### 单次建议仅用本地规则
+
+只有当前 `main` 构建支持 `--local-only`。正式版 `v0.5.1` 和上方固定预览均无此选项。可从任意目录执行以下命令，包括固定预览目录。命令会在新的临时目录构建并检查该程序，再运行示例，保留原安装和固定预览。
+
+```sh
+next=$(mktemp -d) &&
+git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+"$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
+"$next/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
+本次调用忽略环境变量 `PIXELPATCH_AI_URL`、`PIXELPATCH_AI_MODEL` 和 `PIXELPATCH_AI_KEY`。也可用 `--prompt` 传入提示词。若同时传入 `--ai-url`、`--ai-model` 或 `--ai-key`，命令会在发起请求或写入文件前退出。后续调用省略该选项即可沿用原配置。`apply --prompt` 始终使用本地规则。工作台开关仅作用于当前页面。
+
 ### 核验已有输出
 
 **终端批处理状态**按相对于源目录的路径列出每张图。第一个标签表示质量审计结果，第二个表示本次交付状态。例如 `[FAIL] [written] a/cover.png` 表示图片已写入，但未通过审计。 `[skipped]` 表示保留已有文件，`[verified]` 表示已有文件的字节核验通过，`[not written]` 表示处理失败。严格模式撤销发布时，受影响的图片标为 `[not published]`。普通终端在 stderr 逐项列出所有处理错误。使用 `--json` 时，完整错误见 stdout 的 `items[].error`。

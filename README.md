@@ -154,6 +154,20 @@ Check that help lists `--verify-existing` and the batch shows `[skipped] a/cover
 
 In **Local Multi-File Batch**, select the generated `$work/input/a/cover.png` and choose **Run & Audit**. After processing succeeds, look for **Download complete batch ZIP** in the results. Click once, check your browser downloads and unpack the ZIP to verify the image, audit JSON and contact sheet.
 
+### Local rules for one suggestion
+
+Only a current `main` build supports `--local-only`. The `v0.5.1` release and the pinned preview above lack this flag. Run the block below from any directory, including the pinned checkout. It builds in a separate temporary directory and checks the new binary before running the example. Your installed binary and pinned checkout stay intact.
+
+```sh
+next=$(mktemp -d) &&
+git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+"$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
+"$next/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
+This call ignores `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL` and `PIXELPATCH_AI_KEY`. You can also pass the text with `--prompt`. Combining `--local-only` with `--ai-url`, `--ai-model` or `--ai-key` stops the command before any request or file write. Later calls without the flag use the usual configuration. `apply --prompt` always uses local rules. The Studio switch affects only the current page.
+
 ### Verify existing exports
 
 **Batch status in the terminal** uses the input path relative to the source directory. The first label is the quality result. The second shows delivery for this run. `[FAIL] [written] a/cover.png` means the file was written and failed an audit check. `[skipped]` keeps an existing file, `[verified]` confirms its bytes matched, and `[not written]` marks a processing failure. A strict batch that rolls back marks affected items `[not published]`. The terminal lists every processing error on stderr. With `--json`, see `items[].error` on stdout.

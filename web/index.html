@@ -722,6 +722,15 @@
           <button type="button" class="btn-secondary">Go</button>
           <span class="batch-warning" role="status"></span>
         </div>
+        <div class="queue-find hidden">
+          <label><span>File name</span><input type="text" autocomplete="off" spellcheck="false" /></label>
+          <button type="button" class="btn-secondary queue-search">Find</button>
+          <div class="queue-matches">
+            <span role="status"></span>
+            <button type="button" class="btn-secondary queue-match-prev hidden" aria-label="Previous match">‹</button>
+            <button type="button" class="btn-secondary queue-match-next hidden" aria-label="Next match">›</button>
+          </div>
+        </div>
         <ol class="queue-list" tabindex="0"></ol>
       </details>
     </div>

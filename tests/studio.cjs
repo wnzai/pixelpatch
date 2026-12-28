@@ -689,13 +689,27 @@ async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme
     const files = Array.from({length: 2000}, (_, i) => ({
       name: `photo-${i + 1}.png`, mimeType: "image/png", buffer: Buffer.from(bytes, "base64"),
     }));
+    files[24].name = files[48].name = "北岸 MiXeD灯塔.png";
+    files[25].name = "Café.png";
+    files[26].name = "Cafe\u0301.png";
+    files[1999].name = "98765.png";
     const history = await el("historyCounter").textContent();
     const draft = await el("recipeJsonArea").inputValue();
     for (const audit of [false, true]) {
       const queue = el(audit ? "auditQueueInfo" : "batchQueueInfo");
+      const other = el(audit ? "batchQueueInfo" : "auditQueueInfo");
+      const otherState = await other.innerText();
       const picker = el(audit ? "auditFilesInput" : "batchFilesInput");
       const run = el(audit ? "runStandaloneAuditBtn" : "runWebBatchBtn");
       const jump = queue.locator(".queue-jump");
+      const find = queue.locator(".queue-find");
+      const query = find.locator("input");
+      const match = find.locator('[role="status"]');
+      const search = async term => {
+        await query.fill(term);
+        if (audit) await find.locator(".queue-search").tap();
+        else await query.press("Enter");
+      };
       const input = jump.locator("input");
       const status = jump.locator('[role="status"]');
       const row = queue.locator(".queue-list li").filter({has: page.locator(".queue-preview:focus")});
@@ -721,7 +735,11 @@ async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme
       };
       await open(files.slice(0, 24));
       assert.ok(await jump.isHidden());
+      assert.ok(await find.isHidden());
       await open(files.slice(0, 25));
+      await search("mIxEd灯");
+      assert.match(await match.innerText(), /1\/1 · #25/);
+      assert.ok(await find.locator(".queue-match-next").isHidden());
       assert.equal(await input.inputValue(), "");
       assert.equal(await jump.locator("label span").innerText(), zh ? "原序号" : "Original #");
       assert.equal(await jump.locator("button").innerText(), zh ? "跳转" : "Go");
@@ -736,6 +754,33 @@ async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme
         assert.ok(await input.evaluate(el => el === document.activeElement));
       }
       await open(files);
+      assert.equal(await query.inputValue(), "");
+      assert.equal(await match.textContent(), "");
+      await search(" ");
+      assert.match(await match.innerText(), zh ? /请输入/ : /Enter part/);
+      await search("not-in-the-queue");
+      assert.match(await match.innerText(), zh ? /没有匹配/ : /No matching/);
+      assert.ok(await query.evaluate(el => el === document.activeElement));
+      await query.fill("mIxEd灯");
+      await query.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionstart")));
+      await query.press("Enter");
+      assert.equal(await match.textContent(), "");
+      await query.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionend")));
+      await query.press("Enter");
+      assert.match(await match.innerText(), /1\/2 · #25/);
+      assert.match(await row.innerText(), /#25 /);
+      await find.locator(".queue-match-next").tap();
+      assert.match(await match.innerText(), /2\/2 · #49/);
+      assert.match(await row.innerText(), /#49 /);
+      await find.locator(".queue-match-prev").press("Enter");
+      assert.match(await row.innerText(), /#25 /);
+      await search("CAFÉ");
+      assert.match(await match.innerText(), /1\/2 · #26/);
+      await find.locator(".queue-match-next").click();
+      assert.match(await match.innerText(), /2\/2 · #27/);
+      await search("98765");
+      assert.match(await match.innerText(), /1\/1 · #2000/);
+      assert.match(await row.innerText(), /#2000 /);
       assert.equal(await status.textContent(), "");
       assert.equal(await input.inputValue(), "");
       await input.fill("1900");
@@ -746,6 +791,7 @@ async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme
       assert.ok(await input.evaluate(el => el === document.activeElement));
       await input.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionend")));
       await go(1900, audit);
+      assert.equal(await match.textContent(), "");
       assert.match(await queue.locator(".queue-page").innerText(), /1897.*1920.*2000/);
       await page.keyboard.press("Enter");
       await el("queuePreview").locator("img").waitFor();
@@ -755,7 +801,8 @@ async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme
       const target = queue.locator(".queue-list li").filter({hasText: "photo-1900.png"});
       await target.locator(".queue-edit").tap();
       assert.match(await target.innerText(), zh ? /已移除/ : /Removed/);
-      await go(1900);
+      await search("photo-1900");
+      assert.match(await row.innerText(), zh ? /已移除/ : /Removed/);
       await target.locator(".queue-edit").press("Enter");
       assert.match(await target.innerText(), zh ? /候补/ : /Waiting/);
       await go(2000);
@@ -765,7 +812,8 @@ async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme
       const data = await (await result).json();
       await queue.locator(".queue-advance").waitFor();
       const count = requests.length;
-      await go(1900);
+      await page.context().setOffline(true);
+      await search("photo-1900");
       await target.locator(".queue-edit").click();
       await target.locator(".queue-edit").click();
       await go(1);
@@ -789,11 +837,21 @@ with zipfile.ZipFile(sys.argv[1]) as z:
       }
       await queue.locator(".queue-advance").click();
       await queue.locator("summary").click();
-      await go(1);
+      await search("photo-1.png");
       assert.equal(await row.locator(".queue-edit").count(), 0);
-      await go(25);
+      await search("灯塔");
       assert.match(await row.innerText(), zh ? /本批待处理/ : /Queued/);
       assert.equal(requests.length, count);
+      await page.context().setOffline(false);
+      const next = page.waitForResponse("**/api/" + (audit ? "audit" : "batch"));
+      await run.click();
+      const continued = await (await next).json();
+      await queue.locator(".queue-advance").waitFor();
+      assert.equal(continued.items[0].filename, files[24].name);
+      await search("灯塔");
+      assert.match(await match.innerText(), /1\/2 · #25/);
+      assert.equal(await other.innerText(), otherState);
+      assert.equal(requests.length, count + 1);
     }
     assert.equal(await el("historyCounter").textContent(), history);
     assert.equal(await el("recipeJsonArea").inputValue(), draft);

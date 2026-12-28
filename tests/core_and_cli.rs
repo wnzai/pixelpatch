@@ -8,6 +8,7 @@ use pixelpatch::audit::{
 };
 use pixelpatch::batch::{BatchOptions, run_batch};
 use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use pixelpatch::error::PixelPatchError;
 use pixelpatch::export_pack::{
     find_export_template, render_export_pack, render_export_pack_with_audit,
 };
@@ -1060,17 +1061,7 @@ fn exif_orientation_all_eight_transformations_have_independent_pixel_guards() {
         assert_eq!(actual.dimensions(), (ow, oh), "orientation {orientation}");
         for oy in [0, oh / 3, oh.saturating_sub(1)] {
             for ox in [0, ow / 3, ow.saturating_sub(1)] {
-                let (sx, sy) = match orientation {
-                    1 => (ox, oy),
-                    2 => (w - 1 - ox, oy),
-                    3 => (w - 1 - ox, h - 1 - oy),
-                    4 => (ox, h - 1 - oy),
-                    5 => (oy, ox),
-                    6 => (oy, h - 1 - ox),
-                    7 => (w - 1 - oy, h - 1 - ox),
-                    8 => (w - 1 - oy, ox),
-                    _ => unreachable!(),
-                };
+                let (sx, sy) = oriented_source_pixel(orientation, (w, h), ox, oy);
                 let expected = decoded.get_pixel(sx, sy);
                 let got = actual.get_pixel(ox, oy);
                 assert_eq!(expected, got, "orientation {orientation} at {ox},{oy}");
@@ -1083,40 +1074,77 @@ fn exif_orientation_all_eight_transformations_have_independent_pixel_guards() {
     }
 }
 
+/// Source pixel shown at upright position (ox, oy) for an EXIF orientation of a w x h image.
+fn oriented_source_pixel(orientation: u16, (w, h): (u32, u32), ox: u32, oy: u32) -> (u32, u32) {
+    match orientation {
+        1 => (ox, oy),
+        2 => (w - 1 - ox, oy),
+        3 => (w - 1 - ox, h - 1 - oy),
+        4 => (ox, h - 1 - oy),
+        5 => (oy, ox),
+        6 => (oy, h - 1 - ox),
+        7 => (w - 1 - oy, h - 1 - ox),
+        8 => (w - 1 - oy, ox),
+        _ => unreachable!(),
+    }
+}
+
 #[test]
 fn exif_orientation_edge_crops_accept_exact_bounds_and_reject_one_pixel_overflow() {
     let fixture = include_bytes!("fixtures/synthetic-gps.jpg");
-    for orientation in 1..=8u16 {
-        let oriented = jpeg_with_orientation(fixture, orientation);
-        let recipe = Recipe::new(
+    let (decoded, _) = pixelpatch::ops::decode_image(fixture).unwrap();
+    let (w, h) = decoded.dimensions();
+    assert_eq!((w, h), (121, 77));
+    let (cw, ch) = (40, 30);
+    let crop = |x, y| {
+        Recipe::new(
             "edge crop",
             vec![Operation::Crop {
-                x: 37,
-                y: 91,
-                width: 40,
-                height: 30,
+                x,
+                y,
+                width: cw,
+                height: ch,
             }],
-        );
-        let result = process_bytes(&oriented, &recipe, EncodeOptions::default());
-        if matches!(orientation, 5 | 7) {
-            assert!(
-                result.is_ok(),
-                "orientation {orientation}: {:?}",
-                result.err()
-            );
+        )
+    };
+    for orientation in 1..=8u16 {
+        let oriented = jpeg_with_orientation(fixture, orientation);
+        let (ow, oh) = if orientation >= 5 { (h, w) } else { (w, h) };
+        // The bottom-right corner, away from the origin, of the upright image.
+        let (x, y) = (ow - cw, oh - ch);
+        let result = process_bytes(&oriented, &crop(x, y), EncodeOptions::default())
+            .unwrap_or_else(|e| panic!("orientation {orientation} crop {x},{y}: {e}"));
+        let (actual, _) = pixelpatch::ops::decode_image(&result.encoded).unwrap();
+        assert_eq!(actual.dimensions(), (cw, ch), "orientation {orientation}");
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let (sx, sy) = oriented_source_pixel(orientation, (w, h), x + cx, y + cy);
+                assert_eq!(
+                    actual.get_pixel(cx, cy),
+                    decoded.get_pixel(sx, sy),
+                    "orientation {orientation} at crop pixel {cx},{cy}"
+                );
+            }
         }
-        let bad = Recipe::new(
-            "overflow",
-            vec![Operation::Crop {
-                x: 38,
-                y: 91,
-                width: 40,
-                height: 30,
-            }],
-        );
-        let bad_result = process_bytes(&oriented, &bad, EncodeOptions::default());
-        if matches!(orientation, 5 | 7) {
-            assert!(bad_result.is_err(), "orientation {orientation}");
+        for (bx, by) in [(x + 1, y), (x, y + 1)] {
+            match process_bytes(&oriented, &crop(bx, by), EncodeOptions::default()) {
+                Err(PixelPatchError::InvalidCrop {
+                    x: ex,
+                    y: ey,
+                    width,
+                    height,
+                    img_width,
+                    img_height,
+                }) => assert_eq!(
+                    (ex, ey, width, height, img_width, img_height),
+                    (bx, by, cw, ch, ow, oh),
+                    "orientation {orientation}"
+                ),
+                other => panic!(
+                    "orientation {orientation} crop {bx},{by} must fail as an invalid crop, got {:?}",
+                    other.map(|r| r.encoded.len())
+                ),
+            }
         }
     }
 }

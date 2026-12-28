@@ -6318,13 +6318,16 @@ async function checkRecipeToast(browser, url, binary) {
       const toast = document.querySelector("#toast");
       const box = toast.getBoundingClientRect();
       const controls = [document.querySelector(trigger), document.activeElement,
-        ...document.querySelectorAll(".topbar button, .topbar input, .topbar select")];
+        ...document.querySelectorAll(".topbar button, .topbar input, .topbar select"),
+        ...document.querySelectorAll("#loadRecipeFileBtn, #saveRecipeFileBtn, #copyJsonBtn, " +
+          "#applyJsonBtn, .recipe-id summary, #saveRecipeIdBtn")];
       return {
         visible: box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= innerWidth &&
           box.top >= 0 && box.bottom <= innerHeight,
         covered: controls.filter(el => {
           if (el === document.body || !el.getClientRects().length) return false;
           const r = el.getBoundingClientRect();
+          if (r.bottom <= 0 || r.top >= innerHeight) return false;
           return box.left < r.right + 4 && box.right > r.left - 4 &&
             box.top < r.bottom + 4 && box.bottom > r.top - 4;
         }).map(el => el.id),
@@ -6347,12 +6350,22 @@ async function checkRecipeToast(browser, url, binary) {
       await page.waitForFunction(stem => document.querySelector("#sourceFilename").textContent === stem, name);
       // A source change can keep the unfinished draft in the editor.
       applied ??= await page.inputValue("#recipeJsonArea");
-      await page.fill("#recipeJsonArea", "{unfinished");
+      if (width === 365) await page.fill("#recipeJsonArea", "{unfinished");
       if (width === 365) await page.press("#studioThemeBtn", "Enter");
       await page.press(".recipe-id summary", "Enter");
       for (const selector of ["#saveRecipeFileBtn", "#saveRecipeIdBtn"]) {
         const button = page.locator(selector);
-        await button.evaluate(el => el.scrollIntoView({block: "center"}));
+        if (width === 320) {
+          // Stay at the end of History. Centering the trigger hides its neighbour.
+          await scrollToEdge(await page.evaluate(() => document.documentElement.scrollHeight));
+          for (const id of ["#saveRecipeFileBtn", "#saveRecipeIdBtn"]) {
+            const bounds = await page.locator(id).boundingBox();
+            const center = bounds.y + bounds.height / 2;
+            assert.ok(center > 0 && center < 568, id);
+          }
+        } else {
+          await button.evaluate(el => el.scrollIntoView({block: "center"}));
+        }
         // Simulate a rejected link click once, then retry through the same control.
         if (width === 365) {
           const before = await page.textContent("#activityLog");

@@ -387,23 +387,33 @@
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
     const essential = visibleRects([toast.trigger, document.activeElement, ...downloadTips]);
-    // Returning from History can bring the whole toolbar under the notice.
-    if (toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn) {
-      essential.push(...visibleRects([...document.querySelectorAll(".topbar button, .topbar input, .topbar select")]));
-    }
     const isPack = toast.owner === state.pack?.data;
-    const protectedAreas = isPack ? [...essential, ...visibleRects([
-      els.dropStage.querySelector(".stage-toolbar"),
-      document.getElementById("packAuditBar"),
-    ])] : essential;
-    const controls = isPack ? [...protectedAreas, ...visibleRects(
-      [...els.surfaceBatch.querySelectorAll("button, input, select, summary")]
-    )] : essential;
+    let protectedAreas = essential;
+    let controls = essential;
+    const isRecipe = toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn;
+    if (isRecipe) {
+      // Touch can leave focus elsewhere. Keep both saves clear in History
+      // and the toolbar clear when scrolling back to the top.
+      protectedAreas = [...essential, ...visibleRects([
+        els.saveRecipeFileBtn, els.saveRecipeIdBtn,
+        ...document.querySelectorAll(".topbar button, .topbar input, .topbar select"),
+      ])];
+      const section = toast.trigger.closest(".panel-section");
+      controls = [...protectedAreas, ...visibleRects([...section.querySelectorAll("button, summary")])];
+    } else if (isPack) {
+      protectedAreas = [...essential, ...visibleRects([
+        els.dropStage.querySelector(".stage-toolbar"),
+        document.getElementById("packAuditBar"),
+      ])];
+      controls = [...protectedAreas, ...visibleRects(
+        [...els.surfaceBatch.querySelectorAll("button, input, select, summary")]
+      )];
+    }
     const content = isPack ? [...controls, ...visibleRects([
       els.exportTemplateSummary,
       ...els.packVariantList.children,
       els.packSheetImg,
-    ])] : essential;
+    ])] : controls;
     const candidates = [preferred, top, bottom - box.height];
     for (const rect of content) {
       candidates.push(rect.bottom + gap, rect.top - gap - box.height);
@@ -416,7 +426,9 @@
     const findPosition = obstacles => candidates.find(pos => pos >= top && pos + box.height <= bottom &&
       obstacles.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap));
     const y = findPosition(content) ?? findPosition(controls) ?? findPosition(protectedAreas)
-      ?? findPosition(essential) ?? preferred;
+      ?? findPosition(essential)
+      // If the focused element fills a short viewport, still spare the actual save control.
+      ?? (isRecipe ? findPosition(visibleRects([toast.trigger])) : undefined) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;
     if (toast.x !== dx || toast.y !== dy) {

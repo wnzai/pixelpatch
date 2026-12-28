@@ -663,7 +663,11 @@
                   <button type="button" class="btn-ghost hidden" id="clearTabDraft">Clear draft</button>
                 </div>
               </div>
-              <textarea id="recipeJsonArea" spellcheck="false" aria-label="Recipe JSON"></textarea>
+              <textarea id="recipeJsonArea" spellcheck="false" aria-label="Recipe JSON" aria-describedby="editorDiffers"></textarea>
+              <div class="editor-differs hidden" id="editorDiffers">
+                <span role="status"></span>
+                <button type="button" class="btn-ghost btn-sm" id="saveEditorTextBtn">Save editor text (.txt)</button>
+              </div>
               <div class="json-actions">
                 <button type="button" class="btn-secondary btn-sm" id="applyJsonBtn">Validate &amp; Apply JSON</button>
                 <button type="button" class="btn-ghost btn-sm hidden" id="restoreRecipeBtn">Restore previous recipe</button>

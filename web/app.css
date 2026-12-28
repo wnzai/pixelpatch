@@ -2105,6 +2105,28 @@ kbd {
   resize: vertical;
 }
 
+.editor-differs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-inline-start: 3px solid var(--accent);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: 12px;
+}
+
+.editor-differs span {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.editor-differs button {
+  min-height: 44px;
+}
+
 .json-actions {
   display: flex;
   flex-wrap: wrap;

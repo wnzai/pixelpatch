@@ -127,6 +127,8 @@
     clearTabDraft: document.getElementById("clearTabDraft"),
     restoreRecipeBtn: document.getElementById("restoreRecipeBtn"),
     savedDrafts: document.getElementById("savedDrafts"),
+    editorDiffers: document.getElementById("editorDiffers"),
+    saveEditorTextBtn: document.getElementById("saveEditorTextBtn"),
     applyJsonBtn: document.getElementById("applyJsonBtn"),
     copyJsonBtn: document.getElementById("copyJsonBtn"),
     loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
@@ -303,6 +305,7 @@
     renderBatchItems();
     renderStandaloneAudit();
     renderDownloadHelp();
+    renderEditorDiffers();
     if (state.lastReport) renderReport(state.lastReport);
     if (state.pendingSuggestion) renderSuggestion();
     if (state.error) els.errorBannerText.textContent = state.error();
@@ -952,6 +955,7 @@
           field.value = previous;
         }
         if (event.type === "compositionend" && field === els.recipeJsonArea) saveTabDraft();
+        if (field === els.recipeJsonArea) renderEditorDiffers();
         if (field === els.intentInput) checkSuggestionPrompt();
       };
       field.addEventListener("compositionend", finishComposition);
@@ -1089,7 +1093,9 @@
     els.recipeJsonArea.addEventListener("input", event => {
       state.importSeq++;
       if (!event.isComposing) saveTabDraft();
+      renderEditorDiffers();
     });
+    els.saveEditorTextBtn.addEventListener("click", saveEditorText);
     els.enableTabDraft.addEventListener("click", () => {
       tabDraft.enabled = true;
       saveTabDraft();
@@ -1114,6 +1120,8 @@
       }
     });
 
+    // Save .json and Copy keep using the applied recipe. When the editor holds
+    // other text, a separate control saves that text verbatim as plain text.
     els.saveRecipeFileBtn.addEventListener("click", () => {
       const filename = `${state.sourceName}-recipe.json`;
       downloadJson(state.recipe, filename);
@@ -2130,6 +2138,7 @@
     if (!tabDraft.enabled && tabDraft.pending === null) state.editorText = text;
     els.recipeJsonArea.value = text;
     saveTabDraft();
+    renderEditorDiffers();
     els.recipeJsonArea.focus();
     showToast(state.savedDrafts.length
       ? message("Loaded into the editor. Your edits are saved under Restore draft.")
@@ -2138,12 +2147,40 @@
 
   // An emptied editor is kept like any other edit. At load, callers pass
   // preserve=false, and saveDraft skips text equal to the last synced JSON.
+  // Shown only while the editor differs from the applied recipe, so the
+  // default layout stays unchanged. Text stays local and is never applied.
+  function renderEditorDiffers() {
+    const text = composing.get(els.recipeJsonArea) ?? els.recipeJsonArea.value;
+    // Compare with the applied recipe itself. A restored draft can become the
+    // draft baseline (state.editorText) without being applied.
+    const differs = text !== JSON.stringify(state.recipe, null, 2);
+    els.editorDiffers.classList.toggle("hidden", !differs);
+    const status = els.editorDiffers.querySelector("span");
+    const note = differs ? t("Editor text is not applied. Save .json and Copy use the applied recipe.") : "";
+    if (status.textContent !== note) status.textContent = note;
+    els.saveEditorTextBtn.textContent = t("Save editor text (.txt)");
+  }
+
+  let editorTextNumber = 0;
+
+  function saveEditorText() {
+    // Use the confirmed text, never an unconfirmed IME candidate.
+    const text = composing.get(els.recipeJsonArea) ?? els.recipeJsonArea.value;
+    // Keep long names within browser byte limits, like image exports.
+    const filename = imageDownloadName(batchDownloadStem(state.sourceFilename || "pixelpatch"),
+      `-editor-text-${pageExportId}-${++editorTextNumber}`, "txt");
+    requestDownload(new Blob([text], { type: "text/plain;charset=utf-8" }), filename, els.saveEditorTextBtn);
+    showDownloadRequest(filename, null, els.saveEditorTextBtn);
+    logActivity(message("Download requested for {0}", filename));
+  }
+
   function syncJson(preserve = true) {
     if (preserve && saveDraft()) {
       logActivity(message("Kept your unapplied JSON as Restore draft {0}", state.savedDrafts.length));
     }
     state.editorText = els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
     saveTabDraft();
+    renderEditorDiffers();
   }
 
   function formatOpLabel(op) {

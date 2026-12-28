@@ -205,25 +205,25 @@
                 <div class="empty-actions">
                   <button type="button" class="btn-primary" id="emptyOpenBtn">Choose Photo</button>
                   <button type="button" class="btn-secondary" id="emptySampleBtn">Load Studio Sample</button>
-                  <button type="button" class="btn-ghost" id="emptyBatchBtn">Export Pack &amp; Audit →</button>
+                  <button type="button" class="btn-ghost" id="emptyBatchBtn" aria-describedby="emptyBatchHint">Export Pack &amp; Audit →</button>
                 </div>
 
                 <div class="empty-pillars" aria-label="Core studio workflows">
+                  <div class="empty-pillar" id="emptyBatchHint">
+                    <strong>Complete batch ZIP</strong>
+                    <span>Successful images, audit JSON and contact sheet if available. 64 MiB total.</span>
+                  </div>
+                  <div class="empty-pillar">
+                    <strong>Single-image export packs</strong>
+                    <span>Multi-size e-commerce &amp; social sets</span>
+                  </div>
                   <div class="empty-pillar">
                     <strong>Recipe History</strong>
                     <span>Undo/redo &amp; JSON import/export</span>
                   </div>
                   <div class="empty-pillar">
-                    <strong>Export Packs</strong>
-                    <span>Multi-size e-commerce &amp; social sets</span>
-                  </div>
-                  <div class="empty-pillar">
                     <strong>Quality Audit Gates</strong>
                     <span>Upscale, byte budget &amp; EXIF checks</span>
-                  </div>
-                  <div class="empty-pillar">
-                    <strong>Zero Uploads</strong>
-                    <span>127.0.0.1 memory · Contact sheets</span>
                   </div>
                 </div>
 
@@ -354,11 +354,15 @@
                 <div>
                   <div class="card-kicker">FOLDER / MULTI-FILE</div>
                   <h2>Local Multi-File Batch</h2>
-                  <p>Apply the current recipe to up to 24 local files in one pass, inspect byte savings + quality audit findings, and export a contact sheet.</p>
+                  <p id="batchHint">
+                    <span>Up to 24 files per run.</span>
+                    <strong>Complete batch ZIP</strong> ·
+                    <span>Successful images, audit JSON and contact sheet if available. 64 MiB total.</span>
+                  </p>
                 </div>
                 <div class="batch-controls">
                   <input type="file" id="batchFilesInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" multiple hidden />
-                  <button type="button" class="btn-secondary" id="pickBatchFilesBtn">Select Files</button>
+                  <button type="button" class="btn-secondary" id="pickBatchFilesBtn" aria-describedby="batchHint">Select Files</button>
                   <button type="button" class="btn-primary" id="runWebBatchBtn" disabled>Run &amp; Audit</button>
                 </div>
               </div>

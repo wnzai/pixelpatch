@@ -107,3 +107,29 @@ class PreviewWebsiteCopy(unittest.TestCase):
         with patch.object(check_assets, "read_text", fixture):
             check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
         self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)
+
+    def test_reuse_command_is_required_and_positive_declaration_is_checked(self):
+        read = check_assets.read_text
+        for guide, phrase in (("README.md", "fixed preview and current `main` build support `--local-only`"),
+                              ("README.zh-CN.md", "固定预览和当前 `main` 构建支持 `--local-only`")):
+            def fixture(path, guide=guide):
+                text = read(path)
+                if path == guide:
+                    return text.replace('"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json', "", 1)
+                return text
+            errors = []
+            with patch.object(check_assets, "read_text", fixture):
+                check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+            self.assertTrue(any(f"[{guide}] expected fixed-preview binary reuse command" in e for e in errors), errors)
+
+    def test_positive_local_only_declaration_must_mention_fixed_preview(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "README.md":
+                return text.replace("fixed preview and current `main` build support `--local-only`", "Only `main` supports `--local-only`", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)

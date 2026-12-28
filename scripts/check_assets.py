@@ -215,6 +215,14 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         local = re.search(r"```sh\n(next=\$\(mktemp -d\).*?)\n```", preview, re.DOTALL)
         local_code = local[1] if local else ""
         local_suggestions.append(local_code)
+        reuse = re.search(r"(?:If you already ran|如果已执行).*?```sh\n(\"\$work/source/target/release/pixelpatch\" suggest .*?)\n```", preview, re.DOTALL)
+        reuse_code = reuse[1] if reuse else ""
+        reuse_expected = '\"$work/source/target/release/pixelpatch\" suggest \"提亮\" --local-only --json'
+        if reuse_code != reuse_expected:
+            errors.append(f"[{rel}] expected fixed-preview binary reuse command")
+        if ("Only choose the isolated path below" not in preview and
+                "只有尚未构建固定预览" not in preview):
+            errors.append(f"[{rel}] expected guidance before isolated local-only path")
         if "--local-only" in preview:
             binary = '"$next/target/release/pixelpatch"'
             steps = [

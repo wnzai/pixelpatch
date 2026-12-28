@@ -164,6 +164,8 @@ If you already ran the fixed-preview block above and kept `$work`, reuse its iso
 "$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json
 ```
 
+Only choose the isolated path below when the preview binary has not been built or the original terminal has been closed.
+
 ```sh
 next=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&

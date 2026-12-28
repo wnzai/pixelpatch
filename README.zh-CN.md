@@ -164,6 +164,8 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 "$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json
 ```
 
+只有尚未构建固定预览，或已关闭原终端时，才选择下面的独立路径。
+
 ```sh
 next=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&

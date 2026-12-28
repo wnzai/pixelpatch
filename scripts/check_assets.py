@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # Verified by running both preview guides. See RELEASING.md before changing this.
-VERIFIED_PREVIEW_REVISION = "b9ae342713e7b10670b255ad4f5e285a08f7e30a"
+VERIFIED_PREVIEW_REVISION = "311b25bd11c20f2c4f0469eabd05033815e430d5"
 
 
 def read_text(rel: str) -> str:
@@ -212,8 +212,20 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         block = re.search(r"```sh\n(.*?)\n```", preview, re.DOTALL)
         code = block[1] if block else ""
         previews.append(code)
+        # The benchmark has its own build. The preview must have exactly one
+        # build and one server, both inside the fresh checkout.
+        if (preview.count("cargo build") != 1 or text.count("./target/release/pixelpatch serve") != 1
+                or text.count("git checkout --detach") != 1):
+            errors.append(f"[{rel}] use only the pinned preview build and server")
+        controls = {
+            "README.md": ("Local Multi-File Batch", "Run & Audit", "Download complete batch ZIP"),
+            "README.zh-CN.md": ("本地批处理", "处理并审计", "下载本批完整 ZIP"),
+        }[rel]
+        if not all(control in preview for control in controls) or "$work/input/a/cover.png" not in preview:
+            errors.append(f"[{rel}] expected a Studio batch check for the complete ZIP")
         steps = (
-            "mktemp -d", "cargo build --release --locked",
+            "work=$(mktemp -d)", 'git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source"',
+            'cd "$work/source"', "cargo build --release --locked --target-dir target",
             "./target/release/pixelpatch batch --help", "grep -F -- '--verify-existing'",
             './target/release/pixelpatch batch -i "$work/input" -o "$work/out" --recursive',
             "grep -F -- '[skipped] a/cover.png'", "grep -F -- '[written] b/cover.png'",

@@ -8,15 +8,19 @@ from scripts import check_assets
 
 class PreviewRevision(unittest.TestCase):
     guides = ("README.md", "README.zh-CN.md")
-    old = "a3ee8bd22a11a82e562ae89c75ed2070e9fac42c"
+    old = "b9ae342713e7b10670b255ad4f5e285a08f7e30a"
 
-    def check(self, replacements):
+    def check(self, replacements, edits=None):
         read = check_assets.read_text
 
         def fixture(path):
             text = read(path)
             if path in replacements:
                 return text.replace(check_assets.VERIFIED_PREVIEW_REVISION, replacements[path])
+            if edits and path in edits:
+                before, after = edits[path]
+                self.assertIn(before, text)
+                return text.replace(before, after, 1)
             return text
 
         errors = []
@@ -26,6 +30,26 @@ class PreviewRevision(unittest.TestCase):
 
     def test_verified_revision(self):
         self.assertEqual(self.check({}), [])
+
+    def test_reject_old_checkout_instructions(self):
+        for guide, anchor in zip(self.guides, ("In the pinned preview above", "在上方固定预览中")):
+            with self.subTest(guide=guide):
+                stale = "`cargo build --release --locked` and `./target/release/pixelpatch serve --port 0`"
+                errors = self.check({}, {guide: (anchor, stale)})
+                self.assertIn(f"[{guide}] use only the pinned preview build and server", errors)
+
+    def test_reject_missing_batch_check(self):
+        for guide, action in zip(self.guides, ("Run & Audit", "处理并审计")):
+            with self.subTest(guide=guide):
+                errors = self.check({}, {guide: (action, "")})
+                self.assertIn(f"[{guide}] expected a Studio batch check for the complete ZIP", errors)
+
+    def test_reject_second_preview_build(self):
+        extra = "\n```sh\ncargo build --release --locked\n```"
+        end = "./target/release/pixelpatch serve --port 0\n```"
+        for guide in self.guides:
+            errors = self.check({}, {guide: (end, end + extra)})
+            self.assertIn(f"[{guide}] use only the pinned preview build and server", errors)
 
     def test_both_guides_reject_unverified_revisions(self):
         for revision in (self.old, "f" * 40):

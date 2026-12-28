@@ -70,7 +70,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 
 ### 1. Install
 
-The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [unreleased features](#try-unreleased-features-from-main) separately.
+The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [unreleased features](#try-unreleased-features-from-main), including the complete batch ZIP, separately.
 
 **macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
@@ -129,15 +129,15 @@ During recipe recovery, Studio keeps numbered drafts in memory until you leave t
 
 ## Try unreleased features from main
 
-These features are available in the main source build. Both the release and this commit report `0.5.1`. Check the command help and Studio controls to distinguish them.
+The `v0.5.1` release and the pinned preview below both report `0.5.1`. The release lacks **Download complete batch ZIP**. An older preview can support `--verify-existing` and still lack this button. Run a batch in Studio to check.
 
-On macOS or Linux, use Git and Rust 1.88+ to build this pinned main commit in a new temporary directory. Run the binary there to keep your installed copy intact.
+On macOS or Linux, install Git and Rust 1.88+ and run the entire block below from any directory. If you are in an older preview directory, stop its server with Ctrl+C first. Each run checks out the pinned commit in a new temporary directory and runs its binary, keeping your installation and old preview intact. After you stop the server, your shell stays in the new source directory.
 
 ```sh
 work=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
 cd "$work/source" &&
-git checkout --detach b9ae342713e7b10670b255ad4f5e285a08f7e30a &&
+git checkout --detach 311b25bd11c20f2c4f0469eabd05033815e430d5 &&
 cargo build --release --locked --target-dir target &&
 ./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
 mkdir -p "$work/input/a" "$work/input/b" "$work/out/a" &&
@@ -151,6 +151,8 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 ```
 
 Check that help lists `--verify-existing` and the batch shows `[skipped] a/cover.png` and `[written] b/cover.png`. The example copies the same sample into both input folders and pre-fills only the first output. Then open the address printed by Studio. Look for **Enable tab drafts** in History. In Standalone File Audit, select a file and run the audit to see **Audit JSON with positions**.
+
+In **Local Multi-File Batch**, select the generated `$work/input/a/cover.png` and choose **Run & Audit**. After processing succeeds, look for **Download complete batch ZIP** in the results. Click once, check your browser downloads and unpack the ZIP to verify the image, audit JSON and contact sheet.
 
 ### Verify existing exports
 
@@ -178,7 +180,7 @@ In **Standalone File Audit**, **Download Audit JSON** saves the standard report.
 
 Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. The image ZIP excludes those files, waiting files, the contact sheet and audit JSON.
 
-The current source tree adds **Download complete batch ZIP**. This option is absent from v0.5.1 and the pinned preview above. Build the current checkout with `cargo build --release --locked` and run `./target/release/pixelpatch serve --port 0` to try it. One click requests those images, the audit JSON and the contact sheet when available. If every image failed, the complete ZIP contains only the audit JSON. Its 64 MiB limit includes all entries, names and ZIP headers. Above that limit, use the image ZIPs or individual downloads and request the report and any contact sheet separately.
+In the pinned preview above, choose **Download complete batch ZIP** to request those images, the audit JSON and the contact sheet when available in one archive. If every image failed, the complete ZIP contains only the audit JSON. Its 64 MiB limit includes all entries, names and ZIP headers. Above that limit, use the image ZIPs or individual downloads and request the report and any contact sheet separately.
 
 Each image ZIP holds up to 64 MiB of image data. For larger batches, Studio groups images in their original order and shows each archive's number, image count and range of selection positions. Click each ZIP you need separately. Each archive opens independently. Studio lists images larger than 64 MiB for individual download and packs the remaining images. The image ZIP button is disabled when no image qualifies.
 

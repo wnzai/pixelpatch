@@ -980,6 +980,31 @@ async function checkEditorDraftsBeforeSync(browser, url, binary, locale, theme, 
       await el("clearTabDraft").click();
       assert.equal(await page.evaluate(() => sessionStorage.length), 0);
     }
+    // With tab drafts on, clearing the synced JSON and pressing Reset keeps
+    // the empty text as a draft, as do whitespace and partial text.
+    for (const raw of ["", "  \n", '{"draft":']) {
+      await page.reload();
+      await history();
+      await el("enableTabDraft").click();
+      const before = await drafts.count();
+      await editor.fill(raw);
+      await el("resetRecipeBtn").click();
+      assert.equal(await drafts.count(), before + 1, `Reset keeps ${JSON.stringify(raw)}`);
+      await restore(raw);
+      await el("clearTabDraft").click();
+      assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    }
+    // Without tab drafts, an emptied editor is kept too; an unchanged one is not.
+    await page.reload();
+    await history();
+    await editor.fill("");
+    await el("resetRecipeBtn").click();
+    assert.equal(await drafts.count(), 1, "Reset keeps an emptied editor");
+    await restore("");
+    await page.reload();
+    await history();
+    await el("resetRecipeBtn").click();
+    assert.equal(await drafts.count(), 0, "Reset on unchanged synced JSON adds no draft");
     await page.reload();
     await history();
     assert.ok(await el("enableTabDraft").isVisible(), "tab drafts stay off");

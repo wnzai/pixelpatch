@@ -2136,10 +2136,10 @@
       : message("Recipe loaded into the editor. Apply it to update the preview."));
   }
 
+  // An emptied editor is kept like any other edit. At load, callers pass
+  // preserve=false, and saveDraft skips text equal to the last synced JSON.
   function syncJson(preserve = true) {
-    // An editor the user never typed into is empty; that is not a draft.
-    const typed = els.recipeJsonArea.value !== "" || composing.has(els.recipeJsonArea);
-    if (preserve && typed && saveDraft()) {
+    if (preserve && saveDraft()) {
       logActivity(message("Kept your unapplied JSON as Restore draft {0}", state.savedDrafts.length));
     }
     state.editorText = els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);

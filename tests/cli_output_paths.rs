@@ -219,6 +219,57 @@ fn interrupted_reservations_are_private_but_user_hidden_directories_are_scanned(
 }
 
 #[test]
+fn recovery_advice_distinguishes_residual_transactions_and_occupied_targets() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let dir = root.join("src/.pixelpatch-ABC123");
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("pixelpatch-transaction-v1"),
+        b"preparingpublishing",
+    )
+    .unwrap();
+    let before = snapshot(root);
+    let result = run(root, "batch -i src -o out --json");
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    let error = String::from_utf8(result.stderr).unwrap();
+    for phrase in [
+        "unsafe source: active or partially published transaction",
+        "Wait for all writers to exit",
+        "Retry only failed items if all writers exited normally",
+        "no transaction remains",
+        "verified the originals and targets",
+        "Otherwise stop and preserve",
+        "only after confirming an interruption and verifying trusted backups",
+        "old/ may be absent or empty",
+    ] {
+        assert!(error.contains(phrase), "{error}");
+    }
+    assert!(!error.contains("move the recovery directory"));
+    assert_eq!(snapshot(root), before);
+
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::write(root.join("occupied.png"), b"existing bytes").unwrap();
+    let before = snapshot(root);
+    let result = run(root, "apply -i src/a.png -o occupied.png --prompt Brighten");
+    assert_eq!(result.status.code(), Some(1));
+    assert!(result.stdout.is_empty());
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(error.contains("already exists"));
+    assert!(error.contains("choose a new output path"));
+    assert!(error.contains("Only after confirming intentional replacement"));
+    assert!(!error.contains("Wait for"));
+    assert_eq!(snapshot(root), before);
+    succeed(root, "apply -i src/a.png -o fresh.png --prompt Brighten");
+    assert_eq!(
+        fs::read(root.join("occupied.png")).unwrap(),
+        b"existing bytes"
+    );
+}
+
+#[test]
 fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
     for marked in [false, true] {
         let tmp = fixture();
@@ -411,7 +462,7 @@ fn hashes(root: &Path) -> [[u8; 32]; 2] {
 
 #[test]
 fn competing_edits_fail_before_preflight_without_waiting() {
-    use std::io::{BufRead, BufReader};
+    use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
 
     let tmp = fixture();
@@ -441,11 +492,32 @@ fn competing_edits_fail_before_preflight_without_waiting() {
         "apply -i ./src/a.png -o src/a.png --overwrite --brightness 0.1",
         "batch -i src -o out --recursive --brightness 0.1",
     ] {
-        reject(root, cmd, &["cannot lock image directory"]);
+        reject(
+            root,
+            cmd,
+            &[
+                "cannot lock image directory",
+                "Wait for all writers to exit",
+                "Retry only failed items",
+                "apply --overwrite jobs for the same source directory",
+            ],
+        );
     }
     assert_eq!(hashes(&root.join("src")), original);
-    holder.kill().unwrap();
-    assert!(!holder.wait().unwrap().success());
+    let failed = "apply -i src/a.png -o new.png --overwrite --brightness 0.1";
+    reject(
+        root,
+        failed,
+        &["cannot lock image directory", "no transaction remains"],
+    );
+    holder.stdin.take().unwrap().write_all(&[0]).unwrap();
+    assert!(holder.wait().unwrap().success());
+    succeed(root, failed);
+    assert_eq!(
+        fs::read(root.join("new.png")).unwrap(),
+        fs::read(root.join("once/a.png")).unwrap()
+    );
+    assert_eq!(hashes(&root.join("src")), original);
     succeed(
         root,
         "batch -i src -o src --recursive --overwrite --brightness 0.1",

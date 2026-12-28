@@ -2739,6 +2739,103 @@ async function checkBatchRetry(browser, url) {
   }
 }
 
+async function checkBatchBundle(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
+  const el = id => page.locator("#" + id);
+  const bundle = el("downloadBatchBundleBtn");
+  const info = el("batchBundleInfo");
+  const requests = [];
+  page.on("request", r => { if (r.url().includes("/api/")) requests.push(r.url()); });
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator('[data-surface="batch"]').click();
+    await page.evaluate(() => {
+      window.links = [];
+      document.addEventListener("click", e => {
+        if (e.target.download) window.links.push(e.target.download);
+      }, true);
+    });
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const good = {name: "海".repeat(65) + "尾.png", mimeType: "image/png", buffer: sample};
+    const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
+    const select = files => el("batchFilesInput").setInputFiles(files);
+    const run = async () => {
+      const response = page.waitForResponse("**/api/batch");
+      await el("runWebBatchBtn").click();
+      const data = await (await response).json();
+      await el("batchResults").waitFor();
+      return data;
+    };
+    const check = async (data, positions, suffix = "") => {
+      const before = requests.length;
+      const links = await page.evaluate(() => window.links.length);
+      const event = page.waitForEvent("download");
+      await bundle.tap();
+      const file = await event;
+      const name = "pixelpatch-batch-complete" + suffix + ".zip";
+      assert.equal(file.suggestedFilename(), name);
+      assert.ok((await el("toast").ariaSnapshot()).includes(name));
+      assert.deepEqual(await page.evaluate(i => window.links.slice(i), links), [name]);
+      assert.equal(requests.length, before);
+      const entries = JSON.parse(execFileSync("python3", ["-c", `
+import hashlib,json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    print(json.dumps([[n, hashlib.sha256(z.read(n)).hexdigest()] for n in z.namelist()]))
+`, await file.path()]));
+      const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+      const images = data.items.flatMap((item, i) => item.ok ? [[positions[i], sha(Buffer.from(item.image_base64, "base64"))]] : []);
+      const report = ["pixelpatch-batch-audit" + suffix + ".json", sha(JSON.stringify(data.audit, null, 2))];
+      const extras = [report];
+      if (data.contact_sheet_base64) extras.push(["pixelpatch-batch-contact-sheet" + suffix + ".png",
+        sha(Buffer.from(data.contact_sheet_base64, "base64"))]);
+      assert.deepEqual(entries.slice(images.length), extras);
+      assert.deepEqual(entries.slice(0, images.length).map(([name, hash]) => [Number(name.split("-")[0]), hash]), images);
+      assert.ok(entries.every(([name]) => !name.includes("/") && !name.includes("\\")));
+    };
+    await el("auditMaxKbInput").fill("1");
+    await select([bad, good, good]);
+    const mixed = await run();
+    assert.equal(mixed.succeeded, 2);
+    assert.equal(mixed.audit.items[1].status, "fail");
+    await page.locator('[data-batch-filter="pass"]').click();
+    await el("studioLanguageBtn").click();
+    assert.match(await info.innerText(), /成功图片 2 张.*审计 JSON.*联系表/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await page.context().setOffline(true);
+    await check(mixed, [1, 2, 3]);
+    await page.context().setOffline(false);
+    await el("studioLanguageBtn").click();
+    const stale = await bundle.elementHandle();
+    await select([bad]);
+    assert.ok(await bundle.isDisabled());
+    const failed = await run();
+    assert.match(await info.innerText(), /Audit JSON only/);
+    assert.ok(await el("downloadBatchZipBtn").isDisabled());
+    await check(failed, [1]);
+    const count = await page.evaluate(() => window.links.length);
+    await stale.evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => window.links.length), count);
+    await select([good]);
+    const one = await run();
+    delete one.contact_sheet_base64;
+    await page.route("**/api/batch", route => route.fulfill({json: one}), {times: 1});
+    await run();
+    assert.match(await info.innerText(), /No contact sheet/);
+    await check(one, [1]);
+    await el("exportFormat").selectOption("jpeg");
+    assert.ok(await bundle.isDisabled());
+    assert.equal(await info.textContent(), "");
+    await select([...Array(24).fill(good), bad, good]);
+    await run();
+    await el("batchQueueInfo").locator(".queue-advance").click();
+    await check(await run(), [25, 26], "-run-2");
+    console.log("Complete batch ZIP, report-only, offline and continuation passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -2925,6 +3022,40 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
         batchZip.plan([large, extra]).oversized];
     });
     assert.deepEqual(limitCheck, [[64 * 1024 * 1024, 1], [16], true, [0]]);
+    // Test the real byte cap with shared payloads, including UTF-8 names,
+    // a report and a sheet. The image-only limit excludes ZIP overhead.
+    const boundary = await page.evaluate(() => {
+      const cap = 64 * 1024 * 1024;
+      const image = bytes => ({
+        ok: true, filename: "海.png", mime_type: "image/png", report: {after: {bytes}},
+        image_base64: "AAAA".repeat(Math.floor(bytes / 3)) + ["", "AA==", "AAA="][bytes % 3],
+      });
+      const chunk = cap / 16;
+      const items = Array(16).fill(image(chunk));
+      const data = {items, audit: {message: "海"}, succeeded: 16, contact_sheet_base64: "AA=="};
+      const names = {audit: "audit.json", sheet: "sheet.png"};
+      const positions = items.map((_, i) => i + 1);
+      const plan = () => batchZip.planBundle(data, positions, names);
+      const create = () => batchZip.createBundle(data, positions, names);
+      const imageOnly = batchZip.create(items).size;
+      const overhead = plan().size - cap;
+      items[15] = image(chunk - overhead);
+      const exact = [plan(), create().size];
+      items[15] = image(chunk - overhead + 1);
+      let error;
+      try {
+        create();
+      } catch (err) {
+        error = err.message;
+      }
+      return {imageOnly, exact, extra: plan(), error};
+    });
+    const capBytes = 64 * 1024 * 1024;
+    assert.ok(boundary.imageOnly > capBytes);
+    assert.deepEqual(boundary.exact, [{size: capBytes, oversized: false, invalid: false}, capBytes]);
+    assert.deepEqual(boundary.extra, {size: capBytes + 1, oversized: true, invalid: false});
+    assert.equal(boundary.error, "Invalid ZIP size");
+    console.log("ZIP byte boundaries passed", JSON.stringify(boundary));
     const sample = await (await page.request.get(url + "/api/sample")).body();
     const good = {name: "good.png", mimeType: "image/png", buffer: sample};
     const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
@@ -3293,7 +3424,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.ok(auditText.includes("same.png"));
     const retain = () => page.evaluate(() => {
       window.oldBatchButtons = [...document.querySelectorAll(
-        "#batchItemList button, #downloadBatchSheetBtn, #downloadBatchAuditBtn, #downloadBatchZipBtn"
+        "#batchItemList button, #downloadBatchSheetBtn, #downloadBatchAuditBtn, #downloadBatchZipBtn, #downloadBatchBundleBtn"
       )];
       if (window.oldBatchButtons.length < 4) throw new Error("Missing batch downloads");
     });
@@ -3415,6 +3546,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await select([files[2], bad, files[3], {...files[4], name: "春天.png"}, good]);
     const split = await submit();
     assert.ok(split.items[4].report.after.bytes > cap);
+    assert.ok(await el("downloadBatchBundleBtn").isDisabled());
+    assert.match(await el("batchBundleInfo").innerText(), /64 MiB.*individual/);
     assert.ok(await zip.isHidden());
     assert.deepEqual(await parts.allTextContents(), [
       "Download ZIP 1/2 · #1–#3 · 2 images", "Download ZIP 2/2 · #4 · 1 image",
@@ -4734,6 +4867,7 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
     await checkBatchRetry(browser, url);
     await checkQueueJump(browser, url);

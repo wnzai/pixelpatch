@@ -2,6 +2,7 @@
 // decoded byte cap keep offsets within ZIP32 and bound temporary allocations.
 const batchZip = (() => {
   const limit = 64 * 1024 * 1024;
+  const encoder = new TextEncoder();
   const extensions = new Map([
     ["image/png", "png"], ["image/jpeg", "jpg"], ["image/webp", "webp"],
   ]);
@@ -15,14 +16,17 @@ const batchZip = (() => {
       .replace(/[^\p{L}\p{M}\p{N}_-]+/gu, "_");
     const label = Array.from(stem).slice(0, 48).join("") || "image";
     const number = String(position).padStart(2, "0");
-    return new TextEncoder().encode(`${number}-${label}-pixelpatch.${extension}`);
+    return encoder.encode(`${number}-${label}-pixelpatch.${extension}`);
+  }
+
+  function decodedSize(encoded) {
+    if (typeof encoded !== "string" || !encoded.length || encoded.length % 4) return NaN;
+    const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
+    return encoded.length / 4 * 3 - padding;
   }
 
   function imageSize(item) {
-    const encoded = item.image_base64;
-    if (typeof encoded !== "string" || !encoded.length || encoded.length % 4) return NaN;
-    const padding = encoded.endsWith("==") ? 2 : encoded.endsWith("=") ? 1 : 0;
-    const bytes = encoded.length / 4 * 3 - padding;
+    const bytes = decodedSize(item.image_base64);
     return bytes === item.report?.after?.bytes ? bytes : NaN;
   }
 
@@ -56,13 +60,17 @@ const batchZip = (() => {
     return value;
   });
 
-  function decode(item) {
-    const bytes = new Uint8Array(item.report.after.bytes);
+  function decode(entry) {
+    const bytes = entry.bytes || new Uint8Array(entry.size);
     let crc = 0xffffffff;
+    if (entry.bytes) {
+      for (const byte of bytes) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+      return {bytes, crc: crc ^ 0xffffffff};
+    }
     let offset = 0;
     // Keep the intermediate binary string small and split on base64 quanta.
-    for (let start = 0; start < item.image_base64.length; start += 65536) {
-      const chunk = atob(item.image_base64.slice(start, start + 65536));
+    for (let start = 0; start < entry.encoded.length; start += 65536) {
+      const chunk = atob(entry.encoded.slice(start, start + 65536));
       for (let i = 0; i < chunk.length; i++) {
         const byte = chunk.charCodeAt(i);
         bytes[offset++] = byte;
@@ -73,21 +81,66 @@ const batchZip = (() => {
     return {bytes, crc: crc ^ 0xffffffff};
   }
 
-  function create(items, indices = items.map((_, index) => index), positions = null) {
-    const total = indices.reduce((sum, index) => {
+  function imageEntries(items, indices, positions) {
+    if (items.length > 24) throw new Error("Invalid ZIP size");
+    const entries = [];
+    for (const index of indices) {
       const item = items[index];
-      return item.ok ? sum + imageSize(item) : sum;
-    }, 0);
-    if (!(total > 0 && total <= limit) || items.length > 24) throw new Error("Invalid ZIP size");
+      if (!item.ok) continue;
+      entries.push({
+        name: entryName(item, positions ? positions[index] : index + 1),
+        size: imageSize(item), encoded: item.image_base64,
+      });
+    }
+    return entries;
+  }
+
+  function create(items, indices = items.map((_, index) => index), positions = null) {
+    const total = indices.reduce((sum, index) => items[index].ok ? sum + imageSize(items[index]) : sum, 0);
+    if (!(total > 0 && total <= limit)) throw new Error("Invalid ZIP size");
+    return archive(imageEntries(items, indices, positions));
+  }
+
+  function bundleEntries(data, positions, names) {
+    const entries = imageEntries(data.items, data.items.map((_, index) => index), positions);
+    if (!data.audit || entries.length !== data.succeeded) throw new Error("Incomplete batch");
+    const bytes = encoder.encode(JSON.stringify(data.audit, null, 2));
+    entries.push({name: encoder.encode(names.audit), size: bytes.length, bytes});
+    if (data.contact_sheet_base64 != null) {
+      const encoded = data.contact_sheet_base64;
+      entries.push({name: encoder.encode(names.sheet), size: decodedSize(encoded), encoded});
+    }
+    return entries;
+  }
+
+  function bundleSize(entries) {
+    // Include local and central headers, both copies of each name and EOCD.
+    return entries.reduce((sum, entry) => sum + entry.size + 76 + 2 * entry.name.length, 22);
+  }
+
+  function planBundle(data, positions, names) {
+    try {
+      const size = bundleSize(bundleEntries(data, positions, names));
+      return {size, invalid: !Number.isFinite(size), oversized: size > limit};
+    } catch {
+      return {invalid: true};
+    }
+  }
+
+  function createBundle(data, positions, names) {
+    const entries = bundleEntries(data, positions, names);
+    if (!(bundleSize(entries) <= limit)) throw new Error("Invalid ZIP size");
+    return archive(entries);
+  }
+
+  function archive(entries) {
     const parts = [];
     const directory = [];
     let offset = 0;
     let directorySize = 0;
-    indices.forEach(index => {
-      const item = items[index];
-      if (!item.ok) return;
-      const name = entryName(item, positions ? positions[index] : index + 1);
-      const {bytes, crc} = decode(item);
+    entries.forEach(entry => {
+      const {name} = entry;
+      const {bytes, crc} = decode(entry);
       // Stored ZIP entry, UTF-8 name, fixed DOS date (1980-01-01).
       const local = new DataView(new ArrayBuffer(30 + name.length));
       local.setUint32(0, 0x04034b50, true);
@@ -124,5 +177,5 @@ const batchZip = (() => {
     return new Blob([...parts, ...directory, end], {type: "application/zip"});
   }
 
-  return {plan, create};
+  return {plan, create, planBundle, createBundle};
 })();

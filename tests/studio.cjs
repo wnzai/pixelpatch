@@ -4555,7 +4555,7 @@ async function checkExifOrientationRecovery(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const el = id => page.locator("#" + id);
   try {
-    const base = await (await page.request.get(url + "/api/sample")).body();
+    const base = fs.readFileSync(path.join(__dirname, "fixtures", "synthetic-gps.jpg"));
     const tiff = Buffer.concat([Buffer.from("II*\\0\\x08\\0\\0\\0\\1\\0\\x12\\x01\\3\\0\\1\\0\\0\\0\\6\\0\\0\\0\\0\\0\\0\\0", "binary")]);
     const payload = Buffer.concat([Buffer.from("Exif\\0\\0", "binary"), tiff]);
     const exif = Buffer.concat([base.subarray(0, 2), Buffer.from([0xff, 0xe1, (payload.length + 2) >> 8, (payload.length + 2) & 255]), payload, base.subarray(2)]);

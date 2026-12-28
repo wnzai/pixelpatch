@@ -123,7 +123,7 @@ Load an image before applying a pixel crop. Studio checks each crop against the 
 
 When you open another image, Studio keeps the current preview available for export until the new image is ready. The new history starts with the original and includes the current recipe if it works on the new image. If a crop or resize fails, Studio uses the original with your export settings. In **History**, choose **Restore previous recipe** to put the saved recipe in the JSON editor. Adjust it or reopen a compatible image, then select **Validate & Apply JSON**.
 
-During recipe recovery, Studio keeps numbered drafts in memory until you leave the page. Use **Restore draft 1** or another numbered draft to return to that text. Restoring a recipe or draft only changes the editor. Apply valid JSON to update the preview and history.
+Studio keeps numbered drafts in memory until you leave the page. Whenever an adjustment, preset, Reset, undo, redo or recipe recovery is about to replace JSON you typed but did not apply, the text is kept first as **Restore draft 1**, **Restore draft 2** and so on, and the activity log notes it. Unchanged text and text you applied are not kept again, so moving a slider does not add drafts. Use a numbered draft to return to that text. Drafts are never stored, validated or applied on their own, and tab drafts stay off unless you turn them on. Restoring a recipe or draft only changes the editor. Apply valid JSON to update the preview and history.
 
 ---
 

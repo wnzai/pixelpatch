@@ -104,6 +104,36 @@ const batchZip = (() => {
   function bundleEntries(data, positions, names) {
     const entries = imageEntries(data.items, data.items.map((_, index) => index), positions);
     if (!data.audit || entries.length !== data.succeeded) throw new Error("Incomplete batch");
+    return addReports(entries, data, names);
+  }
+
+  function packEntries(data, folder) {
+    const variants = data.variants;
+    if (!/^[a-z0-9-]+$/.test(folder) || !data.audit || !variants.length ||
+        variants.length !== data.summary.variants.length || variants.length !== data.audit.items.length) {
+      throw new Error("Incomplete export pack");
+    }
+    const seen = new Set();
+    const entries = variants.map(({summary, mime_type, image_base64}, index) => {
+      const filename = summary.filename;
+      const ext = extensions.get(mime_type);
+      const key = filename.normalize("NFC").toLowerCase();
+      if (!ext || !filename.endsWith("." + ext) || !/^[\p{L}\p{N}_-]+\.[a-z]+$/u.test(filename) ||
+          seen.has(key) || filename !== data.summary.variants[index].filename ||
+          summary.id !== data.audit.items[index].id) {
+        throw new Error("Invalid export variant");
+      }
+      seen.add(key);
+      const size = decodedSize(image_base64);
+      if (size !== summary.bytes || size !== summary.report.after.bytes) throw new Error("Invalid image length");
+      return {name: encoder.encode(folder + "/" + filename), size, encoded: image_base64};
+    });
+    return addReports(entries, data, {
+      audit: folder + "/audit.json", sheet: folder + "/contact-sheet.png",
+    });
+  }
+
+  function addReports(entries, data, names) {
     const bytes = encoder.encode(JSON.stringify(data.audit, null, 2));
     entries.push({name: encoder.encode(names.audit), size: bytes.length, bytes});
     if (data.contact_sheet_base64 != null) {
@@ -118,9 +148,9 @@ const batchZip = (() => {
     return entries.reduce((sum, entry) => sum + entry.size + 76 + 2 * entry.name.length, 22);
   }
 
-  function planBundle(data, positions, names) {
+  function planArchive(entries) {
     try {
-      const size = bundleSize(bundleEntries(data, positions, names));
+      const size = bundleSize(entries());
       return {size, invalid: !Number.isFinite(size), oversized: size > limit};
     } catch {
       return {invalid: true};
@@ -128,7 +158,10 @@ const batchZip = (() => {
   }
 
   function createBundle(data, positions, names) {
-    const entries = bundleEntries(data, positions, names);
+    return createArchive(bundleEntries(data, positions, names));
+  }
+
+  function createArchive(entries) {
     if (!(bundleSize(entries) <= limit)) throw new Error("Invalid ZIP size");
     return archive(entries);
   }
@@ -177,5 +210,10 @@ const batchZip = (() => {
     return new Blob([...parts, ...directory, end], {type: "application/zip"});
   }
 
-  return {plan, create, planBundle, createBundle};
+  return {
+    plan, create, createBundle,
+    planBundle: (data, positions, names) => planArchive(() => bundleEntries(data, positions, names)),
+    planPack: (data, folder) => planArchive(() => packEntries(data, folder)),
+    createPack: (data, folder) => createArchive(packEntries(data, folder)),
+  };
 })();

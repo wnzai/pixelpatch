@@ -129,7 +129,7 @@ pixelpatch serve --port 0
 
 ## 试用 main 未发布功能
 
-正式版 `v0.5.1` 和下方固定预览都显示 `0.5.1`。正式版没有「下载本批完整 ZIP」，较早的预览即使支持 `--verify-existing` 也可能没有这个入口。请在工作台实际运行一次批处理来确认。
+正式版 `v0.5.1` 和下方固定预览都显示 `0.5.1`。正式版没有「下载本批完整 ZIP」，固定预览 `fb46aa3ac531c3dfb7cf41885e61c45253c94a0d` 包含完整套图 ZIP、本地规则建议与写前保护。
 
 在 macOS 或 Linux 上安装 Git 和 Rust 1.88+，从任意目录完整执行下面的命令。若仍在旧预览目录，先用 Ctrl+C 停止旧服务。每次执行都会在新临时目录中检出固定提交并运行其中的程序，保留正式安装和旧预览。退出服务后，终端仍在这次的新源码目录。
 
@@ -137,7 +137,7 @@ pixelpatch serve --port 0
 work=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
 cd "$work/source" &&
-git checkout --detach 311b25bd11c20f2c4f0469eabd05033815e430d5 &&
+git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
 cargo build --release --locked --target-dir target &&
 ./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
 mkdir -p "$work/input/a" "$work/input/b" "$work/out/a" &&
@@ -156,7 +156,7 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 
 ### 单次建议仅用本地规则
 
-只有当前 `main` 构建支持 `--local-only`。正式版 `v0.5.1` 和上方固定预览均无此选项。可从任意目录执行以下命令，包括固定预览目录。命令会在新的临时目录构建并检查该程序，再运行示例，保留原安装和固定预览。
+固定预览和当前 `main` 构建支持 `--local-only`。正式版 `v0.5.1` 不含此选项。可从任意目录执行以下命令，包括固定预览目录。命令会在新的临时目录构建并检查该程序，再运行示例，保留原安装和固定预览。
 
 ```sh
 next=$(mktemp -d) &&
@@ -178,13 +178,13 @@ cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --targe
 
 **可选写前保护**。使用当前 `main` 构建时，可给 `batch` 加上 `--fail-on-incomplete-publish`，可与 `--overwrite` 或 `--verify-existing` 一起使用。预检若在本批图片的实际目标目录发现有效发布标记，命令会以退出码 1 停止，此时尚未暂存图片、补写缺件、覆盖文件或写入联系表和报告。使用 `--json` 时，这类拒写会在标准输出返回一个对象，例如 `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`。事务目录路径按顺序列出，恢复指引写入标准错误流。此选项只检查预检时的状态，无法阻止其他进程后续写入。未启用时仍只提示警告。
 
-**发布前质量门禁**。当前 `main` 构建支持 `batch --gate-before-publish --fail-on warn` 或 `--fail-on fail`，正式版 v0.5.1 和上方固定预览均无此选项。请用运行程序的 `batch --help` 确认。默认情况下，`--fail-on` 在发布后检查质量，退出码 1 时旧目标或原地原图可能已被替换。启用后，审计在提交前执行。达到门槛时放弃整批，包括新图、补件、覆盖、报告和联系表。`warn` 在警告或失败时停止，`fail` 仅在失败时停止。跳过的图片也可能触发门禁。
+**发布前质量门禁**。固定预览和当前 `main` 构建支持 `batch --gate-before-publish --fail-on warn` 或 `--fail-on fail`，正式版 v0.5.1 不含此选项。请用运行程序的 `batch --help` 确认。默认情况下，`--fail-on` 在发布后检查质量，退出码 1 时旧目标或原地原图可能已被替换。启用后，审计在提交前执行。达到门槛时放弃整批，包括新图、补件、覆盖、报告和联系表。`warn` 在警告或失败时停止，`fail` 仅在失败时停止。跳过的图片也可能触发门禁。
 
 使用 `--json` 时，质量门禁拒写返回 `"error":"quality_gate"`、`"published":false`、`succeeded: 0`，`not_published` 记录未发布的图片数量。审计保留逐项原因，`failed` 统计处理失败项。发布残留保护仍返回 `incomplete_publish`。严格核验失败时优先保留逐项错误并中止。
 
-**工作台完整套图 ZIP**。用当前 `main` 构建生成单图套图后，点击「下载完整套图 ZIP」。正式版 v0.5.1 和上方固定预览均无此入口。离线时也可一次请求所有已生成规格，包括未达标和被筛选隐藏的图片，以及审计 JSON 和可用联系表。建议名和包内目录按模板、页面和生成轮次区分，同一结果重复下载名称一致。整包上限为 64 MiB，计入文件名和 ZIP 头部。超限时请分别下载各规格、审计和可用联系表。
+**工作台完整套图 ZIP**。用固定预览或当前 `main` 构建生成单图套图后，点击「下载完整套图 ZIP」。正式版 v0.5.1 不含此入口。离线时也可一次请求所有已生成规格，包括未达标和被筛选隐藏的图片，以及审计 JSON 和可用联系表。建议名和包内目录按模板、页面和生成轮次区分，同一结果重复下载名称一致。整包上限为 64 MiB，计入文件名和 ZIP 头部。超限时请分别下载各规格、审计和可用联系表。
 
-**套图质量门禁**。当前 `main` 构建也支持 `export-pack --gate-before-publish --fail-on warn` 或 `--fail-on fail`。正式版 v0.5.1 和上方固定预览均无此选项，请用实际程序的 `export-pack --help` 确认。默认的 `--fail-on` 在发布后检查，退出码 1 时整套旧件可能已被替换。启用后，任一规格达到门槛就停止发布所有规格、联系表和审计报告，即使指定了 `--overwrite`。同名冲突仍须改用新目标或明确授权覆盖。拒写时 `--json` 返回 `"error":"quality_gate"`、`"published":false`、`not_published` 和 `total_output_bytes: 0`。各规格大小及 `rendered_bytes` 表示渲染结果，审计保留逐规格原因。
+**套图质量门禁**。固定预览和当前 `main` 构建支持 `export-pack --gate-before-publish --fail-on warn` 或 `--fail-on fail`。正式版 v0.5.1 不含此选项，请用实际程序的 `export-pack --help` 确认。默认的 `--fail-on` 在发布后检查，退出码 1 时整套旧件可能已被替换。启用后，任一规格达到门槛就停止发布所有规格、联系表和审计报告，即使指定了 `--overwrite`。同名冲突仍须改用新目标或明确授权覆盖。拒写时 `--json` 返回 `"error":"quality_gate"`、`"published":false`、`not_published` 和 `total_output_bytes: 0`。各规格大小及 `rendered_bytes` 表示渲染结果，审计保留逐规格原因。
 
 **输出不匹配时恢复**：保留原相册，沿用同一配方和编码参数，指定新的 `--output-dir`，并为需要生成的报告和联系表指定新路径。核验逐字节比较整个编码文件，文件等长也可能不匹配。设置、像素、元数据或压缩方式的变化都可能影响字节，单凭不匹配无法判断原因。对照新旧导出后再决定保留哪一份。
 

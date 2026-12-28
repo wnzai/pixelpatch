@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # Verified by running both preview guides. See RELEASING.md before changing this.
-VERIFIED_PREVIEW_REVISION = "311b25bd11c20f2c4f0469eabd05033815e430d5"
+VERIFIED_PREVIEW_REVISION = "fb46aa3ac531c3dfb7cf41885e61c45253c94a0d"
 
 
 def read_text(rel: str) -> str:

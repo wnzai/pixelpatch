@@ -19,7 +19,7 @@
       "hero.lead":
         "Repair product photos, clean up scans and crop portraits. Paste or drop an image, review a recipe in English or Chinese and export it within a size limit. PixelPatch processes every pixel locally.",
       "hero.preview":
-        "These commands install a release. <code>--verify-existing</code>, audit reports with positions, continuation ZIPs, complete batch ZIPs and tab drafts are only on <code>main</code>.",
+        "These commands install a release. <code>--verify-existing</code>, audit reports with positions, continuation ZIPs, complete batch ZIPs and tab drafts are included in the fixed preview and current <code>main</code>.",
       "hero.upgrade":
         "<strong>Upgrading:</strong> Close PixelPatch and rerun the installer. For Cargo, append <code>--force</code>. Saved <code>version: 1</code> recipes still work.",
       "hero.firstRun":

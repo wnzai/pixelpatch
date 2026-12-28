@@ -27,7 +27,7 @@ use crate::export_pack::{
     find_export_template, render_export_pack_with_audit,
 };
 use crate::fixture::generate_sample_png_bytes;
-use crate::intent::{AiEndpointConfig, suggest_recipe};
+use crate::intent::{AiEndpointConfig, suggest_recipe, suggest_recipe_offline};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, process_bytes};
 use crate::recipe::{Preset, Recipe, builtin_presets};
@@ -94,6 +94,7 @@ fn build_router_for_binding(state: AppState, loopback_only: bool) -> Router {
         .route("/api/recipe/validate", post(validate_recipe_handler))
         .route("/api/sample", get(sample_handler))
         .route("/api/suggest", post(suggest_handler))
+        .route("/api/suggest/local", post(local_suggest_handler))
         .route(
             "/api/audit",
             post(audit_handler).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES * 2)),
@@ -346,6 +347,21 @@ async fn sample_handler() -> Response {
             format!("background task failed: {err}"),
         ),
     }
+}
+
+// A separate route fails closed on older servers that would ignore an
+// unfamiliar option on /api/suggest. It has no access to endpoint settings.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocalSuggestRequest {
+    prompt: String,
+}
+
+async fn local_suggest_handler(Json(req): Json<LocalSuggestRequest>) -> Response {
+    if req.prompt.trim().is_empty() {
+        return api_error(StatusCode::BAD_REQUEST, "prompt must not be empty".into());
+    }
+    Json(suggest_recipe_offline(&req.prompt)).into_response()
 }
 
 #[derive(Deserialize)]

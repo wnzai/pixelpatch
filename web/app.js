@@ -73,6 +73,7 @@
     drawerSuggestionMode: document.getElementById("drawerSuggestionMode"),
     aiSettingsBtn: document.getElementById("aiSettingsBtn"),
     aiDrawer: document.getElementById("aiDrawer"),
+    localRulesOnly: document.getElementById("localRulesOnly"),
     closeAiDrawerBtn: document.getElementById("closeAiDrawerBtn"),
     aiUrlInput: document.getElementById("aiUrlInput"),
     aiModelInput: document.getElementById("aiModelInput"),
@@ -1048,6 +1049,7 @@
     });
 
     // Optional AI drawer
+    els.localRulesOnly.addEventListener("change", renderSuggestionMode);
     els.aiUrlInput.addEventListener("input", renderSuggestionMode);
     els.aiSettingsBtn.addEventListener("click", () => {
       const hidden = els.aiDrawer.classList.toggle("hidden");
@@ -1435,9 +1437,12 @@
     // when the health response arrives after the user has opened the drawer.
     const override = els.aiUrlInput.value.trim();
     const configured = override ? true : state.aiConfigured;
-    const source = override ? "Page AI" : configured === null ? "AI status unknown"
+    const localOnly = els.localRulesOnly.checked;
+    const source = localOnly ? "Local rules only until reload"
+      : override ? "Page AI" : configured === null ? "AI status unknown"
       : configured ? "Server AI" : "Local rules";
-    const scope = configured === null
+    const scope = localOnly ? "Only the prompt goes to PixelPatch. No AI service is called."
+      : configured === null
       ? "Your prompt and available dimensions may go to a service. No pixels."
       : configured ? "Sends your prompt and available dimensions to the configured service. No pixels."
       : "No prompt, dimensions or pixels sent to an AI service.";
@@ -1510,8 +1515,9 @@
     state.suggestionPrompt = prompt;
     const seq = state.suggestionSeq;
     const previousError = state.error;
+    const localOnly = els.localRulesOnly.checked;
     try {
-      const payload = {
+      const payload = localOnly ? { prompt } : {
         prompt,
         width: state.sourceWidth || null,
         height: state.sourceHeight || null,
@@ -1519,14 +1525,18 @@
         ai_model: els.aiModelInput.value.trim() || null,
         ai_api_key: els.aiKeyInput.value.trim() || null,
       };
-      const res = await fetch("/api/suggest", {
+      const res = await fetch(localOnly ? "/api/suggest/local" : "/api/suggest", {
         method: "POST",
+        redirect: localOnly ? "error" : "follow",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
       if (!res.ok) throw new Error("Suggestion request failed");
       const suggestion = await res.json();
       if (seq !== state.suggestionSeq) return;
+      if (localOnly && (suggestion.source !== "offline_rules" || suggestion.fallback_reason)) {
+        throw new Error("Suggestion request failed");
+      }
       state.pendingSuggestion = suggestion;
       if (previousError && previousError === suggestionError && state.error === previousError) clearError();
 
@@ -1547,7 +1557,8 @@
       logActivity(message("Suggested recipe ({0}) — unapplied", () => suggestionSource(suggestion)));
     } catch (err) {
       if (seq === state.suggestionSeq && state.error === previousError && (!previousError || previousError === suggestionError)) {
-        showError(err.message || "Suggestion request failed");
+        showError(localOnly ? "Local rules unavailable. Check the PixelPatch server and retry. No AI request was made."
+          : err.message || "Suggestion request failed");
         suggestionError = state.error;
       }
     }

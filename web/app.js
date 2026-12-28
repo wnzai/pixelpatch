@@ -2158,7 +2158,9 @@
     const status = els.editorDiffers.querySelector("span");
     const note = differs ? t("Editor text is not applied. Save .json and Copy use the applied recipe.") : "";
     if (status.textContent !== note) status.textContent = note;
-    els.saveEditorTextBtn.textContent = t("Save editor text (.txt)");
+    // Replacing the label during composition blur can cancel a WebKit tap.
+    const label = t("Save editor text (.txt)");
+    if (els.saveEditorTextBtn.textContent !== label) els.saveEditorTextBtn.textContent = label;
   }
 
   let editorTextNumber = 0;

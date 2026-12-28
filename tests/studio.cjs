@@ -2429,6 +2429,105 @@ async function checkDownloadHelp(browser, url) {
   }
 }
 
+async function checkZipResponsiveness(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  try {
+    await page.goto(url + "?theme=dark");
+    const image = await (await page.request.get(url + "/api/sample")).body();
+    const file = {name: "sample.png", mimeType: "image/png", buffer: image};
+    await el("fileInput").setInputFiles(file);
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-surface="batch"]').click();
+    await el("runExportPackBtn").click();
+    await el("downloadPackBundleBtn").waitFor();
+    await el("batchFilesInput").setInputFiles(file);
+    await el("runWebBatchBtn").click();
+    await el("batchResults").waitFor();
+    await page.context().setOffline(true);
+    await page.evaluate(() => {
+      window.links = [];
+      HTMLAnchorElement.prototype.click = function () { window.links.push(this.download); };
+      // Pause the actual large writer at its first task boundary, independent
+      // of the machine's throughput. Keep the original small API result.
+      const create = batchZip.create;
+      const bytes = 3 * 1024 * 1024;
+      const item = {ok: true, filename: "large.png", mime_type: "image/png",
+        report: {after: {bytes}}, image_base64: "AAAA".repeat(bytes / 3)};
+      window.starts = 0;
+      batchZip.create = (items, indices, positions, current) => {
+        window.starts++;
+        const clock = performance.now;
+        const timer = window.setTimeout;
+        let time = 0;
+        performance.now = () => { time += 10; return time; };
+        window.setTimeout = resolve => { window.resume = resolve; };
+        try {
+          return create([item], indices, positions, current);
+        } finally {
+          performance.now = clock;
+          window.setTimeout = timer;
+        }
+      };
+      for (const method of ["createPack", "createBundle"]) {
+        const original = batchZip[method];
+        batchZip[method] = (...args) => new Promise((resolve, reject) => {
+          window.resume = () => resolve(original(...args));
+          window.fail = reject;
+        });
+      }
+    });
+    const zip = el("downloadBatchZipBtn");
+    await zip.press("Enter");
+    assert.equal(await zip.getAttribute("aria-busy"), "true");
+    assert.match(await el("batchZipInfo").innerText(), /Preparing ZIP/);
+    await zip.press("Enter");
+    assert.equal(await page.evaluate(() => window.starts), 1);
+    await page.keyboard.press(browser.browserType().name() === "webkit" ? "Alt+Tab" : "Tab");
+    assert.ok(await el("downloadBatchBundleBtn").evaluate(b => document.activeElement === b));
+    assert.deepEqual(await page.evaluate(() => window.links), []);
+    await page.evaluate(() => window.resume());
+    await page.waitForFunction(() => window.links.length === 1);
+    assert.equal(await zip.getAttribute("aria-busy"), null);
+    const pack = el("downloadPackBundleBtn");
+    await pack.press("Enter");
+    await el("studioLanguageBtn").click();
+    assert.match(await el("packBundleInfo").innerText(), /正在打包 ZIP/);
+    await el("exportTemplateSelect").selectOption("document-pack");
+    await page.evaluate(() => window.resume());
+    assert.equal(await pack.count(), 0);
+    const bundle = el("downloadBatchBundleBtn");
+    await bundle.press("Enter");
+    await page.evaluate(() => window.fail(new Error("ZIP failure")));
+    assert.match(await el("batchBundleInfo").innerText(), /无法创建完整 ZIP/);
+    assert.equal(await bundle.getAttribute("aria-disabled"), null);
+    await bundle.press("Enter");
+    await page.evaluate(() => window.resume());
+    assert.deepEqual(await page.evaluate(() => window.links), ["pixelpatch-batch.zip", "pixelpatch-batch-complete.zip"]);
+    await zip.press("Enter");
+    await page.evaluate(() => { window.resumeOld = window.resume; });
+    await el("batchFilesInput").setInputFiles({...file, name: "replacement.png"});
+    assert.ok(await el("batchResults").isHidden());
+    // The next run reuses the same button while the old writer is paused.
+    await page.context().setOffline(false);
+    await el("runWebBatchBtn").click();
+    await el("batchResults").waitFor();
+    await page.context().setOffline(true);
+    await zip.press("Enter");
+    await page.evaluate(() => window.resumeOld());
+    assert.equal(await zip.getAttribute("aria-busy"), "true");
+    await zip.press("Enter");
+    assert.equal(await page.evaluate(() => window.starts), 3);
+    assert.equal(await page.evaluate(() => window.links.length), 2);
+    await page.evaluate(() => window.resume());
+    await page.waitForFunction(() => window.links.length === 3);
+    assert.equal(await zip.getAttribute("aria-busy"), null);
+    console.log("ZIP yield, focus, duplicate suppression, invalidation and retry passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkPackBundle(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
   const el = id => page.locator("#" + id);
@@ -3576,7 +3675,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.deepEqual(limitCheck, [[64 * 1024 * 1024, 1], [16], true, [0]]);
     // Test the real byte cap with shared payloads, including UTF-8 names,
     // a report and a sheet. The image-only limit excludes ZIP overhead.
-    const boundary = await page.evaluate(() => {
+    const boundary = await page.evaluate(async () => {
       const cap = 64 * 1024 * 1024;
       const image = bytes => ({
         ok: true, filename: "海.png", mime_type: "image/png", report: {after: {bytes}},
@@ -3589,10 +3688,10 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
       const positions = items.map((_, i) => i + 1);
       const plan = () => batchZip.planBundle(data, positions, names);
       const create = () => batchZip.createBundle(data, positions, names);
-      const imageOnly = batchZip.create(items).size;
+      const imageOnly = (await batchZip.create(items)).size;
       const overhead = plan().size - cap;
       items[15] = image(chunk - overhead);
-      const exact = [plan(), create().size];
+      const exact = [plan(), (await create()).size];
       items[15] = image(chunk - overhead + 1);
       let error;
       try {
@@ -5608,6 +5707,7 @@ async function main() {
     await checkPreviewRetry(browser, url);
     await checkPackNotice(browser, url, binary);
     await checkDownloadHelp(browser, url);
+    await checkZipResponsiveness(browser, url);
     await checkPackBundle(browser, url);
     await checkPackValidity(browser, url, binary);
     await checkCropFallback(browser, url, binary);

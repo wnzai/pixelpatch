@@ -60,11 +60,14 @@ const batchZip = (() => {
     return value;
   });
 
-  function decode(entry) {
+  function* decode(entry, split) {
     const bytes = entry.bytes || new Uint8Array(entry.size);
     let crc = 0xffffffff;
     if (entry.bytes) {
-      for (const byte of bytes) crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
+      for (let i = 0; i < bytes.length; i++) {
+        crc = crcTable[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+        if (split && i % 786432 === 786431) yield;
+      }
       return {bytes, crc: crc ^ 0xffffffff};
     }
     let offset = 0;
@@ -76,6 +79,7 @@ const batchZip = (() => {
         bytes[offset++] = byte;
         crc = crcTable[(crc ^ byte) & 255] ^ (crc >>> 8);
       }
+      if (split && (start + 65536) % (16 * 65536) === 0) yield;
     }
     if (offset !== bytes.length) throw new Error("Invalid image length");
     return {bytes, crc: crc ^ 0xffffffff};
@@ -95,10 +99,10 @@ const batchZip = (() => {
     return entries;
   }
 
-  function create(items, indices = items.map((_, index) => index), positions = null) {
+  function create(items, indices = items.map((_, index) => index), positions = null, current) {
     const total = indices.reduce((sum, index) => items[index].ok ? sum + imageSize(items[index]) : sum, 0);
     if (!(total > 0 && total <= limit)) throw new Error("Invalid ZIP size");
-    return archive(imageEntries(items, indices, positions));
+    return archive(imageEntries(items, indices, positions), current);
   }
 
   function bundleEntries(data, positions, names) {
@@ -157,23 +161,43 @@ const batchZip = (() => {
     }
   }
 
-  function createBundle(data, positions, names) {
-    return createArchive(bundleEntries(data, positions, names));
+  function createBundle(data, positions, names, current) {
+    return createArchive(bundleEntries(data, positions, names), current);
   }
 
-  function createArchive(entries) {
+  function createArchive(entries, current) {
     if (!(bundleSize(entries) <= limit)) throw new Error("Invalid ZIP size");
-    return archive(entries);
+    return archive(entries, current);
   }
 
-  function archive(entries) {
+  function archive(entries, current) {
+    const split = bundleSize(entries) > 2 * 1024 * 1024;
+    const writer = writeArchive(entries, split);
+    return split ? finishArchive(writer, current) : writer.next().value;
+  }
+
+  async function finishArchive(writer, current) {
+    let start = performance.now();
+    for (;;) {
+      const step = writer.next();
+      if (step.done) return step.value;
+      if (performance.now() - start < 8) continue;
+      // A task boundary lets input and painting run between chunks. Repeated
+      // priority continuations can still starve animation frames.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      if (current && !current()) return null;
+      start = performance.now();
+    }
+  }
+
+  function* writeArchive(entries, split) {
     const parts = [];
     const directory = [];
     let offset = 0;
     let directorySize = 0;
-    entries.forEach(entry => {
+    for (const entry of entries) {
       const {name} = entry;
-      const {bytes, crc} = decode(entry);
+      const {bytes, crc} = yield* decode(entry, split);
       // Stored ZIP entry, UTF-8 name, fixed DOS date (1980-01-01).
       const local = new DataView(new ArrayBuffer(30 + name.length));
       local.setUint32(0, 0x04034b50, true);
@@ -200,7 +224,8 @@ const batchZip = (() => {
       directory.push(central);
       offset += local.byteLength + bytes.length;
       directorySize += central.byteLength;
-    });
+      if (split) yield;
+    }
     const end = new DataView(new ArrayBuffer(22));
     end.setUint32(0, 0x06054b50, true);
     end.setUint16(8, directory.length, true);
@@ -214,6 +239,6 @@ const batchZip = (() => {
     plan, create, createBundle,
     planBundle: (data, positions, names) => planArchive(() => bundleEntries(data, positions, names)),
     planPack: (data, folder) => planArchive(() => packEntries(data, folder)),
-    createPack: (data, folder) => createArchive(packEntries(data, folder)),
+    createPack: (data, folder, current) => createArchive(packEntries(data, folder), current),
   };
 })();

@@ -1428,6 +1428,9 @@ fn cli_color_intent_matches_applied_pixels() {
     };
     for (prompt, target, keep) in [
         ("别转成黑白，请保持彩色", "keep.png", true),
+        ("不需要转成黑白", "need.png", true),
+        ("黑白，别去掉原图的颜色", "remove.png", true),
+        ("黑白，不要做锐化", "no-sharpen.png", false),
         (
             "Don't make it black and white, keep it in color",
             "color.png",
@@ -1469,6 +1472,11 @@ fn offline_grayscale_respects_scoped_negation_and_color_retention() {
         "不要把照片转为灰度",
         "请保留原图的色彩",
         "不要去色",
+        "不需要转成黑白",
+        "不需要将照片转为灰度。",
+        "黑白，别去掉原图的颜色",
+        "黑白；不要去除照片的色彩！",
+        "别移除原始颜色，转为黑白",
         "Don't make it black and white, keep it in color",
         "Don’t turn the photo into greyscale",
         "Do not convert it to grayscale",
@@ -1489,6 +1497,12 @@ fn offline_grayscale_respects_scoped_negation_and_color_retention() {
     }
     for prompt in [
         "不要锐化，转成黑白",
+        "黑白，不要做锐化",
+        "不需要进行锐化；转成黑白",
+        "需要转成黑白，保留元数据",
+        "黑白，去掉原图的颜色",
+        "黑白，别去掉元数据",
+        "不要做锐化，转为黑白",
         "不要保持彩色，转为灰阶",
         "Don’t sharpen, make it monochrome",
         "Do not sharpen and convert to grey scale",
@@ -1525,6 +1539,28 @@ fn offline_grayscale_respects_scoped_negation_and_color_retention() {
                 .any(|m| m == "grayscale"),
             "{prompt}"
         );
+    }
+    for prompt in ["黑白，不要做锐化", "黑白；不需要进行锐化"] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(suggestion.matched_intents.iter().any(|m| m == "no_sharpen"));
+        assert!(suggestion.rationale.contains("skipped sharpening"));
+    }
+    let positive = suggest_recipe_offline("需要转成黑白，做锐化");
+    assert!(matches!(
+        positive.recipe.operations.as_slice(),
+        [
+            Operation::Grayscale {},
+            Operation::Contrast { .. },
+            Operation::Sharpen { .. }
+        ]
+    ));
+    for (prompt, strip) in [
+        ("黑白，别去掉原图的颜色；保留元数据", false),
+        ("黑白，别去掉原图的颜色；去掉元数据", true),
+    ] {
+        let recipe = suggest_recipe_offline(prompt).recipe;
+        assert_eq!(recipe.strip_metadata, strip);
+        assert!(recipe.operations.is_empty());
     }
     let lift = suggest_recipe_offline("别转成黑白，提亮");
     assert!(

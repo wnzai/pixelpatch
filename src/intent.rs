@@ -114,16 +114,13 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     let mut suggested_format: Option<String> = None;
 
     // Negation intents: suppress operations the user explicitly opted out of.
-    let negate_sharpen = contains_any(
+    let negate_sharpen = lower.match_indices("锐化").any(|(at, _)| {
+        let prefix = lower[..at].trim_end();
+        chinese_negated(prefix, &["做", "进行", "加", "添加", "使用", "应用"])
+            || prefix.ends_with("关闭")
+    }) || contains_any(
         &lower,
         &[
-            "不要锐化",
-            "不锐化",
-            "别锐化",
-            "无需锐化",
-            "不用锐化",
-            "关闭锐化",
-            "取消锐化",
             "no sharpen",
             "no sharpening",
             "without sharpen",
@@ -1328,6 +1325,30 @@ fn grayscale_intent(lower: &str) -> Option<bool> {
     }
 }
 
+// Only skip words belonging to this operation. Punctuation and other
+// edits stop the search, so 不要锐化，转成黑白 still requests grayscale.
+fn chinese_negated(mut prefix: &str, modifiers: &[&str]) -> bool {
+    prefix = prefix.trim_end();
+    while let Some(rest) = modifiers.iter().find_map(|word| prefix.strip_suffix(word)) {
+        prefix = rest.trim_end();
+    }
+    [
+        "不",
+        "不要",
+        "别",
+        "不需要",
+        "无需",
+        "不用",
+        "避免",
+        "禁止",
+        "切勿",
+        "取消",
+        "拒绝",
+    ]
+    .iter()
+    .any(|word| prefix.ends_with(word))
+}
+
 fn chinese_grayscale(lower: &str) -> Option<bool> {
     #[rustfmt::skip]
     const CONVERSION: &[&str] = &[
@@ -1338,25 +1359,19 @@ fn chinese_grayscale(lower: &str) -> Option<bool> {
     for term in ["黑白", "灰度", "灰阶", "去色", "单色"] {
         for (at, _) in lower.match_indices(term) {
             requested = true;
-            let mut prefix = lower[..at].trim_end();
-            // Walk only conversion words and their objects. Punctuation or a
-            // different operation (e.g. 不要锐化，转成黑白) stops the walk.
-            while let Some(rest) = CONVERSION.iter().find_map(|word| prefix.strip_suffix(word)) {
-                prefix = rest.trim_end();
-            }
-            if [
-                "不", "不要", "别", "无需", "不用", "避免", "禁止", "切勿", "取消", "拒绝",
-            ]
-            .iter()
-            .any(|word| prefix.ends_with(word))
-            {
+            if chinese_negated(&lower[..at], CONVERSION) {
                 return Some(false);
             }
         }
     }
-    for verb in ["保持", "保留", "维持", "保住"] {
+    for verb in [
+        "保持", "保留", "维持", "保住", "去掉", "去除", "移除", "删除",
+    ] {
+        let removal = matches!(verb, "去掉" | "去除" | "移除" | "删除");
         for (at, _) in lower.match_indices(verb) {
-            if lower[..at].ends_with(['不', '别']) || lower[..at].ends_with("不要") {
+            // A negated removal preserves color only when its object is
+            // color, independently of requests to remove metadata.
+            if chinese_negated(&lower[..at], &["把", "将"]) != removal {
                 continue;
             }
             let rest = lower[at + verb.len()..].trim_start();
@@ -1365,6 +1380,11 @@ fn chinese_grayscale(lower: &str) -> Option<bool> {
                 "原来的",
                 "原本的",
                 "原图的",
+                "照片的",
+                "图片的",
+                "图像的",
+                "原始的",
+                "原始",
                 "原有",
                 "原来",
                 "原本",

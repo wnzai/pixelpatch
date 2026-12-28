@@ -2748,7 +2748,34 @@ async function checkBatchBundle(browser, url) {
   page.on("request", r => { if (r.url().includes("/api/")) requests.push(r.url()); });
   try {
     await page.goto(url + "?theme=dark");
-    await page.locator('[data-surface="batch"]').click();
+    const home = el("emptyBatchBtn");
+    const picker = el("pickBatchFilesBtn");
+    const checkHint = async (button, id, text) => {
+      assert.equal(await button.getAttribute("aria-describedby"), id);
+      assert.match(await el(id).innerText(), text);
+      const box = await button.boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= 844);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    };
+    const english = /Complete batch ZIP.*Successful images.*audit JSON.*contact sheet if available.*64 MiB total/s;
+    const chinese = /本批完整 ZIP.*成功输出的图片.*审计 JSON.*可用的联系表.*整包上限 64 MiB/s;
+    await checkHint(home, "emptyBatchHint", english);
+    assert.match(await page.locator(".empty-pillars").innerText(), /Single-image export packs/);
+    await home.press("Enter");
+    await picker.evaluate(button => button.scrollIntoView({block: "center"}));
+    await checkHint(picker, "batchHint", english);
+    assert.ok(await bundle.isHidden());
+    assert.ok(await el("runWebBatchBtn").isDisabled());
+    await el("studioLanguageBtn").tap();
+    await picker.evaluate(button => button.scrollIntoView({block: "center"}));
+    await checkHint(picker, "batchHint", chinese);
+    await page.locator('[data-surface="single"]').tap();
+    await checkHint(home, "emptyBatchHint", chinese);
+    await home.tap();
+    await el("studioLanguageBtn").tap();
+    assert.ok(await el("batchResults").isHidden());
+    assert.equal(await el("batchFilesInput").evaluate(input => input.files.length), 0);
+    assert.ok(!requests.some(url => url.endsWith("/api/batch")));
     await page.evaluate(() => {
       window.links = [];
       document.addEventListener("click", e => {

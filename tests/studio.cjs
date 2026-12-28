@@ -3475,8 +3475,13 @@ async function checkAsyncBase64Lifecycle(browser, url) {
     assert.match(await toast(), /已请求下载 seed-pixelpatch\.png/);
 
     // Different items decode independently and neither blocks the other.
-    await page.evaluate(() => { const [a, b] = document.querySelectorAll("#batchItemList button"); b.click(); a.click(); });
-    assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll("#batchItemList button")].map(b => b.getAttribute("aria-busy"))), ["true", "true"]);
+    // Read busy in the same task as the clicks; a fast engine can finish both decodes before a second evaluate.
+    const busy = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll("#batchItemList button")];
+      buttons[1].click(); buttons[0].click();
+      return buttons.map(button => button.getAttribute("aria-busy"));
+    });
+    assert.deepEqual(busy, ["true", "true"]);
     await idle();
     await settle();
     assert.deepEqual((await links()).slice(1).sort(), ["other-pixelpatch.png", "seed-pixelpatch.png"]);

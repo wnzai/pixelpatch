@@ -4551,6 +4551,22 @@ sys.stdout.buffer.write(data[:33] + struct.pack('>I', len(chunk) - 4) + chunk +
 `], {input: clean});
 }
 
+async function checkExifOrientationRecovery(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
+  const el = id => page.locator("#" + id);
+  try {
+    const base = await (await page.request.get(url + "/api/sample")).body();
+    const tiff = Buffer.concat([Buffer.from("II*\\0\\x08\\0\\0\\0\\1\\0\\x12\\x01\\3\\0\\1\\0\\0\\0\\6\\0\\0\\0\\0\\0\\0\\0", "binary")]);
+    const payload = Buffer.concat([Buffer.from("Exif\\0\\0", "binary"), tiff]);
+    const exif = Buffer.concat([base.subarray(0, 2), Buffer.from([0xff, 0xe1, (payload.length + 2) >> 8, (payload.length + 2) & 255]), payload, base.subarray(2)]);
+    await page.goto(url + "?theme=dark");
+    await el("fileInput").setInputFiles({name: "orientation-6.jpg", mimeType: "image/jpeg", buffer: exif});
+    await page.waitForSelector("#exportBtn:enabled");
+    assert.match(await el("metricDims").innerText(), /77×121|77x121/);
+    console.log("Studio EXIF orientation 6 dimensions and recovery path passed");
+  } finally { await page.close(); }
+}
+
 async function checkMetadataSuggestions(browser, url) {
   const tagged = tagPng(Buffer.from(await (await fetch(url + "/api/sample")).arrayBuffer()));
   const gps = fs.readFileSync(path.join(__dirname, "fixtures", "synthetic-gps.jpg"));
@@ -5860,6 +5876,7 @@ async function main() {
     await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
+    await checkExifOrientationRecovery(browser, url);
     await checkMetadataSuggestions(browser, url);
     await checkBatchRetry(browser, url);
     await checkQueueJump(browser, url);

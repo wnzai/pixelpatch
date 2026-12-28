@@ -278,6 +278,16 @@ def check_install_guides(version: str, errors: list[str]) -> None:
     hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")
     if not all(term in site for term in hero_terms) or not all(term in site_html for term in hero_terms) or not all(term in site for term in hero_zh_terms):
         errors.append("Site bilingual hero preview feature list is incomplete")
+    expected_headings = {
+        "README.md": "## Try fixed preview features",
+        "README.zh-CN.md": "## 试用固定预览功能",
+    }
+    for rel, heading in expected_headings.items():
+        text = read_text(rel)
+        if len(re.findall(r"(?m)^" + re.escape(heading) + r"$", text)) != 1:
+            errors.append(f"[{rel}] expected exact fixed preview heading")
+    if "#try-fixed-preview-features" not in read_text("site/index.html") or "#试用固定预览功能" not in site:
+        errors.append("Site fixed preview links must match both guide headings")
     for rel in ("README.md", "README.zh-CN.md"):
         text = read_text(rel)
         if "--local-only" in text:

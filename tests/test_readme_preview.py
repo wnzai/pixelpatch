@@ -153,3 +153,16 @@ class PreviewGuideLink(unittest.TestCase):
         with patch.object(check_assets, "read_text", fixture):
             check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
         self.assertTrue(any("fixed preview guide link" in error for error in errors), errors)
+
+    def test_exact_heading_drift_is_rejected(self):
+        read = check_assets.read_text
+        for path, old, new in (("README.md", "## Try fixed preview features", "## Try fixed preview features now"),
+                               ("README.zh-CN.md", "## 试用固定预览功能", "## 试用固定预览功能介绍"),
+                               ("site/app.js", "README.md#try-fixed-preview-features", "README.zh-CN.md#试用固定预览功能")):
+            def fixture(name, path=path, old=old, new=new):
+                text = read(name)
+                return text.replace(old, new, 1) if name == path else text
+            errors = []
+            with patch.object(check_assets, "read_text", fixture):
+                check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+            self.assertTrue(errors, path)

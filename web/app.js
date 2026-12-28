@@ -169,6 +169,7 @@
     packSheetImg: document.getElementById("packSheetImg"),
     packVariantList: document.getElementById("packVariantList"),
     packActions: document.querySelector("#packAuditBar .audit-bar-actions"),
+    packBundleInfo: document.getElementById("packBundleInfo"),
     batchFilesInput: document.getElementById("batchFilesInput"),
     pickBatchFilesBtn: document.getElementById("pickBatchFilesBtn"),
     runWebBatchBtn: document.getElementById("runWebBatchBtn"),
@@ -2385,6 +2386,7 @@
 
   let activeExport = null;
   let exportNumber = 0;
+  let packNumber = 0;
   // Counters restart on reload. Keep a separate, non-persistent discriminator
   // for each document without deriving it from the image or the user.
   const pageExportId = Array.from(crypto.getRandomValues(new Uint8Array(6)),
@@ -2625,6 +2627,8 @@
     els.packMetaText.textContent = "";
     // A retained button must never act on a newer result.
     els.packActions.querySelectorAll("button[id]").forEach(button => button.remove());
+    els.packBundleInfo.parentElement.querySelector("button")?.remove();
+    els.packBundleInfo.textContent = "";
   }
 
   function clearPack() {
@@ -2663,6 +2667,14 @@
       }, action);
       if (!currentPack(pack)) return;
       pack.data = data;
+      const template = els.exportTemplateSelect.value.replace(/[^a-z0-9-]/g, "-");
+      const folder = `pixelpatch-${template}-${pageExportId}-${++packNumber}`;
+      const stem = batchDownloadStem(state.sourceFilename);
+      pack.bundle = {
+        folder,
+        filename: imageDownloadName(stem, `-${template}-${pageExportId}-${packNumber}`, "zip"),
+        plan: batchZip.planPack(data, folder),
+      };
       const audit = data.audit;
       if (data.contact_sheet_base64) {
         els.packSheetImg.src = `data:image/png;base64,${data.contact_sheet_base64}`;
@@ -2687,7 +2699,7 @@
     }
   }
 
-  function packDownloadButton(id, label, style, download) {
+  function packDownloadButton(id, label, style, download, container = els.packActions) {
     let button = document.getElementById(id);
     if (!button) {
       const pack = state.pack;
@@ -2696,17 +2708,49 @@
       button.id = id;
       button.className = `${style} btn-sm`;
       button.addEventListener("click", () => {
-        if (currentPack(pack)) download(button);
+        if (button.isConnected && pack.data && currentPack(pack)) download(button);
       });
-      els.packActions.appendChild(button);
+      container.insertBefore(button, container === els.packActions ? null : els.packBundleInfo);
     }
     button.textContent = t(label);
+    return button;
+  }
+
+  function renderPackBundle(pack) {
+    const {bundle, data} = pack;
+    const info = els.packBundleInfo;
+    const button = packDownloadButton("downloadPackBundleBtn", "Download complete export pack ZIP",
+      "btn-secondary", trigger => {
+        if (trigger.disabled) return;
+        if (state.toast?.owner === data) clearToast();
+        try {
+          requestDownload(batchZip.createPack(data, bundle.folder), bundle.filename);
+          bundle.error = false;
+          showDownloadRequest(bundle.filename, data, trigger);
+        } catch {
+          bundle.error = true;
+        }
+        renderPackBundle(pack);
+      }, info.parentElement);
+    button.setAttribute("aria-describedby", info.id);
+    button.disabled = bundle.plan.invalid || bundle.plan.oversized;
+    info.classList.toggle("batch-warning", button.disabled || bundle.error);
+    if (bundle.plan.oversized) {
+      info.textContent = t("Export pack ZIP exceeds 64 MiB. Download each variant, audit JSON and any contact sheet separately.");
+    } else if (bundle.plan.invalid || bundle.error) {
+      info.textContent = t("Could not create the complete ZIP. Use separate downloads.");
+    } else {
+      info.textContent = t(data.contact_sheet_base64
+        ? "All {0} variants, including audit failures and hidden items · Audit JSON · Contact sheet"
+        : "All {0} variants, including audit failures and hidden items · Audit JSON · No contact sheet", data.variants.length);
+    }
   }
 
   function renderPackVariants() {
     const pack = state.pack;
     const data = pack?.data;
     if (!data) return;
+    renderPackBundle(pack);
     const audit = data.audit;
     packDownloadButton("downloadPackAuditBtn", "Audit JSON", "btn-ghost", button => {
       downloadJson(audit, `${state.sourceName}-export-pack-audit.json`, data, button);

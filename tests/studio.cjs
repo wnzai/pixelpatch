@@ -2329,6 +2329,139 @@ async function checkPreviewRetry(browser, url) {
   }
 }
 
+async function checkPackBundle(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  const button = el("downloadPackBundleBtn");
+  const info = el("packBundleInfo");
+  let requests = 0;
+  page.on("request", r => { if (r.method() === "POST") requests++; });
+  try {
+    await page.goto(url + "?theme=dark");
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const source = {name: "海".repeat(80) + "尾.png", mimeType: "image/png", buffer: sample};
+    await el("fileInput").setInputFiles(source);
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-surface="batch"]').click();
+    await el("exportTemplateSelect").selectOption("document-pack");
+    await el("auditMaxKbInput").fill("1");
+    const generate = async () => {
+      const pending = page.waitForResponse("**/api/export-pack");
+      await el("runExportPackBtn").click();
+      const data = await (await pending).json();
+      await button.waitFor();
+      assert.ok(await button.isEnabled());
+      return data;
+    };
+    const data = await generate();
+    assert.ok(data.audit.failed > 0);
+    const limits = await page.evaluate(data => {
+      const folder = "pixelpatch-document-pack-test-1";
+      const plan = () => batchZip.planPack(data, folder);
+      const withoutSheet = {...data, contact_sheet_base64: null};
+      const missing = {...data, variants: data.variants.slice(1)};
+      const item = data.variants[0];
+      const filename = item.summary.filename;
+      item.summary.filename = "../escape.png";
+      const unsafe = plan();
+      item.summary.filename = filename;
+      const cap = 64 * 1024 * 1024;
+      const overhead = plan().size - item.summary.bytes;
+      const resize = bytes => {
+        item.summary.bytes = item.summary.report.after.bytes = bytes;
+        item.image_base64 = "AAAA".repeat(Math.floor(bytes / 3)) + ["", "AA==", "AAA="][bytes % 3];
+      };
+      resize(cap - overhead);
+      const exact = plan();
+      resize(cap - overhead + 1);
+      let denied = false;
+      try {
+        batchZip.createPack(data, folder);
+      } catch {
+        denied = true;
+      }
+      return [batchZip.planPack(withoutSheet, folder).invalid, batchZip.planPack(missing, folder).invalid,
+        unsafe.invalid, exact.size, exact.oversized, plan().size, plan().oversized, denied];
+    }, data);
+    const cap = 64 * 1024 * 1024;
+    assert.deepEqual(limits, [false, true, true, cap, false, cap + 1, true, true]);
+    await page.locator('[data-pack-filter="pass"]').click();
+    assert.equal(await el("packVariantList").locator("button").count(), 0);
+    assert.match(await info.innerText(), /All 2 variants.*audit failures.*hidden.*Audit JSON.*Contact sheet/);
+    assert.equal(await button.getAttribute("aria-describedby"), "packBundleInfo");
+    await el("studioLanguageBtn").click();
+    assert.match(await info.innerText(), /全部 2 个规格.*未达标.*隐藏.*审计 JSON.*联系表/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    const before = requests;
+    await page.context().setOffline(true);
+    const download = async () => {
+      const pending = page.waitForEvent("download");
+      await button.press("Enter");
+      const file = await pending;
+      const name = file.suggestedFilename();
+      assert.match(name, /-document-pack-[0-9a-f]{12}-\d+\.zip$/);
+      assert.ok(Buffer.byteLength(name) <= 252);
+      assert.ok((await el("toast").ariaSnapshot()).includes(name));
+      return {name, path: await file.path()};
+    };
+    const first = await download();
+    const again = await download();
+    assert.equal(first.name, again.name);
+    assert.deepEqual(fs.readFileSync(first.path), fs.readFileSync(again.path));
+    assert.equal(requests, before);
+    const expected = Object.fromEntries(data.variants.map(v => [v.summary.filename, v.image_base64]));
+    expected["audit.json"] = Buffer.from(JSON.stringify(data.audit, null, 2)).toString("base64");
+    expected["contact-sheet.png"] = data.contact_sheet_base64;
+    execFileSync("python3", ["-c", `
+import sys, json, zipfile, base64
+expected = json.load(sys.stdin)
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    names = z.namelist()
+    assert len(names) == len(expected)
+    folders = {n.split('/')[0] for n in names}
+    assert len(folders) == 1 and next(iter(folders)).startswith('pixelpatch-document-pack-')
+    for n in names:
+        folder, leaf = n.split('/')
+        assert z.read(n) == base64.b64decode(expected[leaf])
+`, first.path], {input: JSON.stringify(expected)});
+    await page.evaluate(() => {
+      const create = batchZip.createPack;
+      batchZip.createPack = () => {
+        batchZip.createPack = create;
+        throw new Error("ZIP failure");
+      };
+    });
+    await button.press("Enter");
+    assert.match(await info.innerText(), /无法创建完整 ZIP/);
+    assert.equal((await download()).name, first.name);
+    await page.context().setOffline(false);
+    await generate();
+    assert.notEqual((await download()).name, first.name);
+    const stale = await button.elementHandle();
+    await el("exportTemplateSelect").selectOption("web-responsive");
+    assert.equal(await button.count(), 0);
+    assert.ok(await el("toast").isHidden());
+    await stale.evaluate(b => b.click());
+    assert.ok(await el("toast").isHidden());
+    await page.evaluate(() => {
+      const plan = batchZip.planPack;
+      batchZip.planPack = (...args) => {
+        batchZip.planPack = plan;
+        return {...plan(...args), oversized: true};
+      };
+    });
+    await el("runExportPackBtn").click();
+    await button.waitFor();
+    assert.ok(await button.isDisabled());
+    assert.match(await info.innerText(), /超过 64 MiB/);
+    assert.ok(await el("downloadPackAuditBtn").isEnabled());
+    assert.ok(await el("downloadPackSheetBtn").isEnabled());
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkPackNotice(browser, url, binary) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-notice-"));
   const source = path.join(dir, "long-name-" + "x".repeat(70) + ".png");
@@ -2481,7 +2614,7 @@ async function checkPackValidity(browser, url, binary) {
     return data;
   };
   const retain = () => page.evaluate(() => {
-    window.oldPackButtons = [...document.querySelectorAll("#packVariantList button, #downloadPackSheetBtn, #downloadPackAuditBtn")];
+    window.oldPackButtons = [...document.querySelectorAll("#packVariantList button, #downloadPackSheetBtn, #downloadPackAuditBtn, #downloadPackBundleBtn")];
     if (!window.oldPackButtons.length) throw new Error("Missing download controls");
   });
   const stale = async () => {
@@ -5374,6 +5507,7 @@ async function main() {
     await checkSingleRecovery(browser, url);
     await checkPreviewRetry(browser, url);
     await checkPackNotice(browser, url, binary);
+    await checkPackBundle(browser, url);
     await checkPackValidity(browser, url, binary);
     await checkCropFallback(browser, url, binary);
     await checkSourceDetails(browser, url);

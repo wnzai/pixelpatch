@@ -1330,9 +1330,14 @@ kbd {
   border-color: var(--border-strong);
 }
 
-#batchZipInfo, #batchBundleInfo {
+#batchZipInfo, #batchBundleInfo, #packBundleInfo {
   flex: 1 1 260px;
   min-width: 0;
+}
+
+#packBundle button {
+  min-height: 36px;
+  white-space: normal;
 }
 
 #batchZipParts {

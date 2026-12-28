@@ -182,6 +182,8 @@ cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --targe
 
 使用 `--json` 时，质量门禁拒写返回 `"error":"quality_gate"`、`"published":false`、`succeeded: 0`，`not_published` 记录未发布的图片数量。审计保留逐项原因，`failed` 统计处理失败项。发布残留保护仍返回 `incomplete_publish`。严格核验失败时优先保留逐项错误并中止。
 
+**工作台完整套图 ZIP**。用当前 `main` 构建生成单图套图后，点击「下载完整套图 ZIP」。正式版 v0.5.1 和上方固定预览均无此入口。离线时也可一次请求所有已生成规格，包括未达标和被筛选隐藏的图片，以及审计 JSON 和可用联系表。建议名和包内目录按模板、页面和生成轮次区分，同一结果重复下载名称一致。整包上限为 64 MiB，计入文件名和 ZIP 头部。超限时请分别下载各规格、审计和可用联系表。
+
 **套图质量门禁**。当前 `main` 构建也支持 `export-pack --gate-before-publish --fail-on warn` 或 `--fail-on fail`。正式版 v0.5.1 和上方固定预览均无此选项，请用实际程序的 `export-pack --help` 确认。默认的 `--fail-on` 在发布后检查，退出码 1 时整套旧件可能已被替换。启用后，任一规格达到门槛就停止发布所有规格、联系表和审计报告，即使指定了 `--overwrite`。同名冲突仍须改用新目标或明确授权覆盖。拒写时 `--json` 返回 `"error":"quality_gate"`、`"published":false`、`not_published` 和 `total_output_bytes: 0`。各规格大小及 `rendered_bytes` 表示渲染结果，审计保留逐规格原因。
 
 **输出不匹配时恢复**：保留原相册，沿用同一配方和编码参数，指定新的 `--output-dir`，并为需要生成的报告和联系表指定新路径。核验逐字节比较整个编码文件，文件等长也可能不匹配。设置、像素、元数据或压缩方式的变化都可能影响字节，单凭不匹配无法判断原因。对照新旧导出后再决定保留哪一份。

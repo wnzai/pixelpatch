@@ -6300,6 +6300,186 @@ async function checkCropFallback(browser, url, binary) {
   }
 }
 
+// A touch can leave focus elsewhere. Keep both the actual save button and
+// the focused control readable while the user scrolls back to the toolbar.
+async function checkRecipeToast(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-recipe-toast-"));
+  const context = await browser.newContext({
+    hasTouch: true, isMobile: browser.browserType().name() === "webkit",
+    viewport: {width: 320, height: 568}, locale: "zh-CN",
+  });
+  const page = await context.newPage();
+  const scrollToEdge = y => page.evaluate(position => {
+    window.scrollTo(0, position);
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  }, y);
+  const checkPosition = async selector => {
+    const result = await page.evaluate(trigger => {
+      const toast = document.querySelector("#toast");
+      const box = toast.getBoundingClientRect();
+      const controls = [document.querySelector(trigger), document.activeElement,
+        ...document.querySelectorAll(".topbar button, .topbar input, .topbar select"),
+        ...document.querySelectorAll("#loadRecipeFileBtn, #saveRecipeFileBtn, #copyJsonBtn, " +
+          "#applyJsonBtn, .recipe-id summary, #saveRecipeIdBtn")];
+      return {
+        visible: box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= innerWidth &&
+          box.top >= 0 && box.bottom <= innerHeight,
+        covered: controls.filter(el => {
+          if (el === document.body || !el.getClientRects().length) return false;
+          const r = el.getBoundingClientRect();
+          if (r.bottom <= 0 || r.top >= innerHeight) return false;
+          return box.left < r.right + 4 && box.right > r.left - 4 &&
+            box.top < r.bottom + 4 && box.bottom > r.top - 4;
+        }).map(el => el.id),
+        pointer: getComputedStyle(toast).pointerEvents,
+      };
+    }, selector);
+    assert.deepEqual(result, {visible: true, covered: [], pointer: "none"});
+  };
+  await runWithCleanup(async () => {
+    const file = path.join(dir, "sample.png");
+    execFileSync(binary, ["sample", "--width", "96", "--height", "64", "-o", file]);
+    const buffer = fs.readFileSync(file);
+    await page.goto(url + "?theme=light");
+    let applied;
+    for (const [width, name] of [[320, "cat.png"], [365, "南山竹雨杏花".repeat(13) + ".png"]]) {
+      await page.setViewportSize({width, height: 568});
+      await page.setInputFiles("#fileInput", {name, mimeType: "image/png", buffer});
+      await page.waitForSelector("#exportBtn:enabled");
+      await page.press('[data-tab="history"]', "Enter");
+      await page.waitForFunction(stem => document.querySelector("#sourceFilename").textContent === stem, name);
+      // A source change can keep the unfinished draft in the editor.
+      applied ??= await page.inputValue("#recipeJsonArea");
+      if (width === 365) await page.fill("#recipeJsonArea", "{unfinished");
+      if (width === 365) await page.press("#studioThemeBtn", "Enter");
+      await page.press(".recipe-id summary", "Enter");
+      for (const selector of ["#saveRecipeFileBtn", "#saveRecipeIdBtn"]) {
+        const button = page.locator(selector);
+        if (width === 320) {
+          // Stay at the end of History. Centering the trigger hides its neighbour.
+          await scrollToEdge(await page.evaluate(() => document.documentElement.scrollHeight));
+          for (const id of ["#saveRecipeFileBtn", "#saveRecipeIdBtn"]) {
+            const bounds = await page.locator(id).boundingBox();
+            const center = bounds.y + bounds.height / 2;
+            assert.ok(center > 0 && center < 568, id);
+          }
+        } else {
+          await button.evaluate(el => el.scrollIntoView({block: "center"}));
+        }
+        // Simulate a rejected link click once, then retry through the same control.
+        if (width === 365) {
+          const before = await page.textContent("#activityLog");
+          await page.evaluate(() => {
+            const click = HTMLAnchorElement.prototype.click;
+            HTMLAnchorElement.prototype.click = function () {
+              HTMLAnchorElement.prototype.click = click;
+              throw new Error("Download refused");
+            };
+          });
+          await button.press("Enter");
+          assert.match(await page.innerText("#toast"), /Download failed|下载失败/);
+          assert.equal(await page.textContent("#activityLog"), before);
+          await checkPosition(selector);
+        }
+        const pending = page.waitForEvent("download", {timeout: 10000});
+        await button.tap();
+        const download = await pending;
+        const filename = download.suggestedFilename();
+        assert.match(filename, selector === "#saveRecipeIdBtn" ? /-recipe-id-[0-9a-f]{16}\.json$/ : /-recipe\.json$/);
+        assert.deepEqual(fs.readFileSync(await download.path()), Buffer.from(applied));
+        const toast = page.locator("#toast");
+        await checkPosition(selector);
+        await scrollToEdge(0);
+        assert.equal(await page.evaluate(() => scrollY), 0);
+        await checkPosition(selector);
+        assert.ok((await toast.locator("span:first-child").textContent()).includes(filename));
+        assert.ok((await page.locator("#activityLog li").first().textContent()).includes(filename));
+        assert.equal(await toast.locator(".compact-toast").getAttribute("aria-hidden"), "true");
+        const language = page.locator("#studioLanguageBtn");
+        await language.focus();
+        await checkPosition(selector);
+        const previous = await toast.locator(".compact-toast").innerText();
+        await language.press("Enter");
+        assert.notEqual(await toast.locator(".compact-toast").innerText(), previous);
+        assert.ok((await toast.locator("span:first-child").textContent()).includes(filename));
+        await checkPosition(selector);
+        // Scroll back with focus in the editor, leaving the save control at the bottom.
+        await page.focus("#recipeJsonArea");
+        await scrollToEdge(await page.evaluate(() => document.documentElement.scrollHeight));
+        await checkPosition(selector);
+      }
+      await page.press(".recipe-id summary", "Enter");
+    }
+    await page.waitForSelector("#toast.hidden", {state: "attached", timeout: 4000});
+    // In a short landscape viewport, tab back from Save with ID to the
+    // unapplied draft. The last line must stay readable while typing.
+    await page.setViewportSize({width: 568, height: 240});
+    await page.goto(url + "?theme=light");
+    const preview = async action => {
+      const pending = page.waitForResponse("**/api/process", {timeout: 10000});
+      await action();
+      const {image_base64} = await (await pending).json();
+      await page.waitForFunction(src => document.querySelector("#afterImg").src.endsWith(src), image_base64);
+    };
+    await preview(() => page.setInputFiles("#fileInput", {
+      name: "南山竹雨杏花".repeat(13) + ".png", mimeType: "image/png", buffer,
+    }));
+    await page.press('[data-tab="history"]', "Enter");
+    const editor = page.locator("#recipeJsonArea");
+    await editor.fill(JSON.stringify({
+      version: 1, name: "测试A", strip_metadata: true, operations: [{op: "grayscale"}],
+    }));
+    await preview(() => page.press("#applyJsonBtn", "Enter"));
+    await page.press(".recipe-id summary", "Enter");
+    const draft = '{"operations":[\n' + '  {"op":"exposure","stops":1.1},\n'.repeat(65);
+    await editor.fill(draft);
+    await page.waitForSelector("#toast.hidden", {state: "attached", timeout: 4000});
+    const pending = page.waitForEvent("download", {timeout: 10000});
+    await page.press("#saveRecipeIdBtn", "Enter");
+    const saved = await pending;
+    // WebKit skips buttons when full keyboard access is disabled.
+    for (let i = 0; i < 4; i++) {
+      await page.keyboard.press("Shift+Tab");
+      if (await editor.evaluate(el => el === document.activeElement)) break;
+    }
+    assert.ok(await editor.evaluate(el => el === document.activeElement));
+    await page.keyboard.press("Control+End");
+    if (browser.browserType().name() === "webkit") {
+      // Control+End can move to the start on WebKit.
+      await page.keyboard.press("Meta+ArrowDown");
+    }
+    const typed = "USER-" + "0123456789".repeat(5);
+    await page.keyboard.type(typed);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await editor.inputValue(), draft + typed);
+    const toast = page.locator("#toast");
+    assert.ok((await toast.textContent()).includes(saved.suggestedFilename()));
+    assert.ok((await page.locator("#activityLog li").first().textContent()).includes(saved.suggestedFilename()));
+    await checkPosition("#saveRecipeIdBtn");
+    assert.equal(await toast.evaluate(el => getComputedStyle(el).opacity), "1");
+    // If the viewport is shorter than the editor, keep the status accessible
+    // and restore the normal notice as soon as room returns.
+    await page.setViewportSize({width: 568, height: 140});
+    await editor.evaluate(el => el.scrollIntoView({block: "center"}));
+    const waitForOpacity = value => page.waitForFunction(
+      expected => getComputedStyle(document.querySelector("#toast")).opacity === expected,
+      value, {timeout: 1800},
+    );
+    await waitForOpacity("0");
+    assert.equal(await toast.getAttribute("role"), "status");
+    assert.equal(await toast.getAttribute("aria-live"), "polite");
+    assert.ok((await toast.textContent()).includes(saved.suggestedFilename()));
+    await page.setViewportSize({width: 568, height: 320});
+    await waitForOpacity("1");
+    assert.ok(await editor.evaluate(el => el === document.activeElement));
+    assert.equal(await editor.inputValue(), draft + typed);
+    console.log("Recipe toast passed both saves, editor typing at 568×240 and short viewport recovery");
+  }, [
+    ["recipe toast context.close", () => context.close()],
+    ["recipe toast removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
+}
+
 // Keep the recipe suffix and distinguish independently downloaded sources
 // even when the browser would truncate the differing part of the name.
 async function checkRecipeDownloadNames(browser, url, binary) {
@@ -7158,6 +7338,7 @@ async function main() {
     await checkSuggestionMode(browser, url);
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);
+    await checkRecipeToast(browser, url, binary);
     await checkRecipeDownloadNames(browser, url, binary);
     await checkBatchDownloadNames(browser, url);
     await checkNumberedBatchDownloads(browser, url);

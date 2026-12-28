@@ -344,6 +344,7 @@
     state.toast?.positioning?.abort();
     state.toast = null;
     els.toast.classList.add("hidden");
+    els.toast.classList.remove("toast-tight", "toast-silent");
     els.toast.style.translate = "";
     els.toast.style.maxWidth = "";
     els.toast.textContent = "";
@@ -365,14 +366,18 @@
     if (state.toast.positioning) positionDownloadToast(state.toast);
   }
 
-  function positionDownloadToast(toast) {
+  function positionDownloadToast(toast, tight = false) {
+    // Always try the regular layout first, including after focus or viewport changes.
+    els.toast.classList.toggle("toast-tight", tight);
+    els.toast.classList.remove("toast-silent");
     // Follow scroll, focus and visual viewport changes only while the notice lives.
     // Touch activation in WebKit can leave focus on a different element.
     const viewport = window.visualViewport;
     const left = viewport.offsetLeft + 12;
-    const top = viewport.offsetTop + 12;
+    const inset = tight ? 4 : 12;
+    const top = viewport.offsetTop + inset;
     const right = left + viewport.width - 24;
-    const bottom = top + viewport.height - 24;
+    const bottom = viewport.offsetTop + viewport.height - inset;
     const maxWidth = viewport.scale > 1 ? `${viewport.width - 24}px` : "";
     if (els.toast.style.maxWidth !== maxWidth) els.toast.style.maxWidth = maxWidth;
     const box = els.toast.getBoundingClientRect();
@@ -388,18 +393,32 @@
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
     const essential = visibleRects([toast.trigger, document.activeElement, ...downloadTips]);
     const isPack = toast.owner === state.pack?.data;
-    const protectedAreas = isPack ? [...essential, ...visibleRects([
-      els.dropStage.querySelector(".stage-toolbar"),
-      document.getElementById("packAuditBar"),
-    ])] : essential;
-    const controls = isPack ? [...protectedAreas, ...visibleRects(
-      [...els.surfaceBatch.querySelectorAll("button, input, select, summary")]
-    )] : essential;
+    let protectedAreas = essential;
+    let controls = essential;
+    const isRecipe = toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn;
+    if (isRecipe) {
+      // Touch can leave focus elsewhere. Keep both saves clear in History
+      // and the toolbar clear when scrolling back to the top.
+      protectedAreas = [...essential, ...visibleRects([
+        els.saveRecipeFileBtn, els.saveRecipeIdBtn,
+        ...document.querySelectorAll(".topbar button, .topbar input, .topbar select"),
+      ])];
+      const section = toast.trigger.closest(".panel-section");
+      controls = [...protectedAreas, ...visibleRects([...section.querySelectorAll("button, summary")])];
+    } else if (isPack) {
+      protectedAreas = [...essential, ...visibleRects([
+        els.dropStage.querySelector(".stage-toolbar"),
+        document.getElementById("packAuditBar"),
+      ])];
+      controls = [...protectedAreas, ...visibleRects(
+        [...els.surfaceBatch.querySelectorAll("button, input, select, summary")]
+      )];
+    }
     const content = isPack ? [...controls, ...visibleRects([
       els.exportTemplateSummary,
       ...els.packVariantList.children,
       els.packSheetImg,
-    ])] : essential;
+    ])] : controls;
     const candidates = [preferred, top, bottom - box.height];
     for (const rect of content) {
       candidates.push(rect.bottom + gap, rect.top - gap - box.height);
@@ -411,8 +430,17 @@
     }
     const findPosition = obstacles => candidates.find(pos => pos >= top && pos + box.height <= bottom &&
       obstacles.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap));
-    const y = findPosition(content) ?? findPosition(controls) ?? findPosition(protectedAreas)
-      ?? findPosition(essential) ?? preferred;
+    const clear = findPosition(content) ?? findPosition(controls) ?? findPosition(protectedAreas)
+      ?? findPosition(essential);
+    if (clear === undefined && isRecipe && document.activeElement === els.recipeJsonArea) {
+      if (!tight) return positionDownloadToast(toast, true);
+      // With no room even for the compact line, keep the live status and log
+      // without painting over the text. A later scroll or resize can reveal it.
+      els.toast.classList.add("toast-silent");
+      return;
+    }
+    const y = clear
+      ?? (isRecipe ? findPosition(visibleRects([toast.trigger])) : undefined) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;
     if (toast.x !== dx || toast.y !== dy) {
@@ -1123,17 +1151,23 @@
 
     // Save .json and Copy keep using the applied recipe. When the editor holds
     // other text, a separate control saves that text verbatim as plain text.
-    function saveAppliedRecipe(withId) {
+    function saveAppliedRecipe(trigger) {
       const json = JSON.stringify(state.recipe, null, 2);
-      const filename = withId
+      const filename = trigger === els.saveRecipeIdBtn
         ? fitDownloadName(state.sourceName, `-recipe-id-${nameDigest(json)}.json`, 252)
         : recipeDownloadName(state.sourceName, json);
-      requestDownload(new Blob([json], { type: "application/json" }), filename);
-      showDownloadRequest(filename);
+      try {
+        requestDownload(new Blob([json], { type: "application/json" }), filename, trigger);
+      } catch {
+        const failure = "Download failed. Try again.";
+        showToast(message(failure), null, trigger, failure);
+        return;
+      }
+      showDownloadRequest(filename, null, trigger);
       logActivity(message("Download requested for {0}", filename));
     }
-    els.saveRecipeFileBtn.addEventListener("click", () => saveAppliedRecipe(false));
-    els.saveRecipeIdBtn.addEventListener("click", () => saveAppliedRecipe(true));
+    els.saveRecipeFileBtn.addEventListener("click", event => saveAppliedRecipe(event.currentTarget));
+    els.saveRecipeIdBtn.addEventListener("click", event => saveAppliedRecipe(event.currentTarget));
 
     els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
     els.recipeFileInput.addEventListener("change", (e) => {

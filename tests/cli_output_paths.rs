@@ -1776,6 +1776,134 @@ fn recursive_batch_distinguishes_written_and_skipped_identical_covers() {
 }
 
 #[test]
+fn prepublication_gate_preserves_outputs_and_keeps_the_real_audit() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let base = "batch -i src -o out --brightness 0.1 --gate-before-publish";
+    let aux = "--audit-report reports/audit.json --contact-sheet reports/sheet.png";
+    reject(root, base, &["--fail-on"]);
+    reject(
+        root,
+        &format!("{base} --fail-on invalid"),
+        &["warn", "fail"],
+    );
+    let before = snapshot(root);
+    for (flags, code) in [
+        ("--min-width 500 --fail-on fail", "min_width_unmet"),
+        ("--contrast -0.99 --fail-on warn", "low_contrast"),
+    ] {
+        let result = run(root, &format!("{base} {flags} {aux} --json"));
+        assert_eq!(result.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["error"], "quality_gate");
+        assert_eq!(json["published"], false);
+        assert_eq!(json["succeeded"], 0);
+        assert_eq!(json["failed"], 0);
+        assert_eq!(json["not_published"], 2);
+        assert!(json.get("contact_sheet").is_none());
+        assert!(
+            json["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["ok"] == false)
+        );
+        assert!(
+            json["audit"]["items"][0]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["code"] == code)
+        );
+        assert_eq!(snapshot(root), before);
+    }
+    let human = run(
+        root,
+        &format!("{base} --min-width 500 --fail-on fail {aux}"),
+    );
+    assert_eq!(human.status.code(), Some(1));
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("[FAIL] [not published] a.png") && text.contains("min_width_unmet"));
+    assert!(!text.contains("[written]") && !text.contains("Audit report :"));
+    assert_eq!(snapshot(root), before);
+    let passed = succeed(
+        root,
+        &format!("{base} --contrast -0.99 --fail-on fail {aux} --json"),
+    );
+    let json: serde_json::Value = serde_json::from_str(&passed).unwrap();
+    assert_eq!(json["succeeded"], 2);
+    assert_eq!(json["audit"]["overall_status"], "warn");
+    assert!(json.get("published").is_none());
+    let source = snapshot(root);
+    for destination in ["out", "src"] {
+        let command = format!(
+            "batch -i src -o {destination} --overwrite --gate-before-publish --min-width 500 --fail-on fail {aux} --json"
+        );
+        let result = run(root, &command);
+        assert_eq!(result.status.code(), Some(1));
+        assert_eq!(snapshot(root), source);
+    }
+    let skipped = run(
+        root,
+        &format!("{base} --min-width 500 --fail-on fail --audit-report other.json --json"),
+    );
+    let json: serde_json::Value = serde_json::from_slice(&skipped.stdout).unwrap();
+    assert_eq!(json["skipped"], 2);
+    assert_eq!(json["not_published"], 0);
+    assert_eq!(json["published"], false);
+    assert_eq!(snapshot(root), source);
+}
+
+#[test]
+fn prepublication_gate_distinguishes_processing_verification_and_residual_failures() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let base = "batch -i src -o out --brightness 0.1 --gate-before-publish --fail-on fail --json";
+    succeed(root, "batch -i src -o out --brightness 0.1");
+    fs::remove_file(root.join("out/b.png")).unwrap();
+    let before = snapshot(root);
+    let under_gate = run(root, &format!("{base} --verify-existing --min-width 500"));
+    let json: serde_json::Value = serde_json::from_slice(&under_gate.stdout).unwrap();
+    assert_eq!(json["verified_existing"], 1);
+    assert_eq!(json["not_published"], 1);
+    assert_eq!(snapshot(root), before);
+    fs::write(root.join("out/a.png"), b"mismatch").unwrap();
+    let before = snapshot(root);
+    let mismatch = run(root, &format!("{base} --verify-existing --min-width 500"));
+    assert_eq!(mismatch.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert!(
+        json["items"][0]["error"]
+            .as_str()
+            .unwrap()
+            .contains("output bytes differ")
+    );
+    assert!(json.get("error").is_none());
+    assert_eq!(snapshot(root), before);
+    let tx = root.join("out/.pixelpatch-ABC123");
+    fs::create_dir(&tx).unwrap();
+    fs::write(tx.join("pixelpatch-transaction-v1"), b"preparingpublishing").unwrap();
+    let before = snapshot(root);
+    let guarded = run(
+        root,
+        &format!("{base} --overwrite --fail-on-incomplete-publish --min-width 500"),
+    );
+    let json: serde_json::Value = serde_json::from_slice(&guarded.stdout).unwrap();
+    assert_eq!(json["error"], "incomplete_publish");
+    assert_eq!(snapshot(root), before);
+    fs::write(root.join("src/b.png"), b"broken").unwrap();
+    let before = snapshot(root);
+    let broken = run(root, &base.replace("-o out", "-o fresh"));
+    assert_eq!(broken.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&broken.stdout).unwrap();
+    assert_eq!(json["failed"], 1);
+    assert_eq!(json["not_published"], 1);
+    assert_eq!(json["succeeded"], 0);
+    assert!(json["items"][1]["error"].is_string());
+    assert_eq!(snapshot(root), before);
+}
+
+#[test]
 fn batch_delivery_status_is_independent_of_quality_and_strict_rollback() {
     let dir = fixture();
     let root = dir.path();

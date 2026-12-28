@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::audit::{
-    AuditPolicy, AuditSummary, audit_decoded_bytes, audit_existing_source, audit_failed_item,
-    audit_processed_item_with_bytes, summarize_audit,
+    AuditPolicy, AuditSummary, FailOnThreshold, audit_decoded_bytes, audit_existing_source,
+    audit_failed_item, audit_processed_item_with_bytes, summarize_audit,
 };
 use crate::contact_sheet::{ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES};
 use crate::error::{PixelPatchError, Result};
@@ -175,6 +175,38 @@ pub fn run_batch_with_publication_check(
     resume: ResumeMode,
     check: impl FnOnce(&[PathBuf]) -> Result<()>,
 ) -> Result<BatchSummary> {
+    run_batch_with_gate(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        check,
+        None,
+    )
+    .map(|delivery| delivery.summary)
+}
+
+pub struct BatchDelivery {
+    pub summary: BatchSummary,
+    /// Some even when all images were skipped and only auxiliaries were withheld.
+    pub withheld_by_gate: Option<usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_gate(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+    gate: Option<FailOnThreshold>,
+) -> Result<BatchDelivery> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -484,7 +516,22 @@ pub fn run_batch_with_publication_check(
     let mut contact_sheet_tiles = None;
     let mut contact_sheet_omitted = None;
     let audit = summarize_audit(audit_policy_id, audit_policy, audit_items);
-    if !abort {
+    // Verification failures retain their own diagnostics. A quality refusal
+    // keeps the actual audit intact and counts only real processing errors.
+    let withheld_by_gate = gate
+        .filter(|threshold| !abort && threshold.triggers(audit.overall_status))
+        .map(|_| succeeded);
+    if withheld_by_gate.is_some() {
+        for item in &mut items {
+            if item.ok {
+                item.ok = false;
+                item.report = None;
+            }
+        }
+        succeeded = 0;
+        total_before = 0;
+        total_after = 0;
+    } else if !abort {
         if let (Some(sheet_path), Some(builder)) = (&options.contact_sheet, sheet)
             && sheet_candidates > 0
         {
@@ -504,20 +551,23 @@ pub fn run_batch_with_publication_check(
     }
     let total_duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
-    Ok(BatchSummary {
-        total_files: items.len(),
-        succeeded,
-        skipped,
-        verified_existing: verify.then_some(skipped),
-        failed,
-        total_bytes_before: total_before,
-        total_bytes_after: total_after,
-        total_duration_ms,
-        contact_sheet: contact_sheet_written,
-        contact_sheet_tiles,
-        contact_sheet_omitted,
-        items,
-        audit: Some(audit),
+    Ok(BatchDelivery {
+        withheld_by_gate,
+        summary: BatchSummary {
+            total_files: items.len(),
+            succeeded,
+            skipped,
+            verified_existing: verify.then_some(skipped),
+            failed,
+            total_bytes_before: total_before,
+            total_bytes_after: total_after,
+            total_duration_ms,
+            contact_sheet: contact_sheet_written,
+            contact_sheet_tiles,
+            contact_sheet_omitted,
+            items,
+            audit: Some(audit),
+        },
     })
 }
 

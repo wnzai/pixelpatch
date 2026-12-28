@@ -7,9 +7,7 @@ use pixelpatch::audit::{
     AuditPolicy, AuditSummary, FailOnThreshold, audit_path_with_report, builtin_audit_profiles,
     find_audit_profile,
 };
-use pixelpatch::batch::{
-    BatchOptions, BatchSummary, ResumeMode, run_batch_with_publication_check, scan_images,
-};
+use pixelpatch::batch::{BatchOptions, BatchSummary, ResumeMode, run_batch_with_gate, scan_images};
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
@@ -257,7 +255,8 @@ struct AuditFlags {
     #[arg(long)]
     audit_report: Option<PathBuf>,
 
-    /// Exit with a non-zero code if overall audit status reaches `warn` or `fail`.
+    /// Exit nonzero at `warn` or `fail`. By default this is checked after publication,
+    /// so even in-place images may already have changed. See --gate-before-publish for batch.
     #[arg(long)]
     fail_on: Option<String>,
 }
@@ -338,6 +337,11 @@ struct BatchArgs {
     /// incomplete publication. This preflight cannot detect later changes.
     #[arg(long)]
     fail_on_incomplete_publish: bool,
+
+    /// With --fail-on warn|fail, discard the whole batch before publication if
+    /// the audit reaches the threshold, including images, reports and sheets.
+    #[arg(long, requires = "fail_on")]
+    gate_before_publish: bool,
 
     /// Allow replacing existing outputs, including in-place edits, sheets and reports.
     #[arg(long)]
@@ -778,7 +782,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let summary = run_batch_with_publication_check(
+    let delivery = run_batch_with_gate(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -826,8 +830,40 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
             Ok(())
         },
+        if args.gate_before_publish {
+            fail_on
+        } else {
+            None
+        },
     )?;
+    let summary = delivery.summary;
 
+    if let Some(count) = delivery.withheld_by_gate {
+        if args.json {
+            let mut diagnostic = serde_json::to_value(&summary)?;
+            diagnostic["error"] = serde_json::json!("quality_gate");
+            diagnostic["published"] = serde_json::json!(false);
+            diagnostic["not_published"] = serde_json::json!(count);
+            println!("{}", serde_json::to_string_pretty(&diagnostic)?);
+        } else {
+            println!(
+                "Batch not published: {count} withheld, {} skipped, {} failed",
+                summary.skipped, summary.failed
+            );
+            for item in &summary.items {
+                if let Some(err) = &item.error {
+                    eprintln!("  [FAIL] {} -> {err}", item.input);
+                }
+            }
+            if let Some(audit) = &summary.audit {
+                print_audit_human(audit, Some(&summary));
+            }
+        }
+        bail!(
+            "quality audit gate triggered --fail-on {}; no outputs published",
+            args.audit.fail_on.as_deref().unwrap_or_default()
+        );
+    }
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
@@ -1135,6 +1171,7 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>) {
                 (_, true, true) => "verified",
                 (_, true, false) => "skipped",
                 (_, _, true) => "not published",
+                (_, _, false) if result.error.is_none() => "not published",
                 _ => "not written",
             };
             (format!("[{delivery}] {}", item.id), result.error.is_some())

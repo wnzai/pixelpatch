@@ -12,7 +12,7 @@ use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
 use pixelpatch::export_pack::{
-    builtin_export_templates, find_export_template, write_export_pack_with_outputs,
+    builtin_export_templates, find_export_template, write_export_pack_with_gate,
 };
 use pixelpatch::fixture::generate_sample_png_bytes;
 use pixelpatch::intent::{AiEndpointConfig, suggest_recipe, suggest_recipe_offline};
@@ -256,7 +256,7 @@ struct AuditFlags {
     audit_report: Option<PathBuf>,
 
     /// Exit nonzero at `warn` or `fail`. By default this is checked after publication,
-    /// so even in-place images may already have changed. See --gate-before-publish for batch.
+    /// so existing files or in-place images may already have changed. See --gate-before-publish.
     #[arg(long)]
     fail_on: Option<String>,
 }
@@ -391,6 +391,11 @@ struct ExportPackArgs {
     /// Optional PNG path to write a contact sheet preview of all exported variants.
     #[arg(long)]
     contact_sheet: Option<PathBuf>,
+
+    /// With --fail-on warn|fail, withhold the entire pack if any variant reaches
+    /// the threshold. No variants, contact sheet or audit report are published.
+    #[arg(long, requires = "fail_on")]
+    gate_before_publish: bool,
 
     /// Allow replacing existing variants, sheets and reports.
     #[arg(long)]
@@ -991,7 +996,7 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
     }
     let recipe = resolved.recipe;
     let (policy_id, policy, fail_on) = resolve_audit_flags(&args.audit)?;
-    let summary = write_export_pack_with_outputs(
+    let delivery = write_export_pack_with_gate(
         &args.input,
         &args.output_dir,
         &recipe,
@@ -1002,7 +1007,37 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
         &policy,
         args.flags.recipe.as_deref(),
         args.audit.audit_report.as_deref(),
+        if args.gate_before_publish {
+            fail_on
+        } else {
+            None
+        },
     )?;
+    let summary = delivery.summary;
+    if delivery.withheld_by_gate {
+        let count = summary.variants.len();
+        if args.json {
+            let mut diagnostic = serde_json::to_value(&summary)?;
+            diagnostic["error"] = serde_json::json!("quality_gate");
+            diagnostic["published"] = serde_json::json!(false);
+            diagnostic["not_published"] = serde_json::json!(count);
+            diagnostic["rendered_bytes"] = serde_json::json!(summary.total_output_bytes);
+            diagnostic["total_output_bytes"] = serde_json::json!(0);
+            println!("{}", serde_json::to_string_pretty(&diagnostic)?);
+        } else {
+            println!(
+                "Export pack `{}` not published: {count} variant(s) withheld",
+                summary.template_id
+            );
+            if let Some(audit) = &summary.audit {
+                print_audit_human(audit, None);
+            }
+        }
+        bail!(
+            "quality audit gate triggered --fail-on {}; no outputs published",
+            args.audit.fail_on.as_deref().unwrap_or_default()
+        );
+    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);

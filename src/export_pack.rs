@@ -4,7 +4,9 @@ use std::time::Instant;
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{AuditPolicy, AuditSummary, audit_processed_item_with_bytes, summarize_audit};
+use crate::audit::{
+    AuditPolicy, AuditSummary, FailOnThreshold, audit_processed_item_with_bytes, summarize_audit,
+};
 use crate::contact_sheet::{ContactSheetOptions, build_contact_sheet};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
@@ -439,6 +441,41 @@ pub fn write_export_pack_with_outputs(
     recipe_path: Option<&Path>,
     report_path: Option<&Path>,
 ) -> Result<ExportPackSummary> {
+    write_export_pack_with_gate(
+        input_path,
+        output_dir,
+        base_recipe,
+        template,
+        contact_sheet_path,
+        overwrite,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        None,
+    )
+    .map(|delivery| delivery.summary)
+}
+
+pub struct ExportPackDelivery {
+    pub summary: ExportPackSummary,
+    pub withheld_by_gate: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn write_export_pack_with_gate(
+    input_path: &Path,
+    output_dir: &Path,
+    base_recipe: &Recipe,
+    template: &ExportTemplate,
+    contact_sheet_path: Option<&Path>,
+    overwrite: bool,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    gate: Option<FailOnThreshold>,
+) -> Result<ExportPackDelivery> {
     if let Some(sheet) = contact_sheet_path {
         crate::contact_sheet::check_contact_sheet_path(sheet)?;
     }
@@ -481,6 +518,17 @@ pub fn write_export_pack_with_outputs(
         audit_policy,
     )?;
 
+    // Preserve the rendered audit and let the transaction drop its reservations
+    // before any variant, sheet or report can be published.
+    if let (Some(threshold), Some(audit)) = (gate, &rendered.summary.audit)
+        && threshold.triggers(audit.overall_status)
+    {
+        return Ok(ExportPackDelivery {
+            summary: rendered.summary,
+            withheld_by_gate: true,
+        });
+    }
+
     for item in &rendered.variants {
         let dest = output_dir.join(&item.summary.filename);
         tx.stage(&dest, &item.encoded)?;
@@ -496,7 +544,10 @@ pub fn write_export_pack_with_outputs(
         tx.stage(path, serde_json::to_vec_pretty(audit)?)?;
     }
     tx.commit()?;
-    Ok(rendered.summary)
+    Ok(ExportPackDelivery {
+        summary: rendered.summary,
+        withheld_by_gate: false,
+    })
 }
 
 impl ExportVariantSpec {

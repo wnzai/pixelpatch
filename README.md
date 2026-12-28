@@ -182,6 +182,8 @@ This call ignores `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL` and `PIXELPATCH_AI_
 
 With `--json`, a quality refusal reports `"error":"quality_gate"`, `"published":false`, `succeeded: 0` and `not_published` for the number of withheld images. The audit retains individual findings. `failed` counts processing failures. A publication guard refusal still reports `incomplete_publish`. A failed strict verification retains its per-item errors and aborts before the quality decision.
 
+**Export pack quality gate**. The current `main` build also supports `export-pack --gate-before-publish --fail-on warn` or `--fail-on fail`. This option is absent from v0.5.1 and the pinned preview above. Check `export-pack --help` on your binary. By default, `--fail-on` runs after publication and a failing command can replace the entire pack. With the option, a single variant reaching the threshold stops publication of all variants, the contact sheet and the audit report, even with `--overwrite`. Existing filename conflicts still require a new destination or explicit replacement. On refusal, `--json` reports `"error":"quality_gate"`, `"published":false`, `not_published` and `total_output_bytes: 0`. Variant sizes and `rendered_bytes` describe the rendered candidates. The audit retains each variant’s findings.
+
 **Recover from an output mismatch** by keeping the old album and rerunning the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes. A mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
 
 ```sh

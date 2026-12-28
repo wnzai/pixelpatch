@@ -777,7 +777,7 @@ async function checkQueueKeyboard(browser, url) {
       if (input === "batchFilesInput") {
         const file = page.waitForEvent("download");
         await card.locator(".variant-tile button").first().press("Enter");
-        assert.equal((await file).suggestedFilename(), `#2-${name.slice(0, 48)}-pixelpatch.png`);
+        assert.equal((await file).suggestedFilename(), `#2-${name}1-pixelpatch.png`);
       }
       await checkLayout(card);
       await page.setViewportSize({width: 360, height: 740});
@@ -2171,6 +2171,214 @@ async function checkPackValidity(browser, url, binary) {
   }
 }
 
+async function checkBatchDownloadNames(browser, url) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-names-"));
+  const stem = middle => "海".repeat(39) + middle + "潮".repeat(39) + "尾";
+  const digests = new Map();
+  try {
+    for (const format of ["png", "jpeg", "webp"]) {
+      const chinese = format !== "jpeg";
+      const page = await browser.newPage({
+        locale: chinese ? "zh-CN" : "en-US", hasTouch: true,
+        viewport: {width: chinese ? 320 : 390, height: 844},
+      });
+      try {
+        // Firefox can navigate to the downloaded WebP without a download
+        // event. Read the requested blob before the app revokes its URL.
+        const firefoxWebp = format === "webp" && browser.browserType().name() === "firefox";
+        await page.addInitScript(intercept => {
+          window.links = [];
+          document.addEventListener("click", event => {
+            if (!event.target.download) return;
+            window.links.push(event.target.download);
+            if (intercept) {
+              event.preventDefault();
+              window.downloadBytes = fetch(event.target.href).then(response => response.arrayBuffer())
+                .then(bytes => Array.from(new Uint8Array(bytes)));
+            }
+          }, true);
+        }, firefoxWebp);
+        await page.goto(url + (chinese ? "?theme=dark" : "?theme=light"));
+        await page.locator("#exportFormat").selectOption(format);
+        await page.locator('[data-surface="batch"]').click();
+        const picker = page.locator("#batchFilesInput");
+        const buttons = page.locator("#batchItemList button");
+        const toast = page.locator("#toast");
+        const ext = format === "jpeg" ? "jpg" : format;
+        const inputs = await page.evaluate(() => ["red", "blue"].map(color => {
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 32;
+          const ctx = canvas.getContext("2d");
+          ctx.fillStyle = color;
+          ctx.fillRect(0, 0, 32, 32);
+          return canvas.toDataURL().split(",")[1];
+        }));
+        const files = ["甲", "乙"].map((letter, i) => ({
+          name: stem(letter) + ".png", mimeType: "image/png", buffer: Buffer.from(inputs[i], "base64"),
+        }));
+        const submit = async selection => {
+          if (selection) await picker.setInputFiles(selection);
+          assert.ok(await toast.isHidden());
+          const response = page.waitForResponse("**/api/batch");
+          await page.locator("#runWebBatchBtn").tap();
+          const {items} = await (await response).json();
+          await page.locator("#batchResults").waitFor();
+          return items;
+        };
+        const download = async (index, item) => {
+          const pending = firefoxWebp ? null : page.waitForEvent("download");
+          const count = await page.evaluate(() => window.links.length);
+          await buttons.nth(index).tap();
+          const file = pending && await pending;
+          await page.waitForFunction(before => window.links.length === before + 1, count);
+          const name = await page.evaluate(() => window.links.at(-1));
+          if (file) assert.equal(file.suggestedFilename().normalize("NFC"), name.normalize("NFC"));
+          const bytes = file ? fs.readFileSync(await file.path()) : Buffer.from(await page.evaluate(() => window.downloadBytes));
+          assert.deepEqual(bytes, Buffer.from(item.image_base64, "base64"));
+          assert.ok((await toast.ariaSnapshot()).includes(name));
+          assert.ok(Buffer.byteLength(name) <= (format === "webp" ? 250 : 252));
+          assert.ok(name.endsWith("-pixelpatch." + ext));
+          return {name, bytes};
+        };
+        const singles = [];
+        for (const input of files) {
+          const [item] = await submit([input]);
+          assert.equal(item.output_filename, "image-pixelpatch." + ext);
+          const result = await download(0, item);
+          assert.match(result.name, /^海+…[0-9a-f]{16}…潮+尾-pixelpatch\./);
+          const digest = result.name.split("…")[1];
+          if (digests.has(input.name)) assert.equal(digest, digests.get(input.name));
+          digests.set(input.name, digest);
+          singles.push(result);
+        }
+        assert.notEqual(singles[0].name, singles[1].name);
+        assert.notDeepEqual(singles[0].bytes, singles[1].bytes);
+        for (const order of [singles, [...singles].reverse()]) {
+          const folder = fs.mkdtempSync(path.join(dir, "pair-"));
+          for (const file of order) fs.writeFileSync(path.join(folder, file.name), file.bytes, {flag: "wx"});
+          for (const file of order) assert.deepEqual(fs.readFileSync(path.join(folder, file.name)), file.bytes);
+        }
+        const old = await buttons.first().elementHandle();
+        const mixed = {...files[0], name: "独立 A.01 (收).png"};
+        const items = await submit([files[0], {...files[0], buffer: Buffer.from("bad")}, files[1], mixed]);
+        assert.equal(items[1].ok, false);
+        assert.equal(await buttons.count(), 3);
+        await old.evaluate(button => button.click());
+        assert.equal(await page.evaluate(() => window.links.length), 2);
+        assert.ok(await toast.isHidden());
+        for (const [i, index] of [0, 2].entries()) {
+          const result = await download(i, items[index]);
+          assert.ok(result.name.startsWith(`#${index + 1}-海`));
+          assert.equal(result.name.split("…")[1], singles[i].name.split("…")[1]);
+          assert.deepEqual(result.bytes, singles[i].bytes);
+        }
+        assert.equal((await download(2, items[3])).name, "独立 A.01 (收)-pixelpatch." + ext);
+        if (format === "png") {
+          // The two spellings have different ASCII keys. Count their NFC
+          // equivalents before the first run, including the waiting file.
+          const first = {...files[0], name: "海".repeat(39) + "CAFÉ" + "潮".repeat(39) + "尾.png"};
+          const last = {...files[1], name: first.name.toLowerCase().normalize("NFD")};
+          const middle = Array.from({length: 23}, (_, i) => ({...files[0], name: `item-${i}.png`}));
+          const front = await submit([first, ...middle, last]);
+          assert.equal(front.length, 24);
+          const a = await download(0, front[0]);
+          assert.match(a.name, /^#1-海/);
+          const stale = await buttons.first().elementHandle();
+          await page.locator("#batchQueueInfo .queue-advance").tap();
+          assert.ok(await toast.isHidden());
+          const tail = await submit();
+          assert.equal(tail.length, 1);
+          const b = await download(0, tail[0]);
+          assert.match(b.name, /^#25-海/);
+          assert.equal(a.name.split("…")[1], b.name.split("…")[1]);
+          assert.notDeepEqual(a.bytes, b.bytes);
+          await stale.evaluate(button => button.click());
+          assert.equal(await page.evaluate(() => window.links.length), 7);
+          assert.ok((await toast.ariaSnapshot()).includes(b.name));
+        }
+      } finally {
+        await page.close();
+      }
+    }
+    console.log("Batch Unicode names, independent selections, stale buttons and output formats passed");
+  } finally {
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
+async function checkNumberedBatchDownloads(browser, url) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-numbered-"));
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator("#exportFormat").selectOption("png");
+    await page.locator('[data-surface="batch"]').click();
+    const names = ["same.png", "same.jpg", "#1-same.png", "#3-#1-same.png", "#4-#3-#1-SAME.png", "#15-same.png"];
+    const inputs = await page.evaluate(names => names.map((name, i) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32 + i;
+      canvas.height = 24;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = ["red", "blue", "green", "orange", "pink", "cyan"][i];
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const mimeType = name.endsWith(".jpg") ? "image/jpeg" : "image/png";
+      return {name, mimeType, bytes: canvas.toDataURL(mimeType).split(",")[1]};
+    }), names);
+    const files = inputs.map(({name, mimeType, bytes}) => ({name, mimeType, buffer: Buffer.from(bytes, "base64")}));
+    const submit = async selection => {
+      if (selection) await page.locator("#batchFilesInput").setInputFiles(selection);
+      const response = page.waitForResponse("**/api/batch");
+      await page.locator("#runWebBatchBtn").click();
+      const {items} = await (await response).json();
+      await page.locator("#batchResults").waitFor();
+      return items;
+    };
+    const download = async (items, index, stem) => {
+      const pending = page.waitForEvent("download");
+      await page.locator("#batchItemList button").nth(index).click();
+      const file = await pending;
+      const name = file.suggestedFilename();
+      assert.equal(name, stem + "-pixelpatch.png");
+      assert.ok((await page.locator("#toast").ariaSnapshot()).includes(name));
+      const bytes = fs.readFileSync(await file.path());
+      assert.deepEqual(bytes, Buffer.from(items[index].image_base64, "base64"));
+      return {name, bytes};
+    };
+    const checkWrites = downloads => {
+      for (const order of [downloads, [...downloads].reverse()]) {
+        const folder = fs.mkdtempSync(path.join(dir, "order-"));
+        for (const {name, bytes} of order) fs.writeFileSync(path.join(folder, name), bytes, {flag: "wx"});
+        for (const {name, bytes} of order) assert.deepEqual(fs.readFileSync(path.join(folder, name)), bytes);
+      }
+    };
+    const same = await submit(files);
+    assert.deepEqual(same.slice(0, 3).map(item => item.output_filename),
+      ["same-pixelpatch.png", "same-pixelpatch.png", "1-same-pixelpatch.png"]);
+    const expected = ["#1-same", "#2-same", "#3-#1-same", "#4-#3-#1-same", "#5-#4-#3-#1-SAME", "#15-same"];
+    const downloads = [];
+    for (const [index, stem] of expected.entries()) downloads.push(await download(same, index, stem));
+    checkWrites(downloads);
+
+    const waiting = {...files[2], name: "#1-SAME.png"};
+    const fillers = Array.from({length: 22}, (_, i) => ({...files[0], name: `fill-${i}.png`}));
+    const front = await submit([files[0], files[1], ...fillers, waiting]);
+    assert.equal(front.length, 24);
+    const first = await download(front, 0, "#1-same");
+    await page.locator("#batchQueueInfo .queue-advance").click();
+    const tail = await submit();
+    assert.equal(tail.length, 1);
+    const last = await download(tail, 0, "#25-#1-SAME");
+    checkWrites([first, last]);
+    assert.notDeepEqual(first.bytes, last.bytes);
+    const fresh = await submit([waiting]);
+    await download(fresh, 0, "#1-SAME");
+    console.log("Numbered batch download collisions, continuation and reselection passed");
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -2561,8 +2769,8 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     const imageFile = page.waitForEvent("download");
     await duplicate.press("Enter");
     const duplicateDownload = await imageFile;
-    assert.equal(duplicateDownload.suggestedFilename(), "#4-image-pixelpatch.png");
-    assert.match(await el("toast").ariaSnapshot(), /Download requested for #4-image-pixelpatch.png.*Check/);
+    assert.equal(duplicateDownload.suggestedFilename(), "#4-春天-pixelpatch.png");
+    assert.match(await el("toast").ariaSnapshot(), /Download requested for #4-春天-pixelpatch.png.*Check/);
     assert.deepEqual(fs.readFileSync(await duplicateDownload.path()), Buffer.from(first.items[3].image_base64, "base64"));
     assert.ok(await next.isVisible());
     assert.match(await summary(), /Check your browser downloads/);
@@ -4109,6 +4317,8 @@ async function main() {
     await checkComposition(browser, url);
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);
+    await checkBatchDownloadNames(browser, url);
+    await checkNumberedBatchDownloads(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

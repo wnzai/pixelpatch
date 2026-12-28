@@ -2332,13 +2332,13 @@
     return stem.normalize("NFC").toLowerCase();
   }
 
-  function imageDownloadName(stem, suffix, ext) {
+  function imageDownloadName(stem, suffix, ext, prefix = "") {
     // Firefox can truncate names beyond 252 bytes (250 for WebP).
     // Reserve the ASCII ending first and keep whole user-visible characters.
     const ending = `-pixelpatch${suffix}.${ext}`;
     const encoder = new TextEncoder();
-    const budget = (ext === "webp" ? 250 : 252) - ending.length;
-    if (encoder.encode(stem).length <= budget) return stem + ending;
+    const budget = (ext === "webp" ? 250 : 252) - prefix.length - ending.length;
+    if (encoder.encode(stem).length <= budget) return prefix + stem + ending;
 
     // A 64-bit FNV-1a digest of the full stem distinguishes names whose
     // only difference would be omitted, even when exported independently.
@@ -2366,7 +2366,7 @@
       tail = parts[i] + tail;
       remaining -= size;
     }
-    return head + marker + tail + ending;
+    return prefix + head + marker + tail + ending;
   }
 
   function exportSettings(previous = null) {
@@ -2704,6 +2704,7 @@
       next: root.querySelector(".queue-next"),
       entries: [],
       files: [],
+      downloadNames: new Map(),
       waiting: 0,
       removed: 0,
       page: 0,
@@ -2886,19 +2887,77 @@
     renderBusyButton(queue.run);
   }
 
+  function batchDownloadStem(name) {
+    const leaf = name.split(/[\\/]/).pop();
+    const dot = leaf.lastIndexOf(".");
+    const stem = (dot > 0 ? leaf.slice(0, dot) : leaf)
+      .replace(/[\p{Cc}\p{Bidi_Control}<>:"|?*]/gu, "_")
+      .replace(/^[.\s]+|[.\s]+$/gu, "");
+    // A device name followed by a dot is still reserved on Windows.
+    return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*\./i.test(stem) ? "_" + stem : stem || "image";
+  }
+
+  function batchDownloadNames(ext) {
+    if (batch.downloadNames.has(ext)) return batch.downloadNames.get(ext);
+
+    // Plan the entire selection, including later rounds, with the actual
+    // extension and byte budget. Only numbered names have a reserved prefix.
+    const names = [];
+    const unnumbered = new Map();
+    const numbered = [];
+    for (const entry of batch.entries) {
+      if (entry.duplicate) {
+        numbered.push(entry);
+        continue;
+      }
+      const name = imageDownloadName(entry.downloadStem, "", ext);
+      names[entry.position - 1] = name;
+      const key = nameKey(name);
+      if (!unnumbered.has(key)) unnumbered.set(key, []);
+      unnumbered.get(key).push(entry);
+    }
+    for (const [key, group] of unnumbered) {
+      if (group.length > 1) {
+        numbered.push(...group);
+        unnumbered.delete(key);
+      }
+    }
+    // A numbered name can displace an existing literal "#1-..." name.
+    // Its own prefix may displace another, so process each newcomer too.
+    for (const entry of numbered) {
+      const name = imageDownloadName(entry.downloadStem, "", ext, `#${entry.position}-`);
+      names[entry.position - 1] = name;
+      const key = nameKey(name);
+      const displaced = unnumbered.get(key);
+      if (displaced) {
+        numbered.push(...displaced);
+        unnumbered.delete(key);
+      }
+    }
+    batch.downloadNames.set(ext, names);
+    return names;
+  }
+
   function setQueueFiles(queue, files) {
     queue.round = 1;
-    // Match the server's ASCII stem before the output format is known. Count
-    // the entire selection so waiting and restored files keep their identity.
-    const counts = new Map();
+    queue.downloadNames.clear();
+    // Keep existing ASCII collision numbering and also catch equivalent
+    // Unicode names across the entire selection, including waiting files.
+    const asciiCounts = new Map();
+    const nameCounts = new Map();
     queue.entries = files.map((file, index) => {
       const dot = file.name.lastIndexOf(".");
       const stem = dot > 0 ? file.name.slice(0, dot) : file.name;
       const key = stem.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 48).toLowerCase() || "image";
-      counts.set(key, (counts.get(key) || 0) + 1);
-      return { file, position: index + 1, status: "waiting", key };
+      const downloadStem = batchDownloadStem(file.name);
+      const downloadKey = nameKey(downloadStem);
+      asciiCounts.set(key, (asciiCounts.get(key) || 0) + 1);
+      nameCounts.set(downloadKey, (nameCounts.get(downloadKey) || 0) + 1);
+      return { file, position: index + 1, status: "waiting", key, downloadStem, downloadKey };
     });
-    for (const entry of queue.entries) entry.duplicate = counts.get(entry.key) > 1;
+    for (const entry of queue.entries) {
+      entry.duplicate = asciiCounts.get(entry.key) > 1 || nameCounts.get(entry.downloadKey) > 1;
+    }
     queue.page = 0;
     queue.details.open = false;
     updateQueue(queue);
@@ -3171,7 +3230,8 @@
 
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${status}`;
-      const position = batch.files[idx]?.position ?? idx + 1;
+      const entry = batch.files[idx];
+      const position = entry.position;
       const name = `<span>#${position} <bdi>${escapeHtml(item.filename)}</bdi></span>`;
       if (item.ok) {
         tile.innerHTML = `
@@ -3187,7 +3247,8 @@
         button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
         button.addEventListener("click", () => {
           if (batch.result !== data || !button.isConnected) return;
-          const filename = batch.files[idx]?.duplicate ? `#${position}-${item.output_filename}` : item.output_filename;
+          const ext = item.output_filename.split(".").pop();
+          const filename = batchDownloadNames(ext)[position - 1];
           downloadBase64(item.image_base64, item.mime_type, filename);
           showDownloadRequest(filename, batch, button);
         });

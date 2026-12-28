@@ -4551,6 +4551,83 @@ sys.stdout.buffer.write(data[:33] + struct.pack('>I', len(chunk) - 4) + chunk +
 `], {input: clean});
 }
 
+async function checkExifOrientationRecovery(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-orientation-"));
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+  try {
+    // Replace the fixture's GPS APP1 segment with a valid APP1 holding only Orientation 7.
+    const base = fs.readFileSync(path.join(__dirname, "fixtures", "synthetic-gps.jpg"));
+    assert.equal(base.readUInt16BE(2), 0xffe1);
+    const app = Buffer.from("ffe1002245786966000049492a0008000000010012010300010000000000000000000000", "hex");
+    assert.equal(app.length, 36);
+    app.writeUInt16LE(7, 28);
+    const source = path.join(dir, "orientation-7.jpg");
+    fs.writeFileSync(source, Buffer.concat([base.subarray(0, 2), app, base.subarray(4 + base.readUInt16BE(4))]));
+    const small = path.join(dir, "small.png");
+    execFileSync(binary, ["sample", "--width", "20", "--height", "20", "-o", small]);
+    const inputs = [source, small].map(file => sha(fs.readFileSync(file)));
+    const crop = {op: "crop", x: 37, y: 91, width: 40, height: 30};
+    const recipe = {version: 1, strip_metadata: true, operations: [crop]};
+    const recipeFile = path.join(dir, "recipe.json");
+    fs.writeFileSync(recipeFile, JSON.stringify(recipe));
+    const cliFile = path.join(dir, "cli.png");
+    execFileSync(binary, ["apply", "-i", source, "-o", cliFile, "-r", recipeFile]);
+    const cli = fs.readFileSync(cliFile);
+    // One more pixel either way overflows the upright 77x121 image.
+    for (const [x, y] of [[38, 91], [37, 92]]) {
+      fs.writeFileSync(recipeFile, JSON.stringify({...recipe, operations: [{...crop, x, y}]}));
+      assert.throws(() => execFileSync(binary, ["apply", "-i", source, "-o", path.join(dir, "bad.png"), "-r", recipeFile], {stdio: "pipe"}),
+        error => String(error.stderr).includes(`invalid crop rectangle (${x}, ${y}, 40x30) for 77x121 image`));
+    }
+    const dims = text => page.waitForFunction(text => document.querySelector("#metricDims").textContent === text, text);
+    const apply = async () => {
+      const response = page.waitForResponse("**/api/process");
+      await el("applyJsonBtn").click();
+      const result = await response;
+      assert.equal(result.status(), 200);
+      const api = Buffer.from((await result.json()).image_base64, "base64");
+      assert.ok(api.equals(cli), "Studio API PNG must match the CLI");
+      await dims("77×121 → 40×30");
+      const download = page.waitForEvent("download");
+      await el("exportBtn").click();
+      const file = await download;
+      assert.ok(file.suggestedFilename().endsWith(".png"));
+      const exported = fs.readFileSync(await file.path());
+      assert.ok(exported.equals(cli), "exported PNG must match the CLI");
+      return exported;
+    };
+    await page.goto(url + "?theme=dark");
+    await el("fileInput").setInputFiles(source);
+    await page.waitForSelector("#exportBtn:enabled");
+    await dims("77×121");
+    await page.locator('[data-tab="history"]').click();
+    await el("recipeJsonArea").fill(JSON.stringify(recipe));
+    const before = await apply();
+    // The crop cannot fit the replacement image; the server rejects it.
+    const rejected = page.waitForResponse(r => r.url().endsWith("/api/process"));
+    await el("fileInput").setInputFiles(small);
+    assert.equal((await rejected).status(), 400);
+    await dims("20×20");
+    await el("errorBanner").waitFor();
+    assert.equal(await el("historyCounter").innerText(), "1/1");
+    // Selecting the original again and restoring the recipe produces the same output.
+    await el("fileInput").setInputFiles(source);
+    await dims("77×121");
+    await el("recipeJsonArea").fill("changed");
+    await el("restoreRecipeBtn").click();
+    assert.deepEqual(JSON.parse(await el("recipeJsonArea").inputValue()).operations, [crop]);
+    const restored = await apply();
+    assert.ok(restored.equals(before));
+    assert.deepEqual([source, small].map(file => sha(fs.readFileSync(file))), inputs, "inputs must stay unchanged");
+    console.log("Studio EXIF orientation 7 edge crop, rejected replacement and recipe recovery passed", sha(cli));
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkMetadataSuggestions(browser, url) {
   const tagged = tagPng(Buffer.from(await (await fetch(url + "/api/sample")).arrayBuffer()));
   const gps = fs.readFileSync(path.join(__dirname, "fixtures", "synthetic-gps.jpg"));
@@ -5860,6 +5937,7 @@ async function main() {
     await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
+    await checkExifOrientationRecovery(browser, url, binary);
     await checkMetadataSuggestions(browser, url);
     await checkBatchRetry(browser, url);
     await checkQueueJump(browser, url);

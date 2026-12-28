@@ -1,11 +1,14 @@
 use std::process::Command;
 
+use image::GenericImageView;
+
 use pixelpatch::audit::{
     AuditPolicy, AuditSeverity, audit_encoded_bytes, audit_processed_item, builtin_audit_profiles,
     detect_embedded_metadata, find_audit_profile,
 };
 use pixelpatch::batch::{BatchOptions, run_batch};
 use pixelpatch::contact_sheet::{ContactSheetOptions, build_contact_sheet};
+use pixelpatch::error::PixelPatchError;
 use pixelpatch::export_pack::{
     find_export_template, render_export_pack, render_export_pack_with_audit,
 };
@@ -1004,6 +1007,146 @@ fn gps_removal_overrides_retention_before_encoding() {
             .recipe
             .strip_metadata
     );
+}
+
+fn jpeg_with_orientation(base: &[u8], orientation: u16) -> Vec<u8> {
+    let mut app = vec![
+        0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    app[28..30].copy_from_slice(&orientation.to_le_bytes());
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&base[..2]);
+    if base.len() > 5 && base[2] == 0xff && base[3] == 0xe1 {
+        let old_len = u16::from_be_bytes([base[4], base[5]]) as usize + 2;
+        out.extend_from_slice(&app);
+        out.extend_from_slice(&base[2 + old_len..]);
+    } else {
+        out.extend_from_slice(&app);
+        out.extend_from_slice(&base[2..]);
+    }
+    out
+}
+
+#[test]
+fn exif_orientation_all_eight_transformations_have_independent_pixel_guards() {
+    let source = generate_sample_photo(120, 80);
+    let (base, _) = encode_image(
+        &source,
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 95,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap();
+    let (decoded, _) = pixelpatch::ops::decode_image(&base).unwrap();
+    let (w, h) = decoded.dimensions();
+    for orientation in 1..=8u16 {
+        let bytes = jpeg_with_orientation(&base, orientation);
+        let processed = process_bytes(
+            &bytes,
+            &Recipe::default(),
+            EncodeOptions {
+                format: OutputFormat::Png,
+                jpeg_quality: 90,
+                target_max_bytes: None,
+            },
+        )
+        .unwrap();
+        let (actual, _) = pixelpatch::ops::decode_image(&processed.encoded).unwrap();
+        let (ow, oh) = if orientation >= 5 { (h, w) } else { (w, h) };
+        assert_eq!(actual.dimensions(), (ow, oh), "orientation {orientation}");
+        for oy in [0, oh / 3, oh.saturating_sub(1)] {
+            for ox in [0, ow / 3, ow.saturating_sub(1)] {
+                let (sx, sy) = oriented_source_pixel(orientation, (w, h), ox, oy);
+                let expected = decoded.get_pixel(sx, sy);
+                let got = actual.get_pixel(ox, oy);
+                assert_eq!(expected, got, "orientation {orientation} at {ox},{oy}");
+            }
+        }
+        assert!(
+            !detect_embedded_metadata(&processed.encoded).has_metadata,
+            "orientation {orientation}"
+        );
+    }
+}
+
+/// Source pixel shown at upright position (ox, oy) for an EXIF orientation of a w x h image.
+fn oriented_source_pixel(orientation: u16, (w, h): (u32, u32), ox: u32, oy: u32) -> (u32, u32) {
+    match orientation {
+        1 => (ox, oy),
+        2 => (w - 1 - ox, oy),
+        3 => (w - 1 - ox, h - 1 - oy),
+        4 => (ox, h - 1 - oy),
+        5 => (oy, ox),
+        6 => (oy, h - 1 - ox),
+        7 => (w - 1 - oy, h - 1 - ox),
+        8 => (w - 1 - oy, ox),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn exif_orientation_edge_crops_accept_exact_bounds_and_reject_one_pixel_overflow() {
+    let fixture = include_bytes!("fixtures/synthetic-gps.jpg");
+    let (decoded, _) = pixelpatch::ops::decode_image(fixture).unwrap();
+    let (w, h) = decoded.dimensions();
+    assert_eq!((w, h), (121, 77));
+    let (cw, ch) = (40, 30);
+    let crop = |x, y| {
+        Recipe::new(
+            "edge crop",
+            vec![Operation::Crop {
+                x,
+                y,
+                width: cw,
+                height: ch,
+            }],
+        )
+    };
+    for orientation in 1..=8u16 {
+        let oriented = jpeg_with_orientation(fixture, orientation);
+        let (ow, oh) = if orientation >= 5 { (h, w) } else { (w, h) };
+        // The bottom-right corner, away from the origin, of the upright image.
+        let (x, y) = (ow - cw, oh - ch);
+        let result = process_bytes(&oriented, &crop(x, y), EncodeOptions::default())
+            .unwrap_or_else(|e| panic!("orientation {orientation} crop {x},{y}: {e}"));
+        let (actual, _) = pixelpatch::ops::decode_image(&result.encoded).unwrap();
+        assert_eq!(actual.dimensions(), (cw, ch), "orientation {orientation}");
+        for cy in 0..ch {
+            for cx in 0..cw {
+                let (sx, sy) = oriented_source_pixel(orientation, (w, h), x + cx, y + cy);
+                assert_eq!(
+                    actual.get_pixel(cx, cy),
+                    decoded.get_pixel(sx, sy),
+                    "orientation {orientation} at crop pixel {cx},{cy}"
+                );
+            }
+        }
+        for (bx, by) in [(x + 1, y), (x, y + 1)] {
+            match process_bytes(&oriented, &crop(bx, by), EncodeOptions::default()) {
+                Err(PixelPatchError::InvalidCrop {
+                    x: ex,
+                    y: ey,
+                    width,
+                    height,
+                    img_width,
+                    img_height,
+                }) => assert_eq!(
+                    (ex, ey, width, height, img_width, img_height),
+                    (bx, by, cw, ch, ow, oh),
+                    "orientation {orientation}"
+                ),
+                other => panic!(
+                    "orientation {orientation} crop {bx},{by} must fail as an invalid crop, got {:?}",
+                    other.map(|r| r.encoded.len())
+                ),
+            }
+        }
+    }
 }
 
 #[test]

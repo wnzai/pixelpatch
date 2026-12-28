@@ -3424,6 +3424,43 @@ async function checkQueueDownloadLifecycle(browser, url) {
   }
 }
 
+async function checkAsyncBase64Lifecycle(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  try {
+    await page.goto(url);
+    await page.locator('[data-surface="batch"]').click();
+    await el("batchFilesInput").setInputFiles({name: "seed.png", mimeType: "image/png", buffer: await page.evaluate(() => {
+      const c = document.createElement("canvas"); c.width = 900; c.height = 800;
+      const g = c.getContext("2d"), data = g.createImageData(900, 800); let x = 9;
+      for (let i = 0; i < data.data.length; i++) { x = Math.imul(1664525, x) + 1013904223 >>> 0; data.data[i] = i % 4 === 3 ? 255 : x >>> 24; }
+      g.putImageData(data, 0, 0); return fetch(c.toDataURL()).then(r => r.arrayBuffer());
+    })});
+    const response = page.waitForResponse("**/api/batch");
+    await el("runWebBatchBtn").click();
+    const result = await response;
+    assert.ok((await result.json()).items[0].image_base64.length > 2 * 1024 * 1024);
+    await el("batchResults").waitFor();
+    await page.context().setOffline(true);
+    await page.evaluate(() => { window._atob = window.atob; window.links = []; HTMLAnchorElement.prototype.click = function () { window.links.push(this.download); }; });
+    const button = el("batchItemList").locator("button").first();
+    await button.click(); await button.click();
+    assert.equal(await button.getAttribute("aria-busy"), "true");
+    await el("studioLanguageBtn").click();
+    await page.waitForTimeout(600);
+    assert.deepEqual(await page.evaluate(() => window.links), []);
+    await page.context().setOffline(false);
+    await page.evaluate(() => { window.atob = () => { throw new Error("injected decode failure"); }; });
+    await button.click();
+    await page.waitForFunction(() => document.querySelector("#toast:not(.hidden)")?.textContent.includes("failed"));
+    assert.equal(await button.getAttribute("aria-busy"), null);
+    await page.evaluate(() => { window.atob = window._atob; });
+    await button.click();
+    await page.waitForFunction(() => window.links.length === 1, null, {timeout: 10000});
+    console.log("Async Base64 lifecycle, language redraw, cancellation, retry and failure recovery passed");
+  } finally { await page.close(); }
+}
+
 async function checkBatchBundle(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
   const el = id => page.locator("#" + id);
@@ -5752,6 +5789,7 @@ async function main() {
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
     await checkQueueDownloadLifecycle(browser, url);
+    await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
     await checkMetadataSuggestions(browser, url);

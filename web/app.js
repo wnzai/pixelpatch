@@ -2819,7 +2819,7 @@
         const filename = `${state.sourceName}-export-pack-sheet.png`;
         downloadBase64(data.contact_sheet_base64, "image/png", filename, button,
           () => currentPack(pack) && pack.data === data,
-          ok => { if (ok) showDownloadRequest(filename, data, button); });
+          ok => { if (ok) showDownloadRequest(filename, data, button); else showToast(message("Download failed. Try again.")); });
       });
     }
     applyAuditPill(els.packAuditStatus, audit.overall_status);
@@ -2859,8 +2859,8 @@
       button.addEventListener("click", () => {
         if (tile.isConnected && currentPack(pack)) {
           downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button,
-            () => tile.isConnected && currentPack(pack),
-            ok => { if (ok) showDownloadRequest(v.summary.filename, data, button); });
+            () => currentPack(pack),
+            ok => { if (ok) showDownloadRequest(v.summary.filename, data, button); else showToast(message("Download failed. Try again.")); });
         }
       });
       els.packVariantList.appendChild(tile);
@@ -3147,7 +3147,7 @@
     bind("downloadBatchSheetBtn", button => {
       downloadBase64(data.contact_sheet_base64, "image/png", names.sheet, button,
         () => batch.result === data,
-        ok => { if (ok) { recordBatchRequest("sheet"); showDownloadRequest(names.sheet, batch, button); } });
+        ok => { if (ok) { recordBatchRequest("sheet"); showDownloadRequest(names.sheet, batch, button); } else showToast(message("Download failed. Try again.")); });
     });
   }
 
@@ -3703,8 +3703,8 @@
           if (batch.result !== data || !button.isConnected || !plan.names) return;
           const filename = plan.names[position - 1];
           downloadBase64(item.image_base64, item.mime_type, filename, button,
-            () => batch.result === data && button.isConnected,
-            ok => { if (ok) { if (button.dataset.oversized !== undefined) recordBatchRequest(idx); showDownloadRequest(filename, batch, button); } });
+            () => batch.result === data,
+            ok => { if (ok) { if (button.dataset.oversized !== undefined) recordBatchRequest(idx); showDownloadRequest(filename, batch, button); } else showToast(message("Download failed. Try again.")); });
         });
       } else {
         tile.innerHTML = `

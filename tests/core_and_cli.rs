@@ -1,5 +1,7 @@
 use std::process::Command;
 
+use image::GenericImageView;
+
 use pixelpatch::audit::{
     AuditPolicy, AuditSeverity, audit_encoded_bytes, audit_processed_item, builtin_audit_profiles,
     detect_embedded_metadata, find_audit_profile,
@@ -1004,6 +1006,53 @@ fn gps_removal_overrides_retention_before_encoding() {
             .recipe
             .strip_metadata
     );
+}
+
+fn jpeg_with_orientation(base: &[u8], orientation: u16) -> Vec<u8> {
+    let mut tiff = Vec::new();
+    tiff.extend_from_slice(b"II");
+    tiff.extend_from_slice(&42u16.to_le_bytes());
+    tiff.extend_from_slice(&8u32.to_le_bytes());
+    tiff.extend_from_slice(&1u16.to_le_bytes());
+    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+    tiff.extend_from_slice(&3u16.to_le_bytes());
+    tiff.extend_from_slice(&1u32.to_le_bytes());
+    tiff.extend_from_slice(&orientation.to_le_bytes());
+    tiff.extend_from_slice(&0u16.to_le_bytes());
+    tiff.extend_from_slice(&0u32.to_le_bytes());
+    let mut payload = b"Exif\0\0".to_vec(); payload.extend_from_slice(&tiff);
+    let mut out = Vec::new(); out.extend_from_slice(&base[..2]);
+    out.extend_from_slice(b"\xFF\xE1");
+    out.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+    out.extend_from_slice(&payload); out.extend_from_slice(&base[2..]); out
+}
+
+#[test]
+fn exif_orientation_all_eight_transformations_have_independent_pixel_guards() {
+    let source = generate_sample_photo(120, 80);
+    let (base, _) = encode_image(&source, EncodeOptions { format: OutputFormat::Jpeg, jpeg_quality: 95, target_max_bytes: None }).unwrap();
+    let (decoded, _) = pixelpatch::ops::decode_image(&base).unwrap();
+    let (w, h) = decoded.dimensions();
+    for orientation in 1..=8u16 {
+        let bytes = jpeg_with_orientation(&base, orientation);
+        let processed = process_bytes(&bytes, &Recipe::default(), EncodeOptions { format: OutputFormat::Png, jpeg_quality: 90, target_max_bytes: None }).unwrap();
+        let (actual, _) = pixelpatch::ops::decode_image(&processed.encoded).unwrap();
+        let (ow, oh) = if orientation >= 5 { (h, w) } else { (w, h) };
+        assert_eq!(actual.dimensions(), (ow, oh), "orientation {orientation}");
+        for oy in [0, oh / 3, oh.saturating_sub(1)] {
+            for ox in [0, ow / 3, ow.saturating_sub(1)] {
+                let (sx, sy) = match orientation {
+                    1 => (ox, oy), 2 => (w - 1 - ox, oy), 3 => (w - 1 - ox, h - 1 - oy),
+                    4 => (ox, h - 1 - oy), 5 => (oy, ox), 6 => (oy, h - 1 - ox),
+                    7 => (w - 1 - oy, h - 1 - ox), 8 => (w - 1 - oy, ox), _ => unreachable!(),
+                };
+                let expected = decoded.get_pixel(sx, sy);
+                let got = actual.get_pixel(ox, oy);
+                for channel in 0..3 { assert!((i16::from(expected[channel]) - i16::from(got[channel])).abs() <= 28, "orientation {orientation} at {ox},{oy}"); }
+            }
+        }
+        assert!(!detect_embedded_metadata(&processed.encoded).has_metadata, "orientation {orientation}");
+    }
 }
 
 #[test]

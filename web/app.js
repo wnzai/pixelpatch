@@ -1995,7 +1995,7 @@
     const ops = state.recipe.operations || [];
     const count = t(ops.length === 1 ? "{0} op" : "{0} ops", ops.length);
     els.pipelineCountMeta.textContent = count;
-    const metaTag = t(state.recipe.strip_metadata !== false ? "EXIF strip" : "keep EXIF");
+    const metaTag = t(state.recipe.strip_metadata !== false ? "EXIF strip" : "Keep if unchanged");
     els.activeRecipePill.textContent = `${count} · ${metaTag}`;
     if (ops.length === 0) {
       els.pipelineList.innerHTML = `<div class="empty-muted">${t(state.recipe.strip_metadata ? "No pixel operations active (metadata strip enabled)." : "No pixel operations active.")}</div>`;

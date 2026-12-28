@@ -191,32 +191,7 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             "don't adjust saturation",
         ],
     );
-    let negate_strip_metadata = contains_any(
-        &lower,
-        &[
-            "不要去元数据",
-            "不要去除元数据",
-            "不要去掉元数据",
-            "不要清除元数据",
-            "不要删除元数据",
-            "不要清理元数据",
-            "不要去exif",
-            "不要去 exif",
-            "不要去除exif",
-            "不要去除 exif",
-            "不要删exif",
-            "不要删 exif",
-            "不要清理exif",
-            "不要清理 exif",
-            "don't strip metadata",
-            "do not strip metadata",
-            "don't remove metadata",
-            "don't strip exif",
-            "do not strip exif",
-            "don't remove exif",
-            "no exif strip",
-        ],
-    );
+    let (wants_keep_meta, wants_strip_meta) = metadata_intent(&lower);
 
     let intensity = if contains_any(
         &lower,
@@ -239,27 +214,6 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     };
 
     // High-level studio/workflow intents.
-    let metadata_cleanup_only = negate_strip_metadata
-        || contains_any(
-            &lower,
-            &[
-                "清理元数据",
-                "清理exif",
-                "清理 exif",
-                "清除元数据",
-                "清除exif",
-                "清除 exif",
-                "去除元数据",
-                "去除exif",
-                "去除 exif",
-                "去掉元数据",
-                "去掉exif",
-                "去掉 exif",
-                "删除元数据",
-                "删除exif",
-                "删除 exif",
-            ],
-        );
     if contains_any(
         &lower,
         &[
@@ -278,7 +232,7 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             "清理图片",
             "清理照片",
         ],
-    ) || (lower.contains("清理") && !metadata_cleanup_only)
+    ) || (lower.contains("清理") && !wants_keep_meta && !wants_strip_meta)
     {
         matched.push("clean_product_photo".into());
         auto_level = Some(1.0);
@@ -858,72 +812,21 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     }
 
     // Metadata privacy (respect negation and detect keep vs strip conflict).
-    let wants_keep_meta = negate_strip_metadata
-        || contains_any(
-            &lower,
-            &[
-                "keep metadata",
-                "preserve exif",
-                "keep exif",
-                "保留元数据",
-                "保留exif",
-                "保留 exif",
-            ],
-        );
-    let wants_strip_meta = !negate_strip_metadata
-        && contains_any(
-            &lower,
-            &[
-                "strip metadata",
-                "remove metadata",
-                "remove exif",
-                "strip exif",
-                "no exif",
-                "privacy",
-                "remove gps",
-                "strip gps",
-                "去元数据",
-                "去除元数据",
-                "去掉元数据",
-                "清除元数据",
-                "删除元数据",
-                "清理元数据",
-                "去exif",
-                "去 exif",
-                "去除exif",
-                "去除 exif",
-                "去掉exif",
-                "去掉 exif",
-                "清除exif",
-                "清除 exif",
-                "清理exif",
-                "清理 exif",
-                "删除exif",
-                "删除 exif",
-                "抹除exif",
-                "抹掉exif",
-                "隐私",
-                "去定位",
-                "去gps",
-                "去 gps",
-            ],
-        );
-
     if wants_keep_meta && wants_strip_meta {
-        strip_metadata = true;
         unsupported_hints.push(if is_zh {
             "检测到冲突需求（同时要求保留与去除元数据），默认保持剥离元数据以保护隐私。".into()
         } else {
             "Conflicting intent detected (both keep and strip metadata requested); kept privacy-safe default (strip metadata).".into()
         });
-    } else if wants_keep_meta {
+    }
+    if wants_keep_meta && !wants_strip_meta {
         matched.push("keep_metadata".into());
         strip_metadata = false;
         notes.push("configured to keep metadata where pass-through is possible".into());
     } else if wants_strip_meta {
         matched.push("strip_metadata".into());
         strip_metadata = true;
-        notes.push("stripped EXIF/GPS/container metadata".into());
+        notes.push("configured to strip EXIF/GPS/container metadata".into());
     }
 
     let mut ops = Vec::new();
@@ -1313,6 +1216,90 @@ fn parse_target_kb_intent(lower: &str) -> Option<u64> {
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
+}
+
+// Resolve each operation against its own object before combining requests.
+// An explicit removal always wins, including a request to remove GPS alone.
+fn metadata_intent(lower: &str) -> (bool, bool) {
+    let mut keep = false;
+    let mut strip = contains_any(lower, &["隐私", "privacy"]);
+    for object in ["元数据", "exif", "gps", "定位", "位置信息"] {
+        let location = matches!(object, "gps" | "定位" | "位置信息");
+        for (at, _) in lower.match_indices(object) {
+            let prefix = lower[..at].trim_end();
+            let prefix = ["原图的", "照片的", "图片的", "原始", "所有", "全部"]
+                .iter()
+                .find_map(|word| prefix.strip_suffix(word))
+                .unwrap_or(prefix)
+                .trim_end();
+            for action in [
+                "保留", "保存", "保住", "去除", "去掉", "清除", "清理", "删除", "移除", "抹除",
+                "抹掉", "删", "去",
+            ] {
+                let Some(before) = prefix.strip_suffix(action) else {
+                    continue;
+                };
+                let preserve = matches!(action, "保留" | "保存" | "保住");
+                let negated = chinese_negated(before, &["把", "将", "做", "进行"]);
+                if preserve != negated {
+                    keep |= !location;
+                } else {
+                    strip = true;
+                }
+                break;
+            }
+        }
+    }
+
+    let normalized = lower.replace(['’', '‘'], "'");
+    for clause in normalized.split([',', '.', ';', '!', '?', '，', '。', '；', '！', '？', '\n'])
+    {
+        let words: Vec<_> = clause.split_whitespace().collect();
+        for (i, object) in words.iter().enumerate() {
+            if !matches!(*object, "metadata" | "exif" | "gps" | "location") {
+                continue;
+            }
+            let mut prefix = words[..i].iter().rev().copied().skip_while(|word| {
+                matches!(
+                    *word,
+                    "the"
+                        | "all"
+                        | "any"
+                        | "original"
+                        | "image"
+                        | "photo"
+                        | "embedded"
+                        | "my"
+                        | "your"
+                        | "its"
+                )
+            });
+            let action = prefix.next();
+            let preserve = matches!(action, Some("keep" | "preserve" | "retain" | "save"));
+            let remove = matches!(
+                action,
+                Some("remove" | "strip" | "delete" | "erase" | "clear" | "discard" | "drop")
+            );
+            let negated = matches!(
+                prefix.next(),
+                Some("don't" | "dont" | "not" | "never" | "no" | "without" | "avoid" | "skip")
+            );
+            if preserve || remove {
+                if preserve != negated {
+                    keep |= matches!(*object, "metadata" | "exif");
+                } else {
+                    strip = true;
+                }
+            } else if action == Some("no") {
+                if *object == "exif" && words.get(i + 1) == Some(&"strip") {
+                    keep = true;
+                } else {
+                    strip = true;
+                }
+            }
+        }
+    }
+    (keep, strip)
 }
 
 // An explicit request to retain color takes precedence over a monochrome

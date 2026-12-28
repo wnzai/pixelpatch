@@ -155,6 +155,71 @@ fn metadata_chunk_is_stripped_by_default() {
     assert!(cleaned.report.metadata_stripped);
     assert!(!cleaned.encoded.windows(4).any(|w| w == b"tEXt"));
     assert!(!cleaned.encoded.windows(3).any(|w| w == b"GPS"));
+
+    for prompt in [
+        "别去掉元数据",
+        "不需要清理 EXIF",
+        "不要删除原图的元数据",
+        "Don’t remove EXIF",
+        "Do not strip the original metadata",
+        "不要锐化，保留元数据",
+        "No sharpening, preserve metadata",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(!suggestion.recipe.strip_metadata, "{prompt}");
+        let result = process_bytes(&png, &suggestion.recipe, EncodeOptions::default()).unwrap();
+        assert_eq!(result.encoded, png, "{prompt}");
+        assert!(!result.report.metadata_stripped);
+    }
+    for prompt in [
+        "不要保留元数据",
+        "别保留 EXIF",
+        "Don't keep metadata",
+        "Do not preserve EXIF",
+        "不要去掉元数据，去 GPS",
+        "保留 EXIF，去掉定位信息",
+        "Don't strip metadata, remove GPS",
+        "Keep metadata, strip EXIF",
+        "别去掉元数据；删除元数据",
+        "不要保留元数据，别去掉 EXIF",
+        "不要锐化，去掉元数据",
+        "Do not sharpen, remove metadata",
+        "黑白，别去掉原图的颜色；去掉元数据",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(suggestion.recipe.strip_metadata, "{prompt}");
+        let result = process_bytes(&png, &suggestion.recipe, EncodeOptions::default()).unwrap();
+        assert!(result.report.metadata_stripped);
+        assert!(
+            !detect_embedded_metadata(&result.encoded).has_metadata,
+            "{prompt}"
+        );
+        assert_eq!(
+            decode_rgba(&result.encoded).unwrap().0,
+            decode_rgba(&png).unwrap().0
+        );
+    }
+    for prompt in ["黑白，别去掉元数据", "Black and white, preserve metadata"] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(!suggestion.recipe.strip_metadata);
+        let result = process_bytes(&png, &suggestion.recipe, EncodeOptions::default()).unwrap();
+        assert!(result.report.metadata_stripped);
+        assert!(!detect_embedded_metadata(&result.encoded).has_metadata);
+        assert!(
+            result
+                .report
+                .warnings
+                .iter()
+                .any(|s| s.contains("Re-encoding removed metadata"))
+        );
+        assert!(
+            decode_rgba(&result.encoded)
+                .unwrap()
+                .0
+                .pixels()
+                .all(|p| p[0] == p[1] && p[1] == p[2])
+        );
+    }
 }
 
 fn crc32_ieee(data: &[u8]) -> u32 {

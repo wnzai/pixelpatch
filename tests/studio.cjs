@@ -1057,9 +1057,8 @@ async function checkEditorTextSave(browser, url, binary, locale, theme, width) {
     assert.deepEqual(fs.readFileSync(source), input, "the input is unchanged");
     // A long Chinese source name is shortened within the byte limit, keeping
     // the .txt ending and a unique suffix.
-    const longName = path.join(dir, "海岸".repeat(60) + "末尾.png");
-    fs.copyFileSync(source, longName);
-    await el("fileInput").setInputFiles(longName);
+    // Pass the name in memory: it is longer than many file systems allow.
+    await el("fileInput").setInputFiles({name: "海岸".repeat(60) + "末尾.png", mimeType: "image/png", buffer: input});
     await page.waitForFunction(() => document.querySelector("#metricDims").textContent.startsWith("96×64"));
     await page.locator('[data-tab="history"]').click();
     const longText = "长名 " + "草".repeat(20);

@@ -19,7 +19,7 @@
       "hero.lead":
         "Repair product photos, clean up scans and crop portraits. Paste or drop an image, review a recipe in English or Chinese and export it within a size limit. PixelPatch processes every pixel locally.",
       "hero.preview":
-        "These commands install a release. <code>--verify-existing</code>, audit reports with positions, continuation ZIPs, complete batch ZIPs and tab drafts are only on <code>main</code>.",
+        "These commands install a release. The fixed preview includes complete batch ZIPs, complete export-pack ZIPs, offline local suggestions, pre-publication guards and tab drafts; the release does not.",
       "hero.upgrade":
         "<strong>Upgrading:</strong> Close PixelPatch and rerun the installer. For Cargo, append <code>--force</code>. Saved <code>version: 1</code> recipes still work.",
       "hero.firstRun":
@@ -142,7 +142,7 @@
       "hero.title": "AI 给配方，<br />Rust 做像素。",
       "hero.lead":
         "修复商品图、增强文档扫描件、裁切人像。粘贴或拖入图片，用中文或英文描述需求，确认配方后按目标体积导出。所有像素都在本机处理。",
-      "hero.preview": "这些命令安装正式版。<code>--verify-existing</code>、含原序号的审计报告、续批 ZIP、完整批次 ZIP 和标签页草稿仅在 <code>main</code> 提供。",
+      "hero.preview": "这些命令安装正式版。固定预览包含完整批次 ZIP、完整套图 ZIP、离线本地建议、写前保护和标签页草稿；正式版不含这些未发布功能。",
       "hero.upgrade": "<strong>升级：</strong>退出 PixelPatch 后重新运行安装命令。使用 Cargo 时加上 <code>--force</code>。已保存的 <code>version: 1</code> 配方可直接复用。",
       "hero.firstRun":
         "<strong>首次运行：</strong>安装后运行 <code>pixelpatch doctor</code> 自检，或运行 <code>pixelpatch serve</code> 打开本地工作台（若提示找不到命令，请按终端提示将 <code>~/.local/bin</code> 加入 <code>PATH</code>）。",

@@ -64,7 +64,7 @@ class PreviewRevision(unittest.TestCase):
             for before, after in [(binary, "pixelpatch"), (f"{binary} suggest --help", "pixelpatch suggest --help")]:
                 with self.subTest(guide=guide, before=before):
                     errors = self.check({}, {guide: (before, after)})
-                    self.assertIn(f"[{guide}] expected an isolated main build and local-only capability check", errors)
+                    self.assertIn(f"[{guide}] expected an isolated fixed preview build and local-only capability check", errors)
                     self.assertIn("README local-only commands must match across languages", errors)
 
     def test_either_guide_drifting_is_rejected(self):
@@ -73,3 +73,63 @@ class PreviewRevision(unittest.TestCase):
                 errors = self.check({guide: self.old})
                 self.assertTrue(any(guide in e and "verified preview" in e for e in errors), errors)
                 self.assertIn("README preview commands must match across languages", errors)
+
+class PreviewWebsiteCopy(unittest.TestCase):
+    def test_bilingual_hero_preview_stays_in_sync_and_rejects_main_only_copy(self):
+        html = check_assets.read_text("site/index.html")
+        app = check_assets.read_text("site/app.js")
+        self.assertIn("complete batch ZIPs, complete export-pack ZIPs", html)
+        self.assertIn("complete batch ZIPs, complete export-pack ZIPs", app)
+        self.assertIn("固定预览包含", app)
+        self.assertNotIn("仅在 <code>main</code> 提供", app)
+        self.assertNotIn("only on <code>main</code>", html)
+
+    def test_site_hero_feature_drift_is_rejected(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "site/index.html":
+                return text.replace("complete export-pack ZIPs", "missing ZIP", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("Site bilingual hero preview feature list is incomplete" in e for e in errors), errors)
+
+    def test_readme_local_only_main_only_copy_is_rejected(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "README.md":
+                return text.replace("fixed preview and current `main` build support `--local-only`", "only the current `main` build supports `--local-only`", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)
+
+    def test_reuse_command_is_required_and_positive_declaration_is_checked(self):
+        read = check_assets.read_text
+        for guide, phrase in (("README.md", "fixed preview and current `main` build support `--local-only`"),
+                              ("README.zh-CN.md", "固定预览和当前 `main` 构建支持 `--local-only`")):
+            def fixture(path, guide=guide):
+                text = read(path)
+                if path == guide:
+                    return text.replace('"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json', "", 1)
+                return text
+            errors = []
+            with patch.object(check_assets, "read_text", fixture):
+                check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+            self.assertTrue(any(f"[{guide}] expected fixed-preview binary reuse command" in e for e in errors), errors)
+
+    def test_positive_local_only_declaration_must_mention_fixed_preview(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "README.md":
+                return text.replace("fixed preview and current `main` build support `--local-only`", "Only `main` supports `--local-only`", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)

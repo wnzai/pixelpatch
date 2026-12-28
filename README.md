@@ -70,7 +70,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 
 ### 1. Install
 
-The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [unreleased features](#try-unreleased-features-from-main), including the complete batch ZIP, separately.
+The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [fixed preview features](#try-fixed-preview-features), including the complete batch ZIP, separately.
 
 **macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
@@ -127,9 +127,9 @@ During recipe recovery, Studio keeps numbered drafts in memory until you leave t
 
 ---
 
-## Try unreleased features from main
+## Try fixed preview features
 
-The `v0.5.1` release and the pinned preview below both report `0.5.1`. The release lacks **Download complete batch ZIP**. An older preview can support `--verify-existing` and still lack this button. Run a batch in Studio to check.
+The `v0.5.1` release and the fixed preview below both report `0.5.1`. The release lacks **Download complete batch ZIP**. The fixed preview at `fb46aa3ac531c3dfb7cf41885e61c45253c94a0d` includes the complete batch ZIP, local-only suggestions and pre-publication guards.
 
 On macOS or Linux, install Git and Rust 1.88+ and run the entire block below from any directory. If you are in an older preview directory, stop its server with Ctrl+C first. Each run checks out the pinned commit in a new temporary directory and runs its binary, keeping your installation and old preview intact. After you stop the server, your shell stays in the new source directory.
 
@@ -137,7 +137,7 @@ On macOS or Linux, install Git and Rust 1.88+ and run the entire block below fro
 work=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
 cd "$work/source" &&
-git checkout --detach 311b25bd11c20f2c4f0469eabd05033815e430d5 &&
+git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
 cargo build --release --locked --target-dir target &&
 ./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
 mkdir -p "$work/input/a" "$work/input/b" "$work/out/a" &&
@@ -156,12 +156,22 @@ In **Local Multi-File Batch**, select the generated `$work/input/a/cover.png` an
 
 ### Local rules for one suggestion
 
-Only a current `main` build supports `--local-only`. The `v0.5.1` release and the pinned preview above lack this flag. Run the block below from any directory, including the pinned checkout. It builds in a separate temporary directory and checks the new binary before running the example. Your installed binary and pinned checkout stay intact.
+The fixed preview and current `main` build support `--local-only`. The `v0.5.1` release lacks this flag. Run the block below from any directory, including the pinned checkout. It builds in a separate temporary directory and checks the new binary before running the example. Your installed binary and pinned checkout stay intact.
+
+If you already ran the fixed-preview block above and kept `$work`, reuse its isolated binary directly without cloning or compiling again:
+
+```sh
+"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
+Only choose the isolated path below when the preview binary has not been built or the original terminal has been closed.
 
 ```sh
 next=$(mktemp -d) &&
-git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
-cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cd "$next/source" &&
+git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
+cargo build --release --locked --target-dir "$next/target" &&
 "$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
 "$next/target/release/pixelpatch" suggest "提亮" --local-only --json
 ```
@@ -176,15 +186,15 @@ This call ignores `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL` and `PIXELPATCH_AI_
 
 **Partial publication in batch output**. Before staging, the CLI warns on stderr if an image destination directory contains a validated transaction that reached publication. This also applies to `--json`, ordinary resume and `--overwrite`. A directory may contain both old and new images. Skipping existing files does not verify them. `--verify-existing` compares each existing file with the current result and reports mismatches individually. Wait for other writers to exit. If a writer failed or the transaction remains, preserve all files and directories and use trusted copies in a new output directory. An explicit overwrite can still replace files in the current run.
 
-**Optional write guard**. In a current `main` build, add `--fail-on-incomplete-publish` to `batch`, including when using `--overwrite` or `--verify-existing`. If preflight finds a validated publication marker in a directory targeted by this batch’s images, the command exits 1 before staging images, filling gaps, replacing files or writing sheets and reports. With `--json`, this specific refusal returns one object on stdout, for example `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`. Paths are sorted and identify the transaction directories. Recovery guidance goes to stderr. This check only observes the destination at preflight. It cannot prevent later changes by other writers. Without the option, the warning remains advisory.
+**Optional write guard**. In the fixed preview or a current `main` build, add `--fail-on-incomplete-publish` to `batch`, including when using `--overwrite` or `--verify-existing`. If preflight finds a validated publication marker in a directory targeted by this batch’s images, the command exits 1 before staging images, filling gaps, replacing files or writing sheets and reports. With `--json`, this specific refusal returns one object on stdout, for example `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`. Paths are sorted and identify the transaction directories. Recovery guidance goes to stderr. This check only observes the destination at preflight. It cannot prevent later changes by other writers. Without the option, the warning remains advisory.
 
-**Gate before publication**. A current `main` build supports `batch --gate-before-publish --fail-on warn` or `--fail-on fail`. The v0.5.1 release and pinned preview above lack this option. Check `batch --help` on the binary you run. By default, `--fail-on` checks quality after publication, so exit 1 can follow replacement of existing files or in-place originals. With the option, the audit runs before commit. At the threshold, the entire batch is discarded, including new images, missing items, replacements, reports and contact sheets. `warn` stops on warnings or failures. `fail` stops only on failures. A skipped image can also trigger the gate.
+**Gate before publication**. The fixed preview and current `main` build support `batch --gate-before-publish --fail-on warn` or `--fail-on fail`. The v0.5.1 release lacks this option. Check `batch --help` on the binary you run. By default, `--fail-on` checks quality after publication, so exit 1 can follow replacement of existing files or in-place originals. With the option, the audit runs before commit. At the threshold, the entire batch is discarded, including new images, missing items, replacements, reports and contact sheets. `warn` stops on warnings or failures. `fail` stops only on failures. A skipped image can also trigger the gate.
 
 With `--json`, a quality refusal reports `"error":"quality_gate"`, `"published":false`, `succeeded: 0` and `not_published` for the number of withheld images. The audit retains individual findings. `failed` counts processing failures. A publication guard refusal still reports `incomplete_publish`. A failed strict verification retains its per-item errors and aborts before the quality decision.
 
-**Studio export pack ZIP**. In a current `main` build, generate a single-image export pack and choose **Download complete export pack ZIP**. This option is absent from v0.5.1 and the pinned preview above. One offline request includes all generated variants, including audit failures and filtered items, the audit JSON and the contact sheet when available. The suggested name and the folder inside the ZIP distinguish the template, page and generation. Repeating a download of the same result keeps its name. The 64 MiB limit includes filenames and ZIP headers. Above that limit, download the individual variants, audit and available sheet separately.
+**Studio export pack ZIP**. In the fixed preview or a current `main` build, generate a single-image export pack and choose **Download complete export pack ZIP**. This option is absent from v0.5.1. One offline request includes all generated variants, including audit failures and filtered items, the audit JSON and the contact sheet when available. The suggested name and the folder inside the ZIP distinguish the template, page and generation. Repeating a download of the same result keeps its name. The 64 MiB limit includes filenames and ZIP headers. Above that limit, download the individual variants, audit and available sheet separately.
 
-**Export pack quality gate**. The current `main` build also supports `export-pack --gate-before-publish --fail-on warn` or `--fail-on fail`. This option is absent from v0.5.1 and the pinned preview above. Check `export-pack --help` on your binary. By default, `--fail-on` runs after publication and a failing command can replace the entire pack. With the option, a single variant reaching the threshold stops publication of all variants, the contact sheet and the audit report, even with `--overwrite`. Existing filename conflicts still require a new destination or explicit replacement. On refusal, `--json` reports `"error":"quality_gate"`, `"published":false`, `not_published` and `total_output_bytes: 0`. Variant sizes and `rendered_bytes` describe the rendered candidates. The audit retains each variant’s findings.
+**Export pack quality gate**. The fixed preview and current `main` build support `export-pack --gate-before-publish --fail-on warn` or `--fail-on fail`. This option is absent from v0.5.1. Check `export-pack --help` on your binary. By default, `--fail-on` runs after publication and a failing command can replace the entire pack. With the option, a single variant reaching the threshold stops publication of all variants, the contact sheet and the audit report, even with `--overwrite`. Existing filename conflicts still require a new destination or explicit replacement. On refusal, `--json` reports `"error":"quality_gate"`, `"published":false`, `not_published` and `total_output_bytes: 0`. Variant sizes and `rendered_bytes` describe the rendered candidates. The audit retains each variant’s findings.
 
 **Recover from an output mismatch** by keeping the old album and rerunning the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes. A mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
 

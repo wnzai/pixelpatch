@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # Verified by running both preview guides. See RELEASING.md before changing this.
-VERIFIED_PREVIEW_REVISION = "311b25bd11c20f2c4f0469eabd05033815e430d5"
+VERIFIED_PREVIEW_REVISION = "fb46aa3ac531c3dfb7cf41885e61c45253c94a0d"
 
 
 def read_text(rel: str) -> str:
@@ -192,6 +192,7 @@ def check_web_assets_and_bindings(errors: list[str]) -> None:
 def check_install_guides(version: str, errors: list[str]) -> None:
     command = f"cargo install --git https://github.com/wnzai/pixelpatch --tag v{version} --locked"
     site = read_text("site/app.js")
+    site_html = read_text("site/index.html")
     if command not in site:
         errors.append("[site/app.js] expected the tagged Cargo install command")
 
@@ -202,14 +203,11 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         if command not in text:
             errors.append(f"[{rel}] expected the tagged Cargo install command")
         sections = re.split(r"(?m)^## ", text)
-        preview = next((s for s in sections if re.match(r"[^\n]*\bmain\b", s)), "")
+        preview = next((s for s in sections if re.match(r"[^\n]*fixed preview", s, re.IGNORECASE) or re.match(r"[^\n]*固定预览", s)), "")
         if not preview:
             previews.append(None)
             continue
-        stable = "\n".join(s for s in sections if s != preview)
-        for feature in ("--verify-existing", "original_positions", "pixelpatch-batch-run-2.zip", "sessionStorage"):
-            if feature in stable:
-                errors.append(f"[{rel}] {feature} belongs in the unreleased main section")
+
         block = re.search(r"```sh\n(.*?)\n```", preview, re.DOTALL)
         code = block[1] if block else ""
         previews.append(code)
@@ -217,20 +215,30 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         local = re.search(r"```sh\n(next=\$\(mktemp -d\).*?)\n```", preview, re.DOTALL)
         local_code = local[1] if local else ""
         local_suggestions.append(local_code)
+        reuse = re.search(r"(?:If you already ran|如果已执行).*?```sh\n(\"\$work/source/target/release/pixelpatch\" suggest .*?)\n```", preview, re.DOTALL)
+        reuse_code = reuse[1] if reuse else ""
+        reuse_expected = '\"$work/source/target/release/pixelpatch\" suggest \"提亮\" --local-only --json'
+        if reuse_code != reuse_expected:
+            errors.append(f"[{rel}] expected fixed-preview binary reuse command")
+        if ("Only choose the isolated path below" not in preview and
+                "只有尚未构建固定预览" not in preview):
+            errors.append(f"[{rel}] expected guidance before isolated local-only path")
         if "--local-only" in preview:
             binary = '"$next/target/release/pixelpatch"'
             steps = [
                 "next=$(mktemp -d) &&",
-                'git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&',
-                'cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&',
+                'git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&',
+                'cd "$next/source" &&',
+                'git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&',
+                'cargo build --release --locked --target-dir "$next/target" &&',
                 f"{binary} suggest --help | grep -F -- '--local-only' &&",
                 f'{binary} suggest "提亮" --local-only --json',
             ]
             if local_code.splitlines() != steps:
-                errors.append(f"[{rel}] expected an isolated main build and local-only capability check")
+                errors.append(f"[{rel}] expected an isolated fixed preview build and local-only capability check")
         pinned = preview.replace(local_code, "", 1) if local_code else preview
         if (pinned.count("cargo build") != 1 or text.count("./target/release/pixelpatch serve") != 1
-                or text.count("git checkout --detach") != 1):
+                or text.count("git checkout --detach") != 2):
             errors.append(f"[{rel}] use only the pinned preview build and server")
         controls = {
             "README.md": ("Local Multi-File Batch", "Run & Audit", "Download complete batch ZIP"),
@@ -260,6 +268,20 @@ def check_install_guides(version: str, errors: list[str]) -> None:
     if previews[0] and (site.count('"hero.preview"') != 2 or
                         'data-i18n="hero.preview"' not in read_text("site/index.html")):
         errors.append("Expected a bilingual site release notice and HTML fallback")
+    hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
+                  "pre-publication guards", "tab drafts")
+    hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")
+    if not all(term in site for term in hero_terms) or not all(term in site_html for term in hero_terms) or not all(term in site for term in hero_zh_terms):
+        errors.append("Site bilingual hero preview feature list is incomplete")
+    for rel in ("README.md", "README.zh-CN.md"):
+        text = read_text(rel)
+        if "--local-only" in text:
+            declaration = ("fixed preview and current `main` build support `--local-only`"
+                           if rel == "README.md" else "固定预览和当前 `main` 构建支持 `--local-only`")
+            if declaration not in text:
+                errors.append(f"[{rel}] local-only must mention the fixed preview")
+            if "only the current `main` build supports `--local-only`" in text or "仅当前 `main` 构建支持 `--local-only`" in text:
+                errors.append(f"[{rel}] local-only must mention the fixed preview")
 
 
 def check_version_consistency(version: str, errors: list[str]) -> None:

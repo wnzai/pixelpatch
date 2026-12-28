@@ -30,6 +30,7 @@
     exportTemplates: [],
     auditProfiles: [],
     activePresetId: null,
+    aiConfigured: null,
     pendingSuggestion: null,
     suggestionPrompt: null,
     suggestionSeq: 0,
@@ -68,6 +69,8 @@
     workbench: document.getElementById("workbench"),
     intentForm: document.getElementById("intentForm"),
     intentInput: document.getElementById("intentInput"),
+    suggestionMode: document.getElementById("suggestionMode"),
+    drawerSuggestionMode: document.getElementById("drawerSuggestionMode"),
     aiSettingsBtn: document.getElementById("aiSettingsBtn"),
     aiDrawer: document.getElementById("aiDrawer"),
     closeAiDrawerBtn: document.getElementById("closeAiDrawerBtn"),
@@ -281,6 +284,7 @@
     els.studioLanguageBtn.setAttribute("aria-label", chinese ? "切换到英文" : "Switch to Chinese");
     els.dropStage.dataset.dropLabel = t("Drop image to open locally (zero upload)");
     staticLabels.forEach(update => update());
+    renderSuggestionMode();
     if (cropExportDialog.open) renderCropConfirmation();
     renderThemeLabels();
     renderProcessStatus();
@@ -705,16 +709,12 @@
     }
 
     try {
-      const [healthRes, presetsRes, tplRes, auditRes] = await Promise.all([
-        fetch("/api/health"),
+      const [, presetsRes, tplRes, auditRes] = await Promise.all([
+        loadHealth(),
         fetch("/api/presets"),
         fetch("/api/export-templates"),
         fetch("/api/audit-profiles"),
       ]);
-      if (healthRes.ok) {
-        const health = await healthRes.json();
-        els.versionPill.textContent = `v${health.version}`;
-      }
       if (presetsRes.ok) {
         state.presets = await presetsRes.json();
         renderPresets();
@@ -759,6 +759,17 @@
         setSurface("batch");
         await runExportPack();
       }
+    }
+  }
+
+  async function loadHealth() {
+    const response = await fetch("/api/health");
+    if (!response.ok) return;
+    const health = await response.json();
+    els.versionPill.textContent = `v${health.version}`;
+    if (typeof health.ai_endpoint_configured === "boolean") {
+      state.aiConfigured = health.ai_endpoint_configured;
+      renderSuggestionMode();
     }
   }
 
@@ -1037,6 +1048,7 @@
     });
 
     // Optional AI drawer
+    els.aiUrlInput.addEventListener("input", renderSuggestionMode);
     els.aiSettingsBtn.addEventListener("click", () => {
       const hidden = els.aiDrawer.classList.toggle("hidden");
       els.aiSettingsBtn.setAttribute("aria-expanded", hidden ? "false" : "true");
@@ -1418,6 +1430,24 @@
     return { quality, targetKb };
   }
 
+  function renderSuggestionMode() {
+    // Only a non-empty URL overrides the server. Read the current field even
+    // when the health response arrives after the user has opened the drawer.
+    const override = els.aiUrlInput.value.trim();
+    const configured = override ? true : state.aiConfigured;
+    const source = override ? "Page AI" : configured === null ? "AI status unknown"
+      : configured ? "Server AI" : "Local rules";
+    const scope = configured === null
+      ? "Your prompt and available dimensions may go to a service. No pixels."
+      : configured ? "Sends your prompt and available dimensions to the configured service. No pixels."
+      : "No prompt, dimensions or pixels sent to an AI service.";
+    for (const status of [els.suggestionMode, els.drawerSuggestionMode]) {
+      const label = document.createElement("strong");
+      label.textContent = t(source);
+      status.replaceChildren(label, " · ", t(scope));
+    }
+  }
+
   function clearSuggestion() {
     state.suggestionSeq++;
     state.suggestionPrompt = null;
@@ -1514,7 +1544,7 @@
       });
       renderSuggestion();
       els.suggestionBox.classList.remove("hidden");
-      logActivity(message("Suggested recipe ({0}) — unapplied", () => t(suggestion.source)));
+      logActivity(message("Suggested recipe ({0}) — unapplied", () => suggestionSource(suggestion)));
     } catch (err) {
       if (seq === state.suggestionSeq && state.error === previousError && (!previousError || previousError === suggestionError)) {
         showError(err.message || "Suggestion request failed");
@@ -1531,12 +1561,20 @@
     return english ? t(english) : raw;
   }
 
+  function isServiceSuggestion(suggestion) {
+    return suggestion.source === "open_ai_compatible" || suggestion.source === "openai_compatible";
+  }
+
+  function suggestionSource(suggestion) {
+    return t(isServiceSuggestion(suggestion) ? "OpenAI-compatible service" : suggestion.source);
+  }
+
   function renderSuggestion() {
     const suggestion = state.pendingSuggestion;
     const hints = suggestion.unsupported_hints || [];
     const intents = suggestion.matched_intents || [];
     const ops = suggestion.recipe.operations || [];
-    const source = t(suggestion.source);
+    const source = suggestionSource(suggestion);
     els.suggestionSource.textContent = `${source} · ${Math.round(suggestion.confidence * 100)}%`;
     let rationale = suggestionText(suggestion.rationale);
     if (language === "zh-CN" && suggestion.source === "offline_rules" && intents.length) {
@@ -1545,9 +1583,11 @@
         return aspect ? t("{0}:{1} crop", ...aspect.slice(1)) : t(intent);
       });
       rationale = t("Offline rule match: {0}.", matches.join("、"));
-    } else if (suggestion.source === "openai_compatible") {
-      const model = suggestion.rationale.match(/`([^`]+)`/);
-      if (model) rationale = t("Suggested via OpenAI-compatible model `{0}` (text-only; zero pixels uploaded).", model[1]);
+    } else if (isServiceSuggestion(suggestion)) {
+      const model = suggestion.rationale.match(/`([\w.:-]{1,64})`/);
+      rationale = model
+        ? t("Suggested via OpenAI-compatible model `{0}` (text-only; zero pixels uploaded).", model[1])
+        : t("Suggested by an OpenAI-compatible model. No image pixels sent.");
     }
     els.suggestionRationale.textContent = rationale;
     els.suggestionTags.innerHTML = "";
@@ -1569,7 +1609,7 @@
     els.applySuggestionBtn.disabled = unsupported;
     els.applySuggestionBtn.textContent = t(unsupported ? "Unsupported" : "Apply Suggestion");
     els.suggestionFallback.textContent = suggestion.fallback_reason
-      ? t("External endpoint unavailable; fell back to offline rules.") : "";
+      ? t("The AI request failed. Local rules were used. The service may have received your prompt and dimensions.") : "";
     els.suggestionFallback.classList.toggle("hidden", !suggestion.fallback_reason);
   }
 

@@ -2704,6 +2704,7 @@
       next: root.querySelector(".queue-next"),
       entries: [],
       files: [],
+      downloadNames: new Map(),
       waiting: 0,
       removed: 0,
       page: 0,
@@ -2896,8 +2897,50 @@
     return /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\s*\./i.test(stem) ? "_" + stem : stem || "image";
   }
 
+  function batchDownloadNames(ext) {
+    if (batch.downloadNames.has(ext)) return batch.downloadNames.get(ext);
+
+    // Plan the entire selection, including later rounds, with the actual
+    // extension and byte budget. Only numbered names have a reserved prefix.
+    const names = [];
+    const unnumbered = new Map();
+    const numbered = [];
+    for (const entry of batch.entries) {
+      if (entry.duplicate) {
+        numbered.push(entry);
+        continue;
+      }
+      const name = imageDownloadName(entry.downloadStem, "", ext);
+      names[entry.position - 1] = name;
+      const key = nameKey(name);
+      if (!unnumbered.has(key)) unnumbered.set(key, []);
+      unnumbered.get(key).push(entry);
+    }
+    for (const [key, group] of unnumbered) {
+      if (group.length > 1) {
+        numbered.push(...group);
+        unnumbered.delete(key);
+      }
+    }
+    // A numbered name can displace an existing literal "#1-..." name.
+    // Its own prefix may displace another, so process each newcomer too.
+    for (const entry of numbered) {
+      const name = imageDownloadName(entry.downloadStem, "", ext, `#${entry.position}-`);
+      names[entry.position - 1] = name;
+      const key = nameKey(name);
+      const displaced = unnumbered.get(key);
+      if (displaced) {
+        numbered.push(...displaced);
+        unnumbered.delete(key);
+      }
+    }
+    batch.downloadNames.set(ext, names);
+    return names;
+  }
+
   function setQueueFiles(queue, files) {
     queue.round = 1;
+    queue.downloadNames.clear();
     // Keep existing ASCII collision numbering and also catch equivalent
     // Unicode names across the entire selection, including waiting files.
     const asciiCounts = new Map();
@@ -3204,9 +3247,8 @@
         button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
         button.addEventListener("click", () => {
           if (batch.result !== data || !button.isConnected) return;
-          const prefix = entry.duplicate ? `#${position}-` : "";
           const ext = item.output_filename.split(".").pop();
-          const filename = imageDownloadName(entry.downloadStem, "", ext, prefix);
+          const filename = batchDownloadNames(ext)[position - 1];
           downloadBase64(item.image_base64, item.mime_type, filename);
           showDownloadRequest(filename, batch, button);
         });

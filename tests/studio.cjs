@@ -2306,6 +2306,79 @@ async function checkBatchDownloadNames(browser, url) {
   }
 }
 
+async function checkNumberedBatchDownloads(browser, url) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-numbered-"));
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator("#exportFormat").selectOption("png");
+    await page.locator('[data-surface="batch"]').click();
+    const names = ["same.png", "same.jpg", "#1-same.png", "#3-#1-same.png", "#4-#3-#1-SAME.png", "#15-same.png"];
+    const inputs = await page.evaluate(names => names.map((name, i) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32 + i;
+      canvas.height = 24;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = ["red", "blue", "green", "orange", "pink", "cyan"][i];
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const mimeType = name.endsWith(".jpg") ? "image/jpeg" : "image/png";
+      return {name, mimeType, bytes: canvas.toDataURL(mimeType).split(",")[1]};
+    }), names);
+    const files = inputs.map(({name, mimeType, bytes}) => ({name, mimeType, buffer: Buffer.from(bytes, "base64")}));
+    const submit = async selection => {
+      if (selection) await page.locator("#batchFilesInput").setInputFiles(selection);
+      const response = page.waitForResponse("**/api/batch");
+      await page.locator("#runWebBatchBtn").click();
+      const {items} = await (await response).json();
+      await page.locator("#batchResults").waitFor();
+      return items;
+    };
+    const download = async (items, index, stem) => {
+      const pending = page.waitForEvent("download");
+      await page.locator("#batchItemList button").nth(index).click();
+      const file = await pending;
+      const name = file.suggestedFilename();
+      assert.equal(name, stem + "-pixelpatch.png");
+      assert.ok((await page.locator("#toast").ariaSnapshot()).includes(name));
+      const bytes = fs.readFileSync(await file.path());
+      assert.deepEqual(bytes, Buffer.from(items[index].image_base64, "base64"));
+      return {name, bytes};
+    };
+    const checkWrites = downloads => {
+      for (const order of [downloads, [...downloads].reverse()]) {
+        const folder = fs.mkdtempSync(path.join(dir, "order-"));
+        for (const {name, bytes} of order) fs.writeFileSync(path.join(folder, name), bytes, {flag: "wx"});
+        for (const {name, bytes} of order) assert.deepEqual(fs.readFileSync(path.join(folder, name)), bytes);
+      }
+    };
+    const same = await submit(files);
+    assert.deepEqual(same.slice(0, 3).map(item => item.output_filename),
+      ["same-pixelpatch.png", "same-pixelpatch.png", "1-same-pixelpatch.png"]);
+    const expected = ["#1-same", "#2-same", "#3-#1-same", "#4-#3-#1-same", "#5-#4-#3-#1-SAME", "#15-same"];
+    const downloads = [];
+    for (const [index, stem] of expected.entries()) downloads.push(await download(same, index, stem));
+    checkWrites(downloads);
+
+    const waiting = {...files[2], name: "#1-SAME.png"};
+    const fillers = Array.from({length: 22}, (_, i) => ({...files[0], name: `fill-${i}.png`}));
+    const front = await submit([files[0], files[1], ...fillers, waiting]);
+    assert.equal(front.length, 24);
+    const first = await download(front, 0, "#1-same");
+    await page.locator("#batchQueueInfo .queue-advance").click();
+    const tail = await submit();
+    assert.equal(tail.length, 1);
+    const last = await download(tail, 0, "#25-#1-SAME");
+    checkWrites([first, last]);
+    assert.notDeepEqual(first.bytes, last.bytes);
+    const fresh = await submit([waiting]);
+    await download(fresh, 0, "#1-SAME");
+    console.log("Numbered batch download collisions, continuation and reselection passed");
+  } finally {
+    await page.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -4245,6 +4318,7 @@ async function main() {
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);
     await checkBatchDownloadNames(browser, url);
+    await checkNumberedBatchDownloads(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

@@ -2730,7 +2730,7 @@
         if (trigger.disabled) return;
         if (state.toast?.owner === data) clearToast();
         try {
-          requestDownload(batchZip.createPack(data, bundle.folder), bundle.filename);
+          requestDownload(batchZip.createPack(data, bundle.folder), bundle.filename, trigger);
           bundle.error = false;
           showDownloadRequest(bundle.filename, data, trigger);
         } catch {
@@ -2765,7 +2765,7 @@
     if (data.contact_sheet_base64) {
       packDownloadButton("downloadPackSheetBtn", "Contact Sheet", "btn-secondary", button => {
         const filename = `${state.sourceName}-export-pack-sheet.png`;
-        downloadBase64(data.contact_sheet_base64, "image/png", filename);
+        downloadBase64(data.contact_sheet_base64, "image/png", filename, button);
         showDownloadRequest(filename, data, button);
       });
     }
@@ -2805,7 +2805,7 @@
       const button = tile.querySelector("button");
       button.addEventListener("click", () => {
         if (tile.isConnected && currentPack(pack)) {
-          downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+          downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button);
           showDownloadRequest(v.summary.filename, data, button);
         }
       });
@@ -3064,7 +3064,7 @@
       if (state.toast?.owner === batch) clearToast();
       const filename = `pixelpatch-batch-complete${suffix}.zip`;
       try {
-        requestDownload(batchZip.createBundle(data, positions, names), filename);
+        requestDownload(batchZip.createBundle(data, positions, names), filename, button);
         batch.bundleError = false;
         showDownloadRequest(filename, batch, button);
       } catch {
@@ -3078,7 +3078,7 @@
       recordBatchRequest("audit");
     });
     bind("downloadBatchSheetBtn", button => {
-      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet);
+      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet, button);
       recordBatchRequest("sheet");
       showDownloadRequest(names.sheet, batch, button);
     });
@@ -3627,7 +3627,7 @@
         button.addEventListener("click", () => {
           if (batch.result !== data || !button.isConnected || !plan.names) return;
           const filename = plan.names[position - 1];
-          downloadBase64(item.image_base64, item.mime_type, filename);
+          downloadBase64(item.image_base64, item.mime_type, filename, button);
           if (button.dataset.oversized !== undefined) recordBatchRequest(idx);
           showDownloadRequest(filename, batch, button);
         });
@@ -3889,7 +3889,7 @@
     if (state.toast?.owner === batch) clearToast();
     try {
       const positions = batch.files.map(entry => entry.position);
-      requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename);
+      requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename, trigger);
       batch.zipError = null;
       recordBatchRequest(`zip-${index}`);
       showDownloadRequest(filename, batch, trigger);
@@ -3908,7 +3908,7 @@
 
   function downloadJson(obj, filename, owner, trigger) {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
-    requestDownload(blob, filename);
+    requestDownload(blob, filename, trigger);
     showDownloadRequest(filename, owner, trigger);
   }
 
@@ -3931,16 +3931,25 @@
     }
   }
 
-  function recordDownloadRequest() {
+  function recordDownloadRequest(trigger) {
     const now = performance.now();
     const windowMs = 2000;
     if (now - recentDownloads.at(-1) > windowMs) dismissedDownloadHelp = false;
     recentDownloads.push(now);
     while (recentDownloads.length > 4 || now - recentDownloads[0] > windowMs) recentDownloads.shift();
+    // Touch may leave focus elsewhere. Preserve the actual button's screen
+    // position, accounting for any scroll anchoring the browser already did.
+    const surface = els.surfaceBatch;
+    const top = surface.contains(trigger) ? trigger.getBoundingClientRect().top : null;
     renderDownloadHelp();
+    if (top === null) return;
+    const shift = trigger.getBoundingClientRect().top - top;
+    if (Math.abs(shift) < 1) return;
+    const scroller = surface.scrollHeight > surface.clientHeight ? surface : window;
+    scroller.scrollBy(0, shift);
   }
 
-  function requestDownload(blob, filename) {
+  function requestDownload(blob, filename, trigger) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -3948,18 +3957,18 @@
     document.body.appendChild(a);
     try {
       a.click();
-      recordDownloadRequest();
+      recordDownloadRequest(trigger);
     } finally {
       a.remove();
       URL.revokeObjectURL(url);
     }
   }
 
-  function downloadBase64(b64, mime, filename) {
+  function downloadBase64(b64, mime, filename, trigger) {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    requestDownload(new Blob([bytes], { type: mime }), filename);
+    requestDownload(new Blob([bytes], { type: mime }), filename, trigger);
   }
 
   function escapeHtml(str) {

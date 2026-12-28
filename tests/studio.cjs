@@ -2341,9 +2341,10 @@ async function checkDownloadHelp(browser, url) {
     await el("fileInput").setInputFiles(source);
     await page.waitForSelector("#exportBtn:enabled");
     await page.locator('[data-surface="batch"]').click();
+    await el("exportTemplateSelect").selectOption("web-responsive");
     await el("runExportPackBtn").click();
     await el("downloadPackBundleBtn").waitFor();
-    await el("batchFilesInput").setInputFiles(source);
+    await el("batchFilesInput").setInputFiles([source, {...source, name: "second.png"}]);
     await el("runWebBatchBtn").click();
     await el("batchResults").waitFor();
     await page.context().setOffline(true);
@@ -2387,6 +2388,39 @@ async function checkDownloadHelp(browser, url) {
     assert.ok(await batchTip.isVisible());
     assert.equal(await page.evaluate(() => window.links.length), 11);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+
+    // A locator follows the button after a layout shift. Keep the original
+    // screen coordinates for both taps, including when focus stays elsewhere.
+    for (const [list, time] of [["packVariantList", 9000], ["batchItemList", 12000]]) {
+      if (list === "batchItemList") {
+        await page.evaluate(() => { document.documentElement.style.fontSize = "150%"; });
+      }
+      for (const offset of [0, 100, 200]) await request("downloadPackAuditBtn", time + offset);
+      assert.ok(await tip.isHidden() && await batchTip.isHidden());
+      const target = el(list).locator("button").first();
+      await target.evaluate(button => button.scrollIntoView({block: "center"}));
+      const point = await target.evaluate(button => {
+        const rect = button.getBoundingClientRect();
+        return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+      });
+      const hit = () => target.evaluate((button, {x, y}) => button.contains(document.elementFromPoint(x, y)), point);
+      assert.ok(await hit());
+      const before = await target.boundingBox();
+      const adjacent = el(list).locator("button").nth(1);
+      const neighbor = await adjacent.boundingBox();
+      const count = await page.evaluate(() => window.links.length);
+      await page.touchscreen.tap(point.x, point.y);
+      assert.ok(await tip.isVisible() && await batchTip.isVisible());
+      assert.ok(await hit());
+      assert.ok(Math.abs((await target.boundingBox()).y - before.y) < 1);
+      assert.ok(Math.abs((await adjacent.boundingBox()).y - neighbor.y) < 1);
+      await page.touchscreen.tap(point.x, point.y);
+      const links = await page.evaluate(start => window.links.slice(start), count);
+      assert.equal(links.length, 2);
+      assert.equal(links[0], links[1]);
+      assert.match(links[0], list === "packVariantList" ? /webp$/ : /pixelpatch\.png$/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+    }
     await el("exportTemplateSelect").selectOption("document-pack");
     assert.ok(await tip.isHidden());
     console.log("Download guidance: normal, mixed, failed generation, dismissal and rearm passed");

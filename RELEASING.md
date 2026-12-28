@@ -31,7 +31,7 @@ Verify the compiled binary end to end:
 
 ### Updating the README preview revision
 
-For a new preview, use the same full commit SHA in both README checkout commands. Verify that the commit is reachable from `main` or will remain reachable through a merge commit. In a fresh temporary directory, run each preview example from the public repository and confirm the help flag, both delivery labels and the Studio controls. After verification, update `VERIFIED_PREVIEW_REVISION` in `scripts/check_assets.py` in the same change and run the asset and preview checks above. These checks compare the documented revision with the recorded one offline.
+For a new preview, use the same full commit SHA in both README checkout commands. Verify that the commit is reachable from `main` or will remain reachable through a merge commit. Run each preview example from the public repository, including once from an older preview directory. Confirm the help flag, both delivery labels and the Studio controls. Run the sample batch and unpack the complete ZIP to check the image, audit JSON and contact sheet. After verification, update `VERIFIED_PREVIEW_REVISION` in `scripts/check_assets.py` in the same change and run the asset and preview checks above. These checks compare the documented revision with the recorded one offline.
 
 ## Automated GitHub Release Workflow
 

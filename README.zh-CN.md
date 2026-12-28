@@ -70,7 +70,7 @@
 
 ### 1. 安装
 
-安装脚本默认下载最新正式版，Cargo 命令从固定的 `v0.5.1` 标签编译。正式版支持普通批处理续跑、标准审计 JSON 和当前页面的编号草稿。下方的[未发布功能](#试用-main-未发布功能)需单独构建。
+安装脚本默认下载最新正式版，Cargo 命令从固定的 `v0.5.1` 标签编译。正式版支持普通批处理续跑、标准审计 JSON 和当前页面的编号草稿。完整批次 ZIP 等[未发布功能](#试用-main-未发布功能)需单独构建。
 
 **macOS & Linux**（自动匹配架构、校验 SHA-256 并安装到 `~/.local/bin`）：
 
@@ -129,15 +129,15 @@ pixelpatch serve --port 0
 
 ## 试用 main 未发布功能
 
-以下功能仅在 main 的源码构建中提供。正式版与该提交都显示 `0.5.1`，请通过命令帮助和工作台入口确认功能。
+正式版 `v0.5.1` 和下方固定预览都显示 `0.5.1`。正式版没有「下载本批完整 ZIP」，较早的预览即使支持 `--verify-existing` 也可能没有这个入口。请在工作台实际运行一次批处理来确认。
 
-在 macOS 或 Linux 上用 Git 和 Rust 1.88+ 在新临时目录中构建固定提交。直接运行该目录里的程序，保留原安装。
+在 macOS 或 Linux 上安装 Git 和 Rust 1.88+，从任意目录完整执行下面的命令。若仍在旧预览目录，先用 Ctrl+C 停止旧服务。每次执行都会在新临时目录中检出固定提交并运行其中的程序，保留正式安装和旧预览。退出服务后，终端仍在这次的新源码目录。
 
 ```sh
 work=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
 cd "$work/source" &&
-git checkout --detach b9ae342713e7b10670b255ad4f5e285a08f7e30a &&
+git checkout --detach 311b25bd11c20f2c4f0469eabd05033815e430d5 &&
 cargo build --release --locked --target-dir target &&
 ./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
 mkdir -p "$work/input/a" "$work/input/b" "$work/out/a" &&
@@ -151,6 +151,8 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 ```
 
 确认帮助列出 `--verify-existing`，批处理显示 `[skipped] a/cover.png` 和 `[written] b/cover.png`。示例将同一张样图复制到两个输入目录，只预先放入第一张输出。再打开工作台打印的地址。历史面板应提供「开启标签页草稿」。在独立文件审计中选择图片并运行审计后，应看到「下载含原序号的审计 JSON」。
+
+在「本地批处理」中选择示例生成的 `$work/input/a/cover.png`，点击「处理并审计」。处理成功后，结果区应出现「下载本批完整 ZIP」。点击一次后在浏览器中确认下载，解压检查图片、审计 JSON 和联系表。
 
 ### 核验已有输出
 
@@ -178,7 +180,7 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 
 每次最多处理 24 张。在「本地批处理」中点击「下载本批 ZIP」，即可请求下载本次处理成功的图片。筛选后隐藏的图片、审计有警告或未通过的图片也会打包。工作台会单独列出处理失败的文件。图片 ZIP 不包含这些文件、候补文件、联系表和审计 JSON。
 
-当前源码新增「下载本批完整 ZIP」，v0.5.1 和上方固定提交的预览版均无此入口。在当前源码目录运行 `cargo build --release --locked`，再运行 `./target/release/pixelpatch serve --port 0` 即可试用。点击一次即可请求上述图片、审计 JSON 和可用联系表。全部处理失败时，完整 ZIP 仅含审计 JSON。完整 ZIP 上限为 64 MiB，计入所有文件、文件名和 ZIP 头部。超过上限时，请使用图片分包或逐张下载，再分别下载报告和可用联系表。
+在上方固定预览中，点击「下载本批完整 ZIP」可一次请求上述图片、审计 JSON 和可用联系表。全部处理失败时，完整 ZIP 仅含审计 JSON。完整 ZIP 上限为 64 MiB，计入所有文件、文件名和 ZIP 头部。超过上限时，请使用图片分包或逐张下载，再分别下载报告和可用联系表。
 
 每个图片 ZIP 最多包含 64 MiB 的图片数据。总量超过上限时，工作台会按原顺序分包，并显示每包的编号、图片数量和原选图序号范围。请分别点击需要的 ZIP，每包都能独立解压。单张超过 64 MiB 的图片会单独列出，供逐张下载，其余图片仍可打包。没有可打包的图片时，图片 ZIP 按钮会停用。
 

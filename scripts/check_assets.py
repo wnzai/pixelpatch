@@ -259,6 +259,15 @@ def check_install_guides(version: str, errors: list[str]) -> None:
     if previews[0] and (site.count('"hero.preview"') != 2 or
                         'data-i18n="hero.preview"' not in read_text("site/index.html")):
         errors.append("Expected a bilingual site release notice and HTML fallback")
+    hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
+                  "pre-publication guards", "tab drafts")
+    hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")
+    if not all(term in site for term in hero_terms) or not all(term in site for term in hero_zh_terms):
+        errors.append("Site bilingual hero preview feature list is incomplete")
+    for rel in ("README.md", "README.zh-CN.md"):
+        text = read_text(rel)
+        if "only the current `main` build supports `--local-only`" in text or "仅当前 `main` 构建支持 `--local-only`" in text:
+            errors.append(f"[{rel}] local-only must mention the fixed preview")
 
 
 def check_version_consistency(version: str, errors: list[str]) -> None:

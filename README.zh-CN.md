@@ -158,6 +158,12 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 
 固定预览和当前 `main` 构建支持 `--local-only`。正式版 `v0.5.1` 不含此选项。可从任意目录执行以下命令，包括固定预览目录。命令会在新的临时目录构建并检查该程序，再运行示例，保留原安装和固定预览。
 
+如果已执行上面的固定预览构建并保留 `$work`，可直接复用该隔离二进制，无需再次 clone 或编译：
+
+```sh
+"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
 ```sh
 next=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&

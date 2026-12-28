@@ -158,6 +158,12 @@ In **Local Multi-File Batch**, select the generated `$work/input/a/cover.png` an
 
 The fixed preview and current `main` build support `--local-only`. The `v0.5.1` release lacks this flag. Run the block below from any directory, including the pinned checkout. It builds in a separate temporary directory and checks the new binary before running the example. Your installed binary and pinned checkout stay intact.
 
+If you already ran the fixed-preview block above and kept `$work`, reuse its isolated binary directly without cloning or compiling again:
+
+```sh
+"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
 ```sh
 next=$(mktemp -d) &&
 git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&

@@ -78,8 +78,32 @@ class PreviewWebsiteCopy(unittest.TestCase):
     def test_bilingual_hero_preview_stays_in_sync_and_rejects_main_only_copy(self):
         html = check_assets.read_text("site/index.html")
         app = check_assets.read_text("site/app.js")
-        self.assertIn("included in the fixed preview and current <code>main</code>", html)
-        self.assertIn("included in the fixed preview and current <code>main</code>", app)
+        self.assertIn("complete batch ZIPs, complete export-pack ZIPs", html)
+        self.assertIn("complete batch ZIPs, complete export-pack ZIPs", app)
         self.assertIn("固定预览包含", app)
         self.assertNotIn("仅在 <code>main</code> 提供", app)
         self.assertNotIn("only on <code>main</code>", html)
+
+    def test_site_hero_feature_drift_is_rejected(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "site/index.html":
+                return text.replace("complete export-pack ZIPs", "missing ZIP", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("Site bilingual hero preview feature list is incomplete" in e for e in errors), errors)
+
+    def test_readme_local_only_main_only_copy_is_rejected(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "README.md":
+                return text.replace("fixed preview and current `main` build support `--local-only`", "only the current `main` build supports `--local-only`", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)

@@ -1246,3 +1246,73 @@ async fn web_batch_and_export_pack_match_cli_outputs_and_contact_sheets_byte_for
         );
     }
 }
+
+#[tokio::test]
+async fn audit_api_warns_on_extension_mismatch_by_uploaded_name() {
+    use pixelpatch::fixture::generate_sample_photo;
+    use pixelpatch::ops::{EncodeOptions, OutputFormat, encode_image};
+    let photo = generate_sample_photo(64, 48);
+    let jpeg = encode_image(
+        &photo,
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap()
+    .0;
+    let png = generate_sample_png_bytes(64, 48).unwrap();
+    let boundary = "----PixelPatchExtensionMismatch";
+    let mut body = Vec::new();
+    // An upload without a filename is audited without an extension judgement.
+    for (name, bytes) in [
+        (Some("right.PNG"), &png),
+        (Some("wrong.jpg"), &png),
+        (Some("wrong.png"), &jpeg),
+        (Some("plain"), &jpeg),
+        (None, &jpeg),
+    ] {
+        let disposition = match name {
+            Some(name) => format!("name=\"images\"; filename=\"{name}\""),
+            None => "name=\"images\"; filename=\"\"".into(),
+        };
+        body.extend_from_slice(
+            format!("--{boundary}\r\nContent-Disposition: form-data; {disposition}\r\nContent-Type: application/octet-stream\r\n\r\n")
+                .as_bytes(),
+        );
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+    let resp = build_router(AppState::default())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/audit")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let items = v["items"].as_array().unwrap();
+    let statuses = items
+        .iter()
+        .map(|i| i["status"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(statuses, ["pass", "warn", "warn", "pass", "pass"]);
+    assert_eq!(v["overall_status"], "warn");
+    assert_eq!(
+        items[1]["findings"][0]["message"],
+        "File content is PNG but the name ends in .jpg. Rename it to wrong.png (if that name is taken, choose another unused name ending in .png; do not replace the existing file), or convert it to JPEG to keep the .jpg name."
+    );
+    assert_eq!(items[2]["findings"][0]["code"], "extension_mismatch");
+    assert_eq!(items[2]["format"], "jpeg");
+}

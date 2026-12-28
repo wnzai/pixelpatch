@@ -4208,3 +4208,243 @@ fn install_sh_replaces_binary_atomically_and_cleans_up_temp_files() {
         "no leftover temp files should remain in install_dir"
     );
 }
+
+fn format_fixtures() -> (Vec<u8>, Vec<u8>) {
+    let photo = generate_sample_photo(64, 48);
+    let encode = |format| {
+        encode_image(
+            &photo,
+            EncodeOptions {
+                format,
+                jpeg_quality: 90,
+                target_max_bytes: None,
+            },
+        )
+        .unwrap()
+        .0
+    };
+    (encode(OutputFormat::Png), encode(OutputFormat::Jpeg))
+}
+
+#[test]
+fn extension_mismatch_compares_only_explicit_supported_extensions() {
+    use pixelpatch::audit::{audit_named_file, extension_mismatch_finding};
+    let (png, jpeg) = format_fixtures();
+    let policy = AuditPolicy::default();
+    let audit =
+        |name: &str, bytes: &[u8]| audit_named_file(name, name, name, Some(name), bytes, &policy);
+    let codes = |item: &pixelpatch::audit::ItemAudit| {
+        item.findings
+            .iter()
+            .map(|f| f.code.clone())
+            .collect::<Vec<_>>()
+    };
+    for (name, bytes) in [
+        ("a.png", &png),
+        ("A.PNG", &png),
+        ("d.jpg", &jpeg),
+        ("d.JPEG", &jpeg),
+        ("d.Jpeg", &jpeg),
+        ("noext", &png),
+        ("unknown.tiff", &png),
+        ("notes.txt", &jpeg),
+        (".png", &jpeg),
+    ] {
+        let item = audit(name, bytes);
+        assert_eq!(
+            item.status,
+            AuditSeverity::Pass,
+            "{name}: {:?}",
+            codes(&item)
+        );
+    }
+    let item = audit("b.jpg", &png);
+    assert_eq!(item.status, AuditSeverity::Warn);
+    assert_eq!(codes(&item), ["extension_mismatch"]);
+    assert_eq!(
+        item.findings[0].message,
+        "File content is PNG but the name ends in .jpg. Rename it to b.png (if that name is taken, choose another unused name ending in .png; do not replace the existing file), or convert it to JPEG to keep the .jpg name."
+    );
+    assert_eq!(
+        item.findings[0].detail.as_deref(),
+        Some("PixelPatch did not rename or modify this file.")
+    );
+    let item = audit("photo 2.v1.PNG", &jpeg);
+    assert_eq!(
+        item.findings[0].message,
+        "File content is JPEG but the name ends in .PNG. Rename it to photo 2.v1.jpg (if that name is taken, choose another unused name ending in .jpg; do not replace the existing file), or convert it to PNG to keep the .PNG name."
+    );
+    assert!(extension_mismatch_finding("c.webp", "png").is_some());
+    assert!(extension_mismatch_finding("dir.jpg/x.gif", "gif").is_none());
+    // A broken body stays a processing failure and never gains a mismatch.
+    let broken = audit("broken.jpg", b"not an image");
+    assert_eq!(codes(&broken), ["processing_failed"]);
+    // No user name means no extension judgement.
+    let unnamed = audit_named_file("x", "image.png", "image.png", None, &jpeg, &policy);
+    assert_eq!(unnamed.status, AuditSeverity::Pass);
+    // Mismatch is a warning and never lowers an existing failure.
+    let tight = AuditPolicy {
+        max_bytes: Some(1),
+        ..AuditPolicy::default()
+    };
+    let item = audit_named_file("b.jpg", "b.jpg", "b.jpg", Some("b.jpg"), &png, &tight);
+    assert_eq!(item.status, AuditSeverity::Fail);
+    assert!(codes(&item).contains(&"extension_mismatch".to_string()));
+}
+
+/// A PNG with different pixels, standing in for an existing `cover.png`.
+fn flipped_png(png: &[u8]) -> Vec<u8> {
+    let (img, _) = decode_rgba(png).unwrap();
+    let flipped = image::imageops::flip_horizontal(&img);
+    encode_image(&flipped, EncodeOptions::default()).unwrap().0
+}
+
+#[test]
+fn cli_audit_warns_on_extension_mismatch_without_touching_files() {
+    let bin = env!("CARGO_BIN_EXE_pixelpatch");
+    let dir = tempfile::tempdir().unwrap();
+    let (png, jpeg) = format_fixtures();
+    let files = [
+        ("a.png", &png),
+        ("b.jpg", &png),
+        ("d.jpg", &jpeg),
+        ("e.png", &jpeg),
+        ("noext", &png),
+    ];
+    for (name, bytes) in files {
+        std::fs::write(dir.path().join(name), bytes).unwrap();
+    }
+    std::fs::write(dir.path().join("broken.png"), b"broken").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("a.png", dir.path().join("c.webp")).unwrap();
+    let snapshot = || {
+        let mut all = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| {
+                let path = e.unwrap().path();
+                (path.clone(), std::fs::read(&path).unwrap_or_default())
+            })
+            .collect::<Vec<_>>();
+        all.sort();
+        all
+    };
+    let before = snapshot();
+    let audit = |name: &str, extra: &[&str]| {
+        Command::new(bin)
+            .args(["audit", "-i"])
+            .arg(dir.path().join(name))
+            .args(["--json"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let item_codes = |out: &std::process::Output| {
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        v["items"][0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["code"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    for name in ["a.png", "d.jpg"] {
+        let out = audit(name, &["--fail-on", "warn"]);
+        assert!(out.status.success(), "{name}");
+        assert!(item_codes(&out).is_empty(), "{name}");
+    }
+    let mut wrong = vec!["b.jpg", "e.png"];
+    if cfg!(unix) {
+        wrong.push("c.webp");
+    }
+    for name in wrong {
+        let out = audit(name, &["--fail-on", "warn"]);
+        assert_eq!(out.status.code(), Some(1), "{name}");
+        assert_eq!(item_codes(&out), ["extension_mismatch"], "{name}");
+        // Default exit and --fail-on fail stay compatible with a warning.
+        assert!(audit(name, &[]).status.success(), "{name}");
+        assert!(
+            audit(name, &["--fail-on", "fail"]).status.success(),
+            "{name}"
+        );
+    }
+    let human = Command::new(bin)
+        .args(["audit", "-i"])
+        .arg(dir.path().join("e.png"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&human.stdout).contains(
+        "extension_mismatch — File content is JPEG but the name ends in .png. Rename it to e.jpg"
+    ));
+    // A name collision: the suggestion must not tell the user to replace cover.png.
+    let collide = tempfile::tempdir().unwrap();
+    std::fs::write(collide.path().join("cover.jpg"), &png).unwrap();
+    std::fs::write(collide.path().join("cover.png"), flipped_png(&png)).unwrap();
+    let collide_before = [
+        std::fs::read(collide.path().join("cover.jpg")).unwrap(),
+        std::fs::read(collide.path().join("cover.png")).unwrap(),
+    ];
+    let out = Command::new(bin)
+        .args(["audit", "-i"])
+        .arg(collide.path())
+        .args(["--json", "--fail-on", "warn"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["items"][0]["filename"], "cover.jpg");
+    assert_eq!(
+        v["items"][0]["findings"][0]["message"],
+        "File content is PNG but the name ends in .jpg. Rename it to cover.png (if that name is taken, choose another unused name ending in .png; do not replace the existing file), or convert it to JPEG to keep the .jpg name."
+    );
+    assert_eq!(v["items"][1]["status"], "pass");
+    assert_eq!(
+        [
+            std::fs::read(collide.path().join("cover.jpg")).unwrap(),
+            std::fs::read(collide.path().join("cover.png")).unwrap(),
+        ],
+        collide_before
+    );
+    // A mixed folder with a report lists each file by its own name.
+    let report = tempfile::tempdir().unwrap();
+    let report_path = report.path().join("audit.json");
+    let out = Command::new(bin)
+        .args(["audit", "-i"])
+        .arg(dir.path())
+        .args(["--json", "--fail-on", "warn", "--report"])
+        .arg(&report_path)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
+    let mut expected = vec![
+        ("a.png", vec![]),
+        ("b.jpg", vec!["extension_mismatch"]),
+        ("broken.png", vec!["processing_failed"]),
+        ("d.jpg", vec![]),
+        ("e.png", vec!["extension_mismatch"]),
+    ];
+    let listed = v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            let codes = item["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| f["code"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            (item["filename"].as_str().unwrap(), codes)
+        })
+        .collect::<Vec<_>>();
+    // Directory scans do not follow links inside the tree; `noext` is not an image name.
+    expected.sort();
+    assert_eq!(listed, expected);
+    assert_eq!(snapshot(), before, "audit must not rename or modify inputs");
+    // After the suggested rename, the same file passes.
+    std::fs::rename(dir.path().join("b.jpg"), dir.path().join("b.png")).unwrap();
+    let out = audit("b.png", &["--fail-on", "warn"]);
+    assert!(out.status.success());
+    assert!(item_codes(&out).is_empty());
+}

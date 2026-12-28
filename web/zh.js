@@ -607,6 +607,8 @@ const zh = {
   "min_width_unmet": "宽度不足",
   "min_height_unmet": "高度不足",
   "metadata_present": "存在元数据",
+  "extension_mismatch": "后缀与格式不符",
+  "File content is {0} but the name ends in .{1}. Rename it to {2} (if that name is taken, choose another unused name ending in .{3}; do not replace the existing file), or convert it to {4} to keep the .{1} name.": "文件实际是 {0} 格式，但文件名后缀为 .{1}。请改名为 {2}（若该名称已被占用，请另选一个未使用的 .{3} 文件名，不要替换已有文件），或转换为 {4} 格式以保留 .{1} 后缀。",
   "low_contrast": "低对比度",
   "underexposed": "曝光不足",
   "overexposed": "曝光过度",

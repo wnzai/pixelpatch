@@ -16,7 +16,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{
-    AuditPolicy, AuditProfile, AuditSummary, audit_encoded_bytes, audit_failed_item,
+    AuditPolicy, AuditProfile, AuditSummary, audit_failed_item, audit_named_file,
     audit_processed_item_with_bytes, builtin_audit_profiles, find_audit_profile, summarize_audit,
 };
 use crate::contact_sheet::{
@@ -936,7 +936,7 @@ async fn batch_handler(mut multipart: Multipart) -> Response {
 }
 
 async fn audit_handler(mut multipart: Multipart) -> Response {
-    let mut uploads: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut uploads: Vec<(String, Option<String>, Vec<u8>)> = Vec::new();
     let mut audit_form = AuditFormOverrides::default();
 
     while let Some(field) = match multipart.next_field().await {
@@ -953,9 +953,13 @@ async fn audit_handler(mut multipart: Multipart) -> Response {
                             .into(),
                     );
                 }
-                let fname = field.file_name().unwrap_or("image.png").to_string();
+                let named = field
+                    .file_name()
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_owned);
+                let fname = named.clone().unwrap_or_else(|| "image.png".into());
                 match field.bytes().await {
-                    Ok(data) => uploads.push((fname, data.to_vec())),
+                    Ok(data) => uploads.push((fname, named, data.to_vec())),
                     Err(e) => {
                         return multipart_error_response(
                             e,
@@ -988,11 +992,12 @@ async fn audit_handler(mut multipart: Multipart) -> Response {
         let items = uploads
             .into_iter()
             .enumerate()
-            .map(|(idx, (fname, bytes))| {
-                audit_encoded_bytes(
+            .map(|(idx, (fname, named, bytes))| {
+                audit_named_file(
                     format!("audit-{}", idx + 1),
                     &fname,
                     &fname,
+                    named.as_deref(),
                     &bytes,
                     &policy,
                 )

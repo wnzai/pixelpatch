@@ -1324,6 +1324,47 @@ kbd {
   padding: 6px 0;
 }
 
+.queue-jump, .queue-jump label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-jump {
+  padding-bottom: 6px;
+}
+
+.queue-jump input {
+  width: 6em;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 4px 8px;
+  font-size: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}
+
+.batch-queue .queue-jump button {
+  min-height: 36px;
+}
+
+.queue-jump [role="status"] {
+  flex-basis: 100%;
+}
+
+.queue-jump [role="status"]:empty {
+  display: none;
+}
+
+.queue-jump input:focus-visible,
+.queue-jump button:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: -2px;
+}
+
 .queue-list {
   list-style: none;
   margin: 0;
@@ -1453,6 +1494,7 @@ kbd {
 }
 
 .queue-list:focus-visible,
+.queue-list .queue-preview:focus,
 .queue-list button:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -2px;

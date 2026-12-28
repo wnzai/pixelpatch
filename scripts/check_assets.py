@@ -265,14 +265,32 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         errors.append("README local-only commands must match across languages")
     if bool(previews[0]) != ('"hero.preview"' in site):
         errors.append("Site release notice and README previews disagree")
+    site_html = read_text("site/index.html")
     if previews[0] and (site.count('"hero.preview"') != 2 or
-                        'data-i18n="hero.preview"' not in read_text("site/index.html")):
+                        'data-i18n="hero.preview"' not in site_html):
         errors.append("Expected a bilingual site release notice and HTML fallback")
+    if 'id="heroPreviewLink"' not in site_html or 'README.md#try-fixed-preview-features' not in site_html:
+        errors.append("Expected English fixed preview guide link")
+    if 'heroPreviewLink.href' not in site or 'README.zh-CN.md#试用固定预览功能' not in site:
+        errors.append("Expected language-specific fixed preview guide links")
+    expected_preview_switch = 'activeLang === "zh"\n        ? "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#试用固定预览功能"\n        : "https://github.com/wnzai/pixelpatch/blob/main/README.md#try-fixed-preview-features"'
+    if expected_preview_switch not in site:
+        errors.append("Expected language-specific fixed preview guide link mapping")
     hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
                   "pre-publication guards", "tab drafts")
     hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")
     if not all(term in site for term in hero_terms) or not all(term in site_html for term in hero_terms) or not all(term in site for term in hero_zh_terms):
         errors.append("Site bilingual hero preview feature list is incomplete")
+    expected_headings = {
+        "README.md": "## Try fixed preview features",
+        "README.zh-CN.md": "## 试用固定预览功能",
+    }
+    for rel, heading in expected_headings.items():
+        text = read_text(rel)
+        if len(re.findall(r"(?m)^" + re.escape(heading) + r"$", text)) != 1:
+            errors.append(f"[{rel}] expected exact fixed preview heading")
+    if "#try-fixed-preview-features" not in read_text("site/index.html") or "#试用固定预览功能" not in site:
+        errors.append("Site fixed preview links must match both guide headings")
     for rel in ("README.md", "README.zh-CN.md"):
         text = read_text(rel)
         if "--local-only" in text:

@@ -54,6 +54,7 @@
         <input
           type="text"
           id="intentInput"
+          aria-describedby="suggestionMode"
           placeholder="Suggest recipe (EN / 中文: e.g. 清理产品图，提亮，导出 1200px or marketplace square)..."
           aria-label="Natural language recipe intent"
         />
@@ -69,6 +70,7 @@
           AI
         </button>
         <button type="submit" class="btn-secondary btn-compact" id="suggestBtn">Suggest</button>
+        <span class="suggestion-mode" id="suggestionMode" role="status"></span>
       </form>
 
       <div class="action-group">
@@ -124,7 +126,8 @@
         <div class="ai-drawer-head">
           <div>
             <strong>Optional OpenAI-Compatible Endpoint (Text-Only)</strong>
-            <p>Offline EN/中文 rules run locally by default. If configured, only your text prompt and pixel dimensions are sent—never image pixels. Automatically falls back to offline rules on error.</p>
+            <p id="drawerSuggestionMode" role="status"></p>
+            <p>A Base URL here overrides the server settings. Clear it to use the server defaults. The service request includes model settings and instructions, and authorization if configured. On failure, local rules take over.</p>
           </div>
           <button type="button" class="btn-ghost" id="closeAiDrawerBtn" aria-label="Close AI endpoint settings">Close</button>
         </div>

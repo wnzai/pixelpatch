@@ -307,7 +307,8 @@
 
   function renderBusyButton(button) {
     const labels = busyButtons.get(button);
-    button.textContent = t(labels.running || labels.ready);
+    const text = labels.running || labels.ready;
+    button.textContent = typeof text === "function" ? text() : t(text);
     if (button === els.exportBtn) {
       button.setAttribute("aria-label", t(labels.running || "Export processed image"));
     }
@@ -2724,6 +2725,8 @@
       summary: root.querySelector('[role="status"]'),
       selection: root.querySelector(".queue-selection"),
       advance: root.querySelector(".queue-advance"),
+      failures: root.querySelector(".queue-failures"),
+      retry: null,
       details: root.querySelector(".queue-details"),
       list: root.querySelector(".queue-list"),
       pages: root.querySelector(".batch-pages"),
@@ -2847,10 +2850,21 @@
     queue.find.querySelector(".queue-search").addEventListener("click", search);
     queue.find.querySelector(".queue-match-prev").addEventListener("click", () => moveMatch(-1));
     queue.find.querySelector(".queue-match-next").addEventListener("click", () => moveMatch(1));
+    queue.failures.addEventListener("click", () => {
+      const failed = queue.entries.filter(entry => entry.failure);
+      if (!failed.length) return;
+      const current = queue.matches?.[queue.matchIndex];
+      queue.details.open = true;
+      queue.matches = failed;
+      queue.matchIndex = failed.indexOf(current);
+      queue.query.value = "";
+      moveMatch(1);
+    });
     queue.advance.addEventListener("click", event => {
       queue.matches = null;
-      queue.round++;
+      if (queue.result || queue.files.some(file => file.completed)) queue.round++;
       for (const entry of queue.files) entry.status = "finished";
+      queue.retry = null;
       queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
       queue.details.open = false;
       updateQueue(queue);
@@ -2919,12 +2933,13 @@
 
   function bindBatchDownloads(data) {
     const bind = (key, download) => bindQueueDownload(batch, key, download);
+    const suffix = batch.round === 1 ? "" : `-run-${batch.round}`;
     bind("downloadBatchZipBtn", button => downloadBatchZip(0, button));
     bind("downloadBatchAuditBtn", button => {
-      downloadJson(data.audit, "pixelpatch-batch-audit.json", batch, button);
+      downloadJson(data.audit, `pixelpatch-batch-audit${suffix}.json`, batch, button);
     });
     bind("downloadBatchSheetBtn", button => {
-      const filename = "pixelpatch-batch-contact-sheet.png";
+      const filename = `pixelpatch-batch-contact-sheet${suffix}.png`;
       downloadBase64(data.contact_sheet_base64, "image/png", filename);
       showDownloadRequest(filename, batch, button);
     });
@@ -2985,7 +3000,7 @@
 
   function setQueueBusy(queue, running = false) {
     const blocked = !queue.files.length || queue.bytes >= BATCH_BODY_LIMIT;
-    const ready = queue === batch
+    const ready = queue.retry ? message("Run retry #{0}", queue.retry.position) : queue === batch
       ? (queue.waiting ? "Run 24 & Audit" : "Run & Audit")
       : (queue.waiting ? "Audit 24 files" : "Audit Files");
     // Keep a running button focusable. runQueue guards all activation paths.
@@ -3082,6 +3097,7 @@
 
   function setQueueFiles(queue, files) {
     queue.round = 1;
+    queue.retry = null;
     queue.downloadNames.clear();
     // Keep existing ASCII collision numbering and also catch equivalent
     // Unicode names across the entire selection, including waiting files.
@@ -3113,14 +3129,34 @@
     queue.selection.closest(".batch-card").scrollIntoView({ block: "nearest" });
   }
 
-  function updateQueue(queue) {
+  function selectBatchRetry(entry) {
+    if (batch.controller || !entry.failure || !batch.entries.includes(entry)) return;
+    // Retire the last completed batch, including results invalidated by a
+    // recipe edit. Unsubmitted files stay available for manual continuation.
+    if (batch.files.some(file => file.completed)) batch.round++;
+    for (const file of batch.files) {
+      if (file.completed || file === batch.retry) file.status = "finished";
+    }
+    batch.retry = entry;
+    entry.completed = false;
+    batch.matches = null;
+    updateQueue(batch, true);
+    batch.run.focus();
+  }
+
+  function updateQueue(queue, resetResults = false) {
     const queued = [];
     let waiting = 0;
     queue.removed = 0;
     for (const entry of queue.entries) {
       if (entry.status === "removed") queue.removed++;
+      if (entry === queue.retry) {
+        entry.status = "queued";
+        queued.push(entry);
+        continue;
+      }
       if (entry.status === "removed" || entry.status === "finished") continue;
-      if (queued.length < BATCH_LIMIT) {
+      if (!queue.retry && queued.length < BATCH_LIMIT) {
         entry.status = "queued";
         queued.push(entry);
       } else {
@@ -3130,7 +3166,7 @@
     }
     queue.waiting = waiting;
     // Editing only the waiting list leaves the current request and its downloads valid.
-    if (queued.length !== queue.files.length || queued.some((entry, i) => entry !== queue.files[i])) {
+    if (resetResults || queued.length !== queue.files.length || queued.some((entry, i) => entry !== queue.files[i])) {
       cancelQueue(queue);
       queue.files = queued;
       queue.bytes = queued.reduce((sum, entry) => sum + entry.file.size, 0);
@@ -3173,10 +3209,14 @@
       note(t(queue === batch ? "Batch settings changed. Run & Audit again to create new downloads."
         : "Audit settings changed. Run the audit again to download a new report."), true);
     }
-    if (queue.waiting) {
+    if (queue.retry && !queue.result) note(t("Retry only #{0} with the current applied recipe.", queue.retry.position));
+    if (queue.waiting && !queue.retry) {
       note(t("Limit of 24 per run. Waiting files stay here until you queue the next batch."));
-      if (queue.result) note(t("Check your browser downloads before clearing these results."));
     }
+    const failures = queue.entries.filter(entry => entry.failure).length;
+    queue.failures.classList.toggle("hidden", !failures);
+    queue.failures.textContent = t(failures > 1 ? "Next failed file ({0})" : "Review failed files ({0})", failures);
+    if (queue.result && (queue.waiting || failures)) note(t("Check your browser downloads before clearing these results."));
     if (queued) {
       const size = (queue.bytes / (1024 * 1024)).toFixed(2);
       note(t("Files {0} MiB · 128 MiB limit including form data", size));
@@ -3189,7 +3229,8 @@
       queue.summary.replaceChildren(...summary.childNodes);
     }
     queue.selection.classList.remove("hidden");
-    queue.advance.classList.toggle("hidden", !queue.result || !queue.waiting);
+    queue.advance.classList.toggle("hidden", !queue.waiting || (!queue.result && !queue.retry));
+    queue.advance.textContent = t(queue.result ? "Queue next batch and clear results" : "Return to waiting files");
     renderQueuePage(queue);
   }
 
@@ -3241,7 +3282,14 @@
       info.className = "queue-file";
       const name = document.createElement("bdi");
       name.textContent = entry.file.name;
-      info.append(name, `#${entry.position} · ${formatBytes(entry.file.size)} · ${t(labels[entry.status])}`);
+      const label = entry.failure && entry.status === "finished" ? "Processing failed" : labels[entry.status];
+      info.append(name, `#${entry.position} · ${formatBytes(entry.file.size)} · ${t(label)}`);
+      if (entry.failure) {
+        const reason = document.createElement("div");
+        reason.className = "batch-warning";
+        reason.textContent = errorText(entry.failure, false);
+        info.appendChild(reason);
+      }
       row.appendChild(info);
       const actions = document.createElement("div");
       actions.className = "queue-actions";
@@ -3253,7 +3301,17 @@
       view.addEventListener("click", () => previewFile(entry));
       actions.appendChild(view);
       row.appendChild(actions);
-      if (entry.status !== "finished") {
+      if (entry.failure && entry !== queue.retry) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn-secondary queue-retry";
+        button.textContent = t(queue.result ? "Select only #{0} and clear results" : "Select only #{0} for retry", entry.position);
+        button.disabled = !!queue.controller;
+        button.addEventListener("click", () => {
+          if (button.isConnected) selectBatchRetry(entry);
+        });
+        actions.appendChild(button);
+      } else if (entry.status !== "finished" && entry !== queue.retry) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "btn-secondary queue-edit";
@@ -3294,6 +3352,10 @@
 
   async function runQueue(queue, keyboard) {
     if (queue.run.disabled || queue.controller) return;
+    if (queue.retry && queue.retry.completed) {
+      queue.round++;
+      queue.retry.completed = false;
+    }
     const seq = ++queue.seq;
     queue.controller = new AbortController();
     clearQueueResults(queue);
@@ -3324,6 +3386,11 @@
 
       queue.result = data;
       if (queue === batch) {
+        data.items.forEach((item, index) => {
+          const entry = batch.files[index];
+          entry.completed = true;
+          entry.failure = item.ok ? null : item.error || "Processing failed";
+        });
         batch.zipPlan = batchZip.plan(data.items);
         bindBatchDownloads(data);
         els.downloadBatchAuditBtn.disabled = false;

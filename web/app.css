@@ -1559,10 +1559,14 @@ kbd {
   cursor: not-allowed;
 }
 
-.batch-queue .queue-advance {
+.batch-queue .queue-advance, .batch-queue .queue-failures {
   margin-bottom: 6px;
   min-height: 34px;
   padding-block: 6px;
+}
+
+.queue-actions .queue-retry {
+  min-height: 36px;
 }
 
 .variant-tile, .variant-tile-head span:first-child {

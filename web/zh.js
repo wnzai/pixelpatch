@@ -305,6 +305,7 @@ const zh = {
   "Export failed for {0}. No download was requested. Retry Export.": "{0} 导出失败，未发起下载。请重新点击「导出」。",
   "Export failed. No download requested. Retry Export.": "导出失败，未发起下载。请重试导出。",
   "Download requested for {0}": "已请求下载 {0}",
+  "Download failed. Try again.": "下载失败，请重试。",
   "Download requested for {0} ({1})": "已请求下载 {0}（{1}）",
   "Download requested for {0}. Check your browser downloads.": "已请求下载 {0}，请在浏览器中确认。",
   "Download requested": "已请求下载",

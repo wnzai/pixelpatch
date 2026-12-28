@@ -3424,6 +3424,111 @@ async function checkQueueDownloadLifecycle(browser, url) {
   }
 }
 
+async function checkAsyncBase64Lifecycle(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  const links = () => page.evaluate(() => window.links.slice());
+  const toast = () => el("toast").evaluate(node => node.classList.contains("hidden") ? "" : node.textContent);
+  const idle = () => page.waitForFunction(() => !document.querySelector("#batchResults [aria-busy]"), null, {timeout: 20000});
+  // Two task turns past the last observed decode slice, so a late copy would have shown up.
+  const settle = () => page.evaluate(() => new Promise(resolve => setTimeout(() => setTimeout(resolve, 50), 50)));
+  try {
+    await page.goto(url);
+    await page.locator('[data-surface="batch"]').click();
+    const noise = seed => page.evaluate(seed => {
+      const c = document.createElement("canvas"); c.width = 900; c.height = 800;
+      const g = c.getContext("2d"), data = g.createImageData(900, 800); let x = seed;
+      for (let i = 0; i < data.data.length; i++) { x = Math.imul(1664525, x) + 1013904223 >>> 0; data.data[i] = i % 4 === 3 ? 255 : x >>> 24; }
+      g.putImageData(data, 0, 0); return c.toDataURL().split(",")[1];
+    }, seed);
+    const files = [{name: "seed.png", mimeType: "image/png", buffer: Buffer.from(await noise(9), "base64")},
+      {name: "other.png", mimeType: "image/png", buffer: Buffer.from(await noise(11), "base64")}];
+    await el("batchFilesInput").setInputFiles(files);
+    const response = page.waitForResponse("**/api/batch");
+    await el("runWebBatchBtn").click();
+    const items = (await (await response).json()).items;
+    assert.ok(items.every(item => item.image_base64.length > 2 * 1024 * 1024), "both items must take the async path");
+    await el("batchResults").waitFor();
+    await page.waitForFunction(() => document.querySelectorAll("#batchItemList button:enabled").length === 2);
+    await page.context().setOffline(true);
+    await page.evaluate(() => {
+      window._atob = window.atob; window.links = [];
+      HTMLAnchorElement.prototype.click = function () { window.links.push(this.download); };
+    });
+
+    // Two clicks in one task, a language redraw, then the redrawn button for the same item.
+    const state = await page.evaluate(() => {
+      const old = document.querySelector("#batchItemList button");
+      old.click(); old.click();
+      const oldBusy = old.getAttribute("aria-busy");
+      document.querySelector("#studioLanguageBtn").click();
+      const redrawn = document.querySelector("#batchItemList button");
+      const adopted = redrawn.getAttribute("aria-busy");
+      redrawn.click();
+      return {oldBusy, replaced: !old.isConnected && redrawn !== old, adopted, busy: redrawn.getAttribute("aria-busy"),
+        lang: document.documentElement.lang, links: window.links.length};
+    });
+    assert.deepEqual(state, {oldBusy: "true", replaced: true, adopted: "true", busy: "true", lang: "zh-CN", links: 0});
+    await idle();
+    await settle();
+    assert.deepEqual(await links(), ["seed-pixelpatch.png"], "one item, redrawn mid-decode, must request exactly one download");
+    assert.match(await toast(), /已请求下载 seed-pixelpatch\.png/);
+
+    // Different items decode independently and neither blocks the other.
+    // Read busy in the same task as the clicks; a fast engine can finish both decodes before a second evaluate.
+    const busy = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll("#batchItemList button")];
+      buttons[1].click(); buttons[0].click();
+      return buttons.map(button => button.getAttribute("aria-busy"));
+    });
+    assert.deepEqual(busy, ["true", "true"]);
+    await idle();
+    await settle();
+    assert.deepEqual((await links()).slice(1).sort(), ["other-pixelpatch.png", "seed-pixelpatch.png"]);
+
+    // A real decode failure reports in the current language, clears busy and allows a retry.
+    await page.evaluate(() => { window.atob = () => { throw new Error("injected decode failure"); }; });
+    const item = el("batchItemList").locator("button").first();
+    await item.click();
+    await idle();
+    await settle();
+    assert.equal((await links()).length, 3, "a failed decode must not request a download");
+    assert.equal(await item.getAttribute("aria-busy"), null);
+    assert.match(await toast(), /^下载失败，请重试。/);
+    await el("studioLanguageBtn").click();
+    assert.match(await toast(), /^Download failed\. Try again\./, "failure notice must follow the language switch");
+    await page.evaluate(() => { window.atob = window._atob; });
+    await el("batchItemList").locator("button").first().click();
+    await idle();
+    await settle();
+    assert.deepEqual((await links()).slice(3), ["seed-pixelpatch.png"], "retry after failure must request exactly one download");
+    assert.match(await toast(), /Download requested for seed-pixelpatch\.png/);
+
+    // A result that expires mid-decode cancels quietly: no download and no failure notice.
+    const expired = await page.evaluate(() => {
+      const button = document.querySelector("#batchItemList button");
+      button.click();
+      const busy = button.getAttribute("aria-busy");
+      window.__toastsAfterExpiry = [];
+      new MutationObserver(() => window.__toastsAfterExpiry.push(document.querySelector("#toast").textContent))
+        .observe(document.querySelector("#toast"), {childList: true, characterData: true, subtree: true});
+      // Replace the selection in the same task so the decode cannot finish first.
+      const input = document.querySelector("#batchFilesInput"), transfer = new DataTransfer();
+      transfer.items.add(new File([new Uint8Array(8)], "replacement.png", {type: "image/png"}));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", {bubbles: true}));
+      return {busy, hidden: document.querySelector("#batchResults").classList.contains("hidden")};
+    });
+    assert.deepEqual(expired, {busy: "true", hidden: true});
+    await page.waitForTimeout(1500);
+    assert.equal((await links()).length, 4, "an expired decode must not request a download");
+    assert.ok(!(await page.evaluate(() => window.__toastsAfterExpiry)).some(text => /failed|失败/i.test(text)),
+      "an expired decode must not report a failure");
+    assert.ok(!/failed|失败/i.test(await toast()));
+    console.log("Async Base64 lifecycle, language redraw, independent items, expiry, retry and failure recovery passed");
+  } finally { await page.close(); }
+}
+
 async function checkBatchBundle(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
   const el = id => page.locator("#" + id);
@@ -5752,6 +5857,7 @@ async function main() {
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
     await checkQueueDownloadLifecycle(browser, url);
+    await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
     await checkMetadataSuggestions(browser, url);

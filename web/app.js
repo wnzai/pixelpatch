@@ -2556,8 +2556,12 @@
     el.className = `audit-pill status-${s}`;
   }
 
+  function auditCountText(passed, warned, failed) {
+    return t("{0} pass · {1} warn · {2} fail", passed, warned, failed);
+  }
+
   function auditCounts(audit) {
-    return t("{0} pass · {1} warn · {2} fail", audit.passed, audit.warned, audit.failed);
+    return auditCountText(audit.passed, audit.warned, audit.failed);
   }
 
   function findingText(finding) {
@@ -2687,8 +2691,11 @@
       }
       renderPackVariants();
       els.packResults.classList.remove("hidden");
-      logActivity(message("Export pack {0}: {1} ({2})", () => t(data.summary.template_label),
-        () => t(audit.overall_status.toUpperCase()), () => auditCounts(audit)));
+      const templateLabel = data.summary.template_label;
+      const auditStatus = audit.overall_status.toUpperCase();
+      const auditSummary = [audit.passed, audit.warned, audit.failed];
+      logActivity(message("Export pack {0}: {1} ({2})", () => t(templateLabel),
+        () => t(auditStatus), () => auditCountText(...auditSummary)));
     } catch (err) {
       if (!currentPack(pack)) return;
       if (pack.data) clearPackResults(pack);
@@ -2902,6 +2909,7 @@
       stale: false,
       result: null,
       error: null,
+      downloadBindings: new Map(),
     };
   }
 
@@ -3082,15 +3090,30 @@
     if (restoreFocus) queue.run.focus();
   }
 
+  function clearQueueDownloadBindings(queue) {
+    for (const binding of queue.downloadBindings.values()) {
+      binding.data = null;
+      binding.button.removeEventListener("click", binding.listener);
+    }
+    queue.downloadBindings.clear();
+  }
+
   function bindQueueDownload(queue, key, download) {
-    const data = queue.result;
     const previous = els[key];
+    const old = queue.downloadBindings.get(key);
+    if (old) {
+      old.data = null;
+      old.button.removeEventListener("click", old.listener);
+    }
     const button = previous.cloneNode(true);
     previous.replaceWith(button);
     els[key] = button;
-    button.addEventListener("click", () => {
-      if (queue.result === data && button.isConnected) download(button);
-    });
+    const binding = {data: queue.result, button, listener: null};
+    binding.listener = () => {
+      if (queue.result === binding.data && button.isConnected) download(button);
+    };
+    button.addEventListener("click", binding.listener);
+    queue.downloadBindings.set(key, binding);
   }
 
   function bindBatchDownloads(data) {
@@ -3141,6 +3164,7 @@
   function clearQueueResults(queue) {
     if (state.toast?.owner === queue) clearToast();
     if (queue.error && state.error === queue.error) clearError();
+    clearQueueDownloadBindings(queue);
     queue.result = null;
     queue.error = null;
     queue.inputs = null;
@@ -3592,12 +3616,15 @@
         renderBatchSheet();
         renderBatchItems();
         els.batchResults.classList.remove("hidden");
-        logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(data.audit.overall_status.toUpperCase())));
+        const auditStatus = data.audit.overall_status.toUpperCase();
+        logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(auditStatus)));
       } else {
         bindAuditDownloads(data, round, positions);
         renderStandaloneAudit();
         els.standaloneAuditResults.classList.remove("hidden");
-        logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(data.policy_id), () => t(data.overall_status.toUpperCase()), data.total_items));
+        const profileId = data.policy_id;
+        const auditStatus = data.overall_status.toUpperCase();
+        logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(profileId), () => t(auditStatus), data.total_items));
       }
     } catch (err) {
       if (seq !== queue.seq) return;

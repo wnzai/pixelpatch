@@ -3362,6 +3362,68 @@ async function checkBatchRetry(browser, url) {
   }
 }
 
+async function checkQueueDownloadLifecycle(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 760, height: 600}});
+  const el = id => page.locator("#" + id);
+  try {
+    await page.addInitScript(() => {
+      window.__queueBindingRemovals = [];
+      window.__queueActivityReads = [];
+      window.__queueCleared = false;
+      const remove = EventTarget.prototype.removeEventListener;
+      EventTarget.prototype.removeEventListener = function (type, listener, options) {
+        if (type === "click" && /^downloadBatch(?:Zip|Bundle|Audit|Sheet)Btn$/.test(this.id)) {
+          window.__queueBindingRemovals.push(this.id);
+        }
+        return remove.call(this, type, listener, options);
+      };
+      const json = Response.prototype.json;
+      Response.prototype.json = async function () {
+        const value = await json.call(this);
+        if (!this.url.endsWith("/api/batch")) return value;
+        const audit = value.audit;
+        value.audit = new Proxy(audit, {
+          get(target, key, receiver) {
+            if (window.__queueCleared) window.__queueActivityReads.push(String(key));
+            return Reflect.get(target, key, receiver);
+          },
+        });
+        return value;
+      };
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        window.__queueDownloads = (window.__queueDownloads || 0) + 1;
+        return click.call(this);
+      };
+    });
+    await page.goto(url + "?theme=dark");
+    const image = await (await page.request.get(url + "/api/sample")).body();
+    const file = {name: "lifecycle.png", mimeType: "image/png", buffer: image};
+    await el("fileInput").setInputFiles(file);
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-surface="batch"]').click();
+    await el("batchFilesInput").setInputFiles(file);
+    await el("runWebBatchBtn").click();
+    await el("batchResults").waitFor();
+    const stale = await el("downloadBatchBundleBtn").elementHandle();
+    await el("batchFilesInput").setInputFiles({...file, name: "replacement.png"});
+    await page.waitForFunction(() => document.querySelector("#batchResults").classList.contains("hidden"));
+    await page.evaluate(() => { window.__queueCleared = true; });
+    await el("studioLanguageBtn").click();
+    assert.deepEqual(await page.evaluate(() => window.__queueActivityReads), [], "cleared activity must not read old audit payload");
+    const removals = await page.evaluate(() => [...new Set(window.__queueBindingRemovals)]);
+    assert.deepEqual(removals.sort(), ["downloadBatchAuditBtn", "downloadBatchBundleBtn", "downloadBatchSheetBtn", "downloadBatchZipBtn"].sort());
+    await stale.evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => window.__queueDownloads || 0), 0, "stale detached button must remain inert");
+    await el("runWebBatchBtn").click();
+    await el("batchResults").waitFor();
+    assert.equal(await el("downloadBatchBundleBtn").isEnabled(), true, "new result must rebind downloads");
+    console.log("Queue download lifecycle, scalar activity logs and stale invalidation passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchBundle(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
   const el = id => page.locator("#" + id);
@@ -5689,6 +5751,7 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkQueueDownloadLifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
     await checkMetadataSuggestions(browser, url);

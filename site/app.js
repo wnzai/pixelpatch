@@ -27,6 +27,7 @@
       "hero.download": "Download v0.5.1",
       "hero.tryCompare": "Inspect Outputs",
       "hero.docs": "Docs",
+      "hero.previewLink": "Open the fixed preview guide",
       "spec.binaryK": "macOS arm64 local build",
       "spec.binaryD": "CLI + embedded Studio + audit engine",
       "spec.speedK": "1080p · local build",
@@ -149,6 +150,7 @@
       "hero.download": "下载 v0.5.1",
       "hero.tryCompare": "查看前后对比",
       "hero.docs": "中文文档",
+      "hero.previewLink": "打开固定预览说明",
       "spec.binaryK": "macOS arm64 本地构建",
       "spec.binaryD": "内嵌 CLI + Web 工作台 + 质检引擎",
       "spec.speedK": "1080p · 本地构建",
@@ -524,6 +526,7 @@
   const mobileDrawer = document.getElementById("mobileDrawer");
   const starHistoryImg = document.getElementById("starHistoryImg");
   const heroDocsLink = document.getElementById("heroDocsLink");
+  const heroPreviewLink = document.getElementById("heroPreviewLink");
   const footerReadmeLink = document.getElementById("footerReadmeLink");
 
   const heroShotImg = document.getElementById("heroShotImg");
@@ -691,6 +694,11 @@
 
     copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
     copyBtn.setAttribute("aria-label", activeLang === "zh" ? "复制安装命令" : "Copy install command");
+
+    heroPreviewLink.href =
+      activeLang === "zh"
+        ? "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#试用固定预览功能"
+        : "https://github.com/wnzai/pixelpatch/blob/main/README.md#try-fixed-preview-features";
 
     heroDocsLink.href =
       activeLang === "zh"

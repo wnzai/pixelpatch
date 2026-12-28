@@ -265,9 +265,14 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         errors.append("README local-only commands must match across languages")
     if bool(previews[0]) != ('"hero.preview"' in site):
         errors.append("Site release notice and README previews disagree")
+    site_html = read_text("site/index.html")
     if previews[0] and (site.count('"hero.preview"') != 2 or
-                        'data-i18n="hero.preview"' not in read_text("site/index.html")):
+                        'data-i18n="hero.preview"' not in site_html):
         errors.append("Expected a bilingual site release notice and HTML fallback")
+    if 'id="heroPreviewLink"' not in site_html or 'README.md#try-fixed-preview-features' not in site_html:
+        errors.append("Expected English fixed preview guide link")
+    if 'heroPreviewLink.href' not in site or 'README.zh-CN.md#试用固定预览功能' not in site:
+        errors.append("Expected language-specific fixed preview guide links")
     hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
                   "pre-publication guards", "tab drafts")
     hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")

@@ -133,3 +133,23 @@ class PreviewWebsiteCopy(unittest.TestCase):
         with patch.object(check_assets, "read_text", fixture):
             check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
         self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)
+
+class PreviewGuideLink(unittest.TestCase):
+    def test_fixed_preview_links_are_present_and_language_specific(self):
+        errors = []
+        check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertFalse(errors, errors)
+
+    def test_missing_anchor_or_wrong_language_link_is_rejected(self):
+        read = check_assets.read_text
+        def fixture(path):
+            text = read(path)
+            if path == "site/index.html":
+                return text.replace("README.md#try-fixed-preview-features", "README.md#missing", 1)
+            if path == "site/app.js":
+                return text.replace("README.zh-CN.md#试用固定预览功能", "README.md#try-fixed-preview-features", 1)
+            return text
+        errors = []
+        with patch.object(check_assets, "read_text", fixture):
+            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
+        self.assertTrue(any("fixed preview guide link" in error for error in errors), errors)

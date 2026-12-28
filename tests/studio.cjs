@@ -2361,8 +2361,39 @@ async function checkNumberedBatchDownloads(browser, url) {
 
     const waiting = {...files[2], name: "#1-SAME.png"};
     const fillers = Array.from({length: 22}, (_, i) => ({...files[0], name: `fill-${i}.png`}));
+    // Hold the initial task, not the server response. A completed result
+    // must not download with provisional names or replay a blocked click.
+    await page.evaluate(() => {
+      const schedule = window.setTimeout;
+      window.heldPlans = [];
+      window.downloads = 0;
+      document.addEventListener("click", event => {
+        if (event.target.download) window.downloads++;
+      }, true);
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay === 0 && window.heldPlans) return window.heldPlans.push(callback);
+        return schedule(callback, delay, ...args);
+      };
+    });
+    await page.locator("#batchFilesInput").setInputFiles([...fillers, ...files]);
     const front = await submit([files[0], files[1], ...fillers, waiting]);
     assert.equal(front.length, 24);
+    const button = page.locator("#batchItemList button").first();
+    assert.ok(await button.isDisabled());
+    assert.match(await button.innerText(), /Preparing/);
+    await button.evaluate(el => el.click());
+    await page.evaluate(() => {
+      const callbacks = window.heldPlans;
+      window.heldPlans = null;
+      window.releasePlan = callbacks[1];
+      callbacks[0]();
+    });
+    assert.ok(await button.isDisabled());
+    assert.equal(await page.evaluate(() => window.downloads), 0);
+    await page.evaluate(() => window.releasePlan());
+    await button.waitFor();
+    await page.waitForFunction(() => !document.querySelector("#batchItemList button").disabled);
+    assert.equal(await page.evaluate(() => window.downloads), 0);
     const first = await download(front, 0, "#1-same");
     await page.locator("#batchQueueInfo .queue-advance").click();
     const tail = await submit();

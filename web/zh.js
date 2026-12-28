@@ -312,6 +312,7 @@ const zh = {
   "Check your browser downloads before clearing these results.": "清空本批结果前，请在浏览器中确认下载。",
   "Generating...": "生成中…",
   "Running...": "处理中…",
+  "Preparing...": "准备中…",
   "Auditing...": "审计中…",
   "Audit complete. {0} files reviewed.": "审计完成，已检查 {0} 个文件。",
   "Audit settings changed. Run the audit again to download a new report.": "审计设置已变更。请重新运行审计后下载新报告。",

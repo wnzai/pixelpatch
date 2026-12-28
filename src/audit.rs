@@ -323,6 +323,9 @@ pub struct ItemAudit {
     pub upscale_ratio: Option<f64>,
     pub shadow_clip_percent: f64,
     pub highlight_clip_percent: f64,
+    /// For standalone audits, true means no metadata markers were detected.
+    /// A `processing_failed` finding means the scan did not run, so false
+    /// and the zero measurements are placeholders, not positive findings.
     pub metadata_stripped: bool,
     pub findings: Vec<AuditFinding>,
 }

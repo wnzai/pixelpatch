@@ -2722,6 +2722,53 @@
     return button;
   }
 
+  function downloadZip(button, valid, create, filename, owner, complete) {
+    if (button.disabled || button.hasAttribute("aria-busy")) return;
+    const current = () => button.isConnected && valid();
+    const finish = (blob) => {
+      // A replacement batch can already be using the same button.
+      if (!current()) return;
+      const pending = button.hasAttribute("aria-busy");
+      button.removeAttribute("aria-busy");
+      button.removeAttribute("aria-disabled");
+      if (blob) {
+        try {
+          requestDownload(blob, filename, button);
+        } catch {
+          blob = null;
+        }
+      }
+      complete(!!blob, pending);
+      if (blob) showDownloadRequest(filename, owner, button);
+    };
+    let result;
+    try {
+      result = create(current);
+    } catch {
+      finish(null);
+      return;
+    }
+    if (result instanceof Blob) {
+      finish(result);
+      return;
+    }
+    // Keep the button focusable while suppressing duplicate activations.
+    button.setAttribute("aria-busy", "true");
+    button.setAttribute("aria-disabled", "true");
+    showZipProgress(button);
+    result.then(finish, () => finish(null));
+  }
+
+  function showZipProgress(button) {
+    if (!button?.hasAttribute("aria-busy")) return;
+    const info = document.getElementById(button.getAttribute("aria-describedby"));
+    const status = document.createElement("div");
+    const part = button.parentElement === els.batchZipParts;
+    status.textContent = part ? t("Preparing ZIP {0}…", [...els.batchZipParts.children].indexOf(button) + 1)
+      : t("Preparing ZIP…");
+    info.appendChild(status);
+  }
+
   function renderPackBundle(pack) {
     const {bundle, data} = pack;
     const info = els.packBundleInfo;
@@ -2729,14 +2776,11 @@
       "btn-secondary", trigger => {
         if (trigger.disabled) return;
         if (state.toast?.owner === data) clearToast();
-        try {
-          requestDownload(batchZip.createPack(data, bundle.folder), bundle.filename, trigger);
-          bundle.error = false;
-          showDownloadRequest(bundle.filename, data, trigger);
-        } catch {
-          bundle.error = true;
-        }
-        renderPackBundle(pack);
+        downloadZip(trigger, () => currentPack(pack) && pack.data === data,
+          current => batchZip.createPack(data, bundle.folder, current), bundle.filename, data, ok => {
+            bundle.error = !ok;
+            renderPackBundle(pack);
+          });
       }, info.parentElement);
     button.setAttribute("aria-describedby", info.id);
     button.disabled = bundle.plan.invalid || bundle.plan.oversized;
@@ -2751,6 +2795,7 @@
         ? "All {0} variants, including audit failures and hidden items · Audit JSON · Contact sheet"
         : "All {0} variants, including audit failures and hidden items · Audit JSON · No contact sheet", data.variants.length);
     }
+    showZipProgress(button);
   }
 
   function renderPackVariants() {
@@ -3063,14 +3108,11 @@
       if (button.disabled) return;
       if (state.toast?.owner === batch) clearToast();
       const filename = `pixelpatch-batch-complete${suffix}.zip`;
-      try {
-        requestDownload(batchZip.createBundle(data, positions, names), filename, button);
-        batch.bundleError = false;
-        showDownloadRequest(filename, batch, button);
-      } catch {
-        batch.bundleError = true;
-      }
-      renderBatchBundle(data);
+      downloadZip(button, () => batch.result === data,
+        current => batchZip.createBundle(data, positions, names, current), filename, batch, ok => {
+          batch.bundleError = !ok;
+          renderBatchBundle(data);
+        });
     });
     bind("downloadBatchZipBtn", button => downloadBatchZip(0, button));
     bind("downloadBatchAuditBtn", button => {
@@ -3105,6 +3147,10 @@
     queue.stale = false;
     if (queue === batch) {
       els.batchResults.classList.add("hidden");
+      for (const button of els.batchResults.querySelectorAll("[aria-busy]")) {
+        button.removeAttribute("aria-busy");
+        button.removeAttribute("aria-disabled");
+      }
       els.downloadBatchAuditBtn.disabled = true;
       els.downloadBatchZipBtn.disabled = true;
       els.downloadBatchZipBtn.textContent = "";
@@ -3811,6 +3857,7 @@
         ? "Successful images: {0} · Audit JSON · Contact sheet"
         : "Successful images: {0} · Audit JSON · No contact sheet", data.succeeded);
     }
+    showZipProgress(button);
   }
 
   function renderBatchZip(items) {
@@ -3877,29 +3924,28 @@
       else detail.textContent = t("Could not create the ZIP. Try again or download images individually.");
       info.appendChild(detail);
     }
+    for (const busy of els.batchResults.querySelectorAll('[aria-describedby="batchZipInfo"][aria-busy]')) {
+      showZipProgress(busy);
+    }
   }
 
   function downloadBatchZip(index, trigger) {
     const parts = batch.zipPlan?.parts;
     if (!parts?.[index]) return;
-    const previousError = batch.zipError;
+    const data = batch.result;
     const round = batch.round === 1 ? "" : `-run-${batch.round}`;
     const part = parts.length === 1 ? "" : `-${index + 1}-of-${parts.length}`;
     const filename = `pixelpatch-batch${round}${part}.zip`;
     if (state.toast?.owner === batch) clearToast();
-    try {
-      const positions = batch.files.map(entry => entry.position);
-      requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename, trigger);
-      batch.zipError = null;
-      recordBatchRequest(`zip-${index}`);
-      showDownloadRequest(filename, batch, trigger);
-    } catch {
-      batch.zipError = index;
-    }
-    if (previousError !== batch.zipError) {
-      renderBatchZip(batch.result.items);
-      renderBatchRequests();
-    }
+    const positions = batch.files.map(entry => entry.position);
+    downloadZip(trigger, () => batch.result === data,
+      current => batchZip.create(data.items, parts[index].indices, positions, current), filename, batch, (ok, pending) => {
+        const previousError = batch.zipError;
+        batch.zipError = ok ? null : index;
+        if (pending || previousError !== batch.zipError) renderBatchZip(data.items);
+        if (ok) recordBatchRequest(`zip-${index}`);
+        if (pending || previousError !== batch.zipError) renderBatchRequests();
+      });
   }
 
   function showDownloadRequest(filename, owner, trigger) {

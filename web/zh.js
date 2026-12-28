@@ -347,6 +347,8 @@ const zh = {
   "Generating...": "生成中…",
   "Running...": "处理中…",
   "Preparing...": "准备中…",
+  "Preparing ZIP…": "正在打包 ZIP…",
+  "Preparing ZIP {0}…": "正在打包第 {0} 个 ZIP…",
   "Auditing...": "审计中…",
   "Audit complete. {0} files reviewed.": "审计完成，已检查 {0} 个文件。",
   "Audit settings changed. Run the audit again to download a new report.": "审计设置已变更。请重新运行审计后下载新报告。",

@@ -4022,10 +4022,9 @@
     scroller.scrollBy(0, shift);
   }
 
-  function requestDownload(blob, filename, trigger) {
-    const url = URL.createObjectURL(blob);
+  function requestDownloadHref(href, filename, trigger, revoke = null) {
     const a = document.createElement("a");
-    a.href = url;
+    a.href = href;
     a.download = filename;
     document.body.appendChild(a);
     try {
@@ -4033,11 +4032,22 @@
       recordDownloadRequest(trigger);
     } finally {
       a.remove();
-      URL.revokeObjectURL(url);
+      revoke?.();
     }
   }
 
+  function requestDownload(blob, filename, trigger) {
+    const url = URL.createObjectURL(blob);
+    requestDownloadHref(url, filename, trigger, () => URL.revokeObjectURL(url));
+  }
+
   function downloadBase64(b64, mime, filename, trigger) {
+    // Decoding a large image just to create a Blob blocks the click task and
+    // duplicates the payload. A data URL keeps the user activation synchronous.
+    if (b64.length > 2 * 1024 * 1024) {
+      requestDownloadHref(`data:${mime};base64,${b64}`, filename, trigger);
+      return;
+    }
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);

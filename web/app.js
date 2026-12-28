@@ -4049,20 +4049,28 @@
     trigger.setAttribute("aria-disabled", "true");
     let offset = 0;
     const chunks = [];
+    const finish = ok => {
+      trigger.removeAttribute("aria-busy");
+      trigger.removeAttribute("aria-disabled");
+      complete(ok);
+    };
     const step = () => {
-      if (!valid()) { trigger.removeAttribute("aria-busy"); trigger.removeAttribute("aria-disabled"); return; }
-      const end = Math.min(b64.length, offset + 512 * 1024);
-      const bin = atob(b64.slice(offset, end));
-      const bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-      chunks.push(bytes);
-      offset = end;
-      if (offset < b64.length) setTimeout(step, 0);
-      else {
-        trigger.removeAttribute("aria-busy");
-        trigger.removeAttribute("aria-disabled");
-        try { requestDownload(new Blob(chunks, {type: mime}), filename, trigger); complete(true); }
-        catch { complete(false); }
+      if (!valid()) { finish(false); return; }
+      const started = performance.now();
+      try {
+        while (offset < b64.length && performance.now() - started < 7) {
+          const end = Math.min(b64.length, offset + 512 * 1024);
+          const bin = atob(b64.slice(offset, end));
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          chunks.push(bytes);
+          offset = end;
+        }
+        if (offset < b64.length) { setTimeout(step, 0); return; }
+        requestDownload(new Blob(chunks, {type: mime}), filename, trigger);
+        finish(true);
+      } catch {
+        finish(false);
       }
     };
     setTimeout(step, 0);

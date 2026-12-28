@@ -381,7 +381,7 @@
       .filter(el => el?.isConnected && el !== document.body && el !== document.documentElement)
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
-    const essential = visibleRects([toast.trigger, document.activeElement]);
+    const essential = visibleRects([toast.trigger, document.activeElement, ...downloadTips]);
     const isPack = toast.owner === state.pack?.data;
     const protectedAreas = isPack ? [...essential, ...visibleRects([
       els.dropStage.querySelector(".stage-toolbar"),
@@ -819,6 +819,12 @@
   }
 
   function bindEvents() {
+    for (const tip of downloadTips) {
+      tip.querySelector("button").addEventListener("click", () => {
+        dismissedDownloadHelp = true;
+        renderDownloadHelp();
+      });
+    }
     els.studioLanguageBtn.addEventListener("click", () => {
       language = language === "en" ? "zh-CN" : "en";
       renderLanguage();
@@ -2724,7 +2730,7 @@
         if (trigger.disabled) return;
         if (state.toast?.owner === data) clearToast();
         try {
-          requestDownload(batchZip.createPack(data, bundle.folder), bundle.filename);
+          requestDownload(batchZip.createPack(data, bundle.folder), bundle.filename, trigger);
           bundle.error = false;
           showDownloadRequest(bundle.filename, data, trigger);
         } catch {
@@ -2734,6 +2740,7 @@
       }, info.parentElement);
     button.setAttribute("aria-describedby", info.id);
     button.disabled = bundle.plan.invalid || bundle.plan.oversized;
+    renderDownloadHelp();
     info.classList.toggle("batch-warning", button.disabled || bundle.error);
     if (bundle.plan.oversized) {
       info.textContent = t("Export pack ZIP exceeds 64 MiB. Download each variant, audit JSON and any contact sheet separately.");
@@ -2758,7 +2765,7 @@
     if (data.contact_sheet_base64) {
       packDownloadButton("downloadPackSheetBtn", "Contact Sheet", "btn-secondary", button => {
         const filename = `${state.sourceName}-export-pack-sheet.png`;
-        downloadBase64(data.contact_sheet_base64, "image/png", filename);
+        downloadBase64(data.contact_sheet_base64, "image/png", filename, button);
         showDownloadRequest(filename, data, button);
       });
     }
@@ -2798,7 +2805,7 @@
       const button = tile.querySelector("button");
       button.addEventListener("click", () => {
         if (tile.isConnected && currentPack(pack)) {
-          downloadBase64(v.image_base64, v.mime_type, v.summary.filename);
+          downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button);
           showDownloadRequest(v.summary.filename, data, button);
         }
       });
@@ -3057,7 +3064,7 @@
       if (state.toast?.owner === batch) clearToast();
       const filename = `pixelpatch-batch-complete${suffix}.zip`;
       try {
-        requestDownload(batchZip.createBundle(data, positions, names), filename);
+        requestDownload(batchZip.createBundle(data, positions, names), filename, button);
         batch.bundleError = false;
         showDownloadRequest(filename, batch, button);
       } catch {
@@ -3071,7 +3078,7 @@
       recordBatchRequest("audit");
     });
     bind("downloadBatchSheetBtn", button => {
-      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet);
+      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet, button);
       recordBatchRequest("sheet");
       showDownloadRequest(names.sheet, batch, button);
     });
@@ -3620,7 +3627,7 @@
         button.addEventListener("click", () => {
           if (batch.result !== data || !button.isConnected || !plan.names) return;
           const filename = plan.names[position - 1];
-          downloadBase64(item.image_base64, item.mime_type, filename);
+          downloadBase64(item.image_base64, item.mime_type, filename, button);
           if (button.dataset.oversized !== undefined) recordBatchRequest(idx);
           showDownloadRequest(filename, batch, button);
         });
@@ -3791,6 +3798,7 @@
     const { oversized, invalid } = batch.bundlePlan;
     button.textContent = t("Download complete batch ZIP");
     button.disabled = oversized || invalid;
+    renderDownloadHelp();
     info.classList.toggle("batch-warning", button.disabled || batch.bundleError);
     if (oversized) {
       info.textContent = t("Complete ZIP exceeds 64 MiB. Use image ZIPs or individual downloads and download the report and any contact sheet separately.");
@@ -3881,7 +3889,7 @@
     if (state.toast?.owner === batch) clearToast();
     try {
       const positions = batch.files.map(entry => entry.position);
-      requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename);
+      requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename, trigger);
       batch.zipError = null;
       recordBatchRequest(`zip-${index}`);
       showDownloadRequest(filename, batch, trigger);
@@ -3900,11 +3908,48 @@
 
   function downloadJson(obj, filename, owner, trigger) {
     const blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
-    requestDownload(blob, filename);
+    requestDownload(blob, filename, trigger);
     showDownloadRequest(filename, owner, trigger);
   }
 
-  function requestDownload(blob, filename) {
+  // Page-local guidance only. A link click tells us nothing about the browser's
+  // download policy or whether it saved a file.
+  const downloadTips = document.querySelectorAll(".download-help");
+  const recentDownloads = [];
+  let dismissedDownloadHelp = false;
+
+  function renderDownloadHelp() {
+    const show = recentDownloads.length === 4 && !dismissedDownloadHelp;
+    for (const tip of downloadTips) {
+      const zip = tip.parentElement.querySelector("#downloadPackBundleBtn, #downloadBatchBundleBtn");
+      const visible = show && !!zip && (tip.parentElement === els.packResults || !!batch.result);
+      tip.classList.toggle("hidden", !visible);
+      const status = tip.querySelector("span");
+      let text = visible ? t("Check your browser downloads. If a file is missing, wait a moment and click its original button again.") : "";
+      if (visible && !zip.disabled) text += " " + t("For multiple files, prefer one complete ZIP.");
+      if (status.textContent !== text) status.textContent = text;
+    }
+  }
+
+  function recordDownloadRequest(trigger) {
+    const now = performance.now();
+    const windowMs = 2000;
+    if (now - recentDownloads.at(-1) > windowMs) dismissedDownloadHelp = false;
+    recentDownloads.push(now);
+    while (recentDownloads.length > 4 || now - recentDownloads[0] > windowMs) recentDownloads.shift();
+    // Touch may leave focus elsewhere. Preserve the actual button's screen
+    // position, accounting for any scroll anchoring the browser already did.
+    const surface = els.surfaceBatch;
+    const top = surface.contains(trigger) ? trigger.getBoundingClientRect().top : null;
+    renderDownloadHelp();
+    if (top === null) return;
+    const shift = trigger.getBoundingClientRect().top - top;
+    if (Math.abs(shift) < 1) return;
+    const scroller = surface.scrollHeight > surface.clientHeight ? surface : window;
+    scroller.scrollBy(0, shift);
+  }
+
+  function requestDownload(blob, filename, trigger) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -3912,17 +3957,18 @@
     document.body.appendChild(a);
     try {
       a.click();
+      recordDownloadRequest(trigger);
     } finally {
       a.remove();
       URL.revokeObjectURL(url);
     }
   }
 
-  function downloadBase64(b64, mime, filename) {
+  function downloadBase64(b64, mime, filename, trigger) {
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    requestDownload(new Blob([bytes], { type: mime }), filename);
+    requestDownload(new Blob([bytes], { type: mime }), filename, trigger);
   }
 
   function escapeHtml(str) {

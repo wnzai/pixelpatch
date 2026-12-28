@@ -70,7 +70,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 
 ### 1. Install
 
-The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [unreleased features](#try-unreleased-features-from-main), including the complete batch ZIP, separately.
+The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [fixed preview features](#try-fixed-preview-features), including the complete batch ZIP, separately.
 
 **macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
@@ -127,7 +127,7 @@ During recipe recovery, Studio keeps numbered drafts in memory until you leave t
 
 ---
 
-## Try unreleased features from main
+## Try fixed preview features
 
 The `v0.5.1` release and the fixed preview below both report `0.5.1`. The release lacks **Download complete batch ZIP**. The fixed preview at `fb46aa3ac531c3dfb7cf41885e61c45253c94a0d` includes the complete batch ZIP, local-only suggestions and pre-publication guards.
 
@@ -160,8 +160,10 @@ The fixed preview and current `main` build support `--local-only`. The `v0.5.1` 
 
 ```sh
 next=$(mktemp -d) &&
-git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
-cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cd "$next/source" &&
+git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
+cargo build --release --locked --target-dir "$next/target" &&
 "$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
 "$next/target/release/pixelpatch" suggest "提亮" --local-only --json
 ```

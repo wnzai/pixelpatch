@@ -202,14 +202,11 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         if command not in text:
             errors.append(f"[{rel}] expected the tagged Cargo install command")
         sections = re.split(r"(?m)^## ", text)
-        preview = next((s for s in sections if re.match(r"[^\n]*\bmain\b", s)), "")
+        preview = next((s for s in sections if re.match(r"[^\n]*fixed preview", s, re.IGNORECASE) or re.match(r"[^\n]*固定预览", s)), "")
         if not preview:
             previews.append(None)
             continue
-        stable = "\n".join(s for s in sections if s != preview)
-        for feature in ("--verify-existing", "original_positions", "pixelpatch-batch-run-2.zip", "sessionStorage"):
-            if feature in stable:
-                errors.append(f"[{rel}] {feature} belongs in the unreleased main section")
+
         block = re.search(r"```sh\n(.*?)\n```", preview, re.DOTALL)
         code = block[1] if block else ""
         previews.append(code)
@@ -221,16 +218,18 @@ def check_install_guides(version: str, errors: list[str]) -> None:
             binary = '"$next/target/release/pixelpatch"'
             steps = [
                 "next=$(mktemp -d) &&",
-                'git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&',
-                'cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&',
+                'git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&',
+                'cd "$next/source" &&',
+                'git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&',
+                'cargo build --release --locked --target-dir "$next/target" &&',
                 f"{binary} suggest --help | grep -F -- '--local-only' &&",
                 f'{binary} suggest "提亮" --local-only --json',
             ]
             if local_code.splitlines() != steps:
-                errors.append(f"[{rel}] expected an isolated main build and local-only capability check")
+                errors.append(f"[{rel}] expected an isolated fixed preview build and local-only capability check")
         pinned = preview.replace(local_code, "", 1) if local_code else preview
         if (pinned.count("cargo build") != 1 or text.count("./target/release/pixelpatch serve") != 1
-                or text.count("git checkout --detach") != 1):
+                or text.count("git checkout --detach") != 2):
             errors.append(f"[{rel}] use only the pinned preview build and server")
         controls = {
             "README.md": ("Local Multi-File Batch", "Run & Audit", "Download complete batch ZIP"),

@@ -70,7 +70,7 @@
 
 ### 1. 安装
 
-安装脚本默认下载最新正式版，Cargo 命令从固定的 `v0.5.1` 标签编译。正式版支持普通批处理续跑、标准审计 JSON 和当前页面的编号草稿。完整批次 ZIP 等[未发布功能](#试用-main-未发布功能)需单独构建。
+安装脚本默认下载最新正式版，Cargo 命令从固定的 `v0.5.1` 标签编译。正式版支持普通批处理续跑、标准审计 JSON 和当前页面的编号草稿。完整批次 ZIP 等[固定预览功能](#试用固定预览功能)需单独构建。
 
 **macOS & Linux**（自动匹配架构、校验 SHA-256 并安装到 `~/.local/bin`）：
 
@@ -127,7 +127,7 @@ pixelpatch serve --port 0
 
 ---
 
-## 试用 main 未发布功能
+## 试用固定预览功能
 
 正式版 `v0.5.1` 和下方固定预览都显示 `0.5.1`。正式版没有「下载本批完整 ZIP」，固定预览 `fb46aa3ac531c3dfb7cf41885e61c45253c94a0d` 包含完整套图 ZIP、本地规则建议与写前保护。
 
@@ -160,8 +160,10 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 
 ```sh
 next=$(mktemp -d) &&
-git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
-cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cd "$next/source" &&
+git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
+cargo build --release --locked --target-dir "$next/target" &&
 "$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
 "$next/target/release/pixelpatch" suggest "提亮" --local-only --json
 ```
@@ -176,7 +178,7 @@ cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --targe
 
 **批处理输出可能只发布了一部分**。暂存前，若图片目标目录中有已验证且进入发布阶段的事务，CLI 会在标准错误流提示。普通续跑、`--overwrite` 和 `--json` 均会收到提示。目录里可能混有新旧图片，跳过已有文件不代表已核验。`--verify-existing` 会逐项比较已有文件与当前处理结果，并报告差异。先等待其他写入进程退出。若进程异常或事务仍有残留，请保留现场，使用可信副本在新输出目录恢复。明确指定覆盖时，本次运行仍可替换文件。
 
-**可选写前保护**。使用当前 `main` 构建时，可给 `batch` 加上 `--fail-on-incomplete-publish`，可与 `--overwrite` 或 `--verify-existing` 一起使用。预检若在本批图片的实际目标目录发现有效发布标记，命令会以退出码 1 停止，此时尚未暂存图片、补写缺件、覆盖文件或写入联系表和报告。使用 `--json` 时，这类拒写会在标准输出返回一个对象，例如 `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`。事务目录路径按顺序列出，恢复指引写入标准错误流。此选项只检查预检时的状态，无法阻止其他进程后续写入。未启用时仍只提示警告。
+**可选写前保护**。固定预览和当前 `main` 构建都可给 `batch` 加上 `--fail-on-incomplete-publish`，可与 `--overwrite` 或 `--verify-existing` 一起使用。预检若在本批图片的实际目标目录发现有效发布标记，命令会以退出码 1 停止，此时尚未暂存图片、补写缺件、覆盖文件或写入联系表和报告。使用 `--json` 时，这类拒写会在标准输出返回一个对象，例如 `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`。事务目录路径按顺序列出，恢复指引写入标准错误流。此选项只检查预检时的状态，无法阻止其他进程后续写入。未启用时仍只提示警告。
 
 **发布前质量门禁**。固定预览和当前 `main` 构建支持 `batch --gate-before-publish --fail-on warn` 或 `--fail-on fail`，正式版 v0.5.1 不含此选项。请用运行程序的 `batch --help` 确认。默认情况下，`--fail-on` 在发布后检查质量，退出码 1 时旧目标或原地原图可能已被替换。启用后，审计在提交前执行。达到门槛时放弃整批，包括新图、补件、覆盖、报告和联系表。`warn` 在警告或失败时停止，`fail` 仅在失败时停止。跳过的图片也可能触发门禁。
 

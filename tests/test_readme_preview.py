@@ -64,7 +64,7 @@ class PreviewRevision(unittest.TestCase):
             for before, after in [(binary, "pixelpatch"), (f"{binary} suggest --help", "pixelpatch suggest --help")]:
                 with self.subTest(guide=guide, before=before):
                     errors = self.check({}, {guide: (before, after)})
-                    self.assertIn(f"[{guide}] expected an isolated main build and local-only capability check", errors)
+                    self.assertIn(f"[{guide}] expected an isolated fixed preview build and local-only capability check", errors)
                     self.assertIn("README local-only commands must match across languages", errors)
 
     def test_either_guide_drifting_is_rejected(self):
@@ -73,3 +73,13 @@ class PreviewRevision(unittest.TestCase):
                 errors = self.check({guide: self.old})
                 self.assertTrue(any(guide in e and "verified preview" in e for e in errors), errors)
                 self.assertIn("README preview commands must match across languages", errors)
+
+class PreviewWebsiteCopy(unittest.TestCase):
+    def test_bilingual_hero_preview_stays_in_sync_and_rejects_main_only_copy(self):
+        html = check_assets.read_text("site/index.html")
+        app = check_assets.read_text("site/app.js")
+        self.assertIn("included in the fixed preview and current <code>main</code>", html)
+        self.assertIn("included in the fixed preview and current <code>main</code>", app)
+        self.assertIn("固定预览包含", app)
+        self.assertNotIn("仅在 <code>main</code> 提供", app)
+        self.assertNotIn("only on <code>main</code>", html)

@@ -387,6 +387,10 @@
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
     const essential = visibleRects([toast.trigger, document.activeElement, ...downloadTips]);
+    // Returning from History can bring the whole toolbar under the notice.
+    if (toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn) {
+      essential.push(...visibleRects([...document.querySelectorAll(".topbar button, .topbar input, .topbar select")]));
+    }
     const isPack = toast.owner === state.pack?.data;
     const protectedAreas = isPack ? [...essential, ...visibleRects([
       els.dropStage.querySelector(".stage-toolbar"),
@@ -1123,17 +1127,23 @@
 
     // Save .json and Copy keep using the applied recipe. When the editor holds
     // other text, a separate control saves that text verbatim as plain text.
-    function saveAppliedRecipe(withId) {
+    function saveAppliedRecipe(trigger) {
       const json = JSON.stringify(state.recipe, null, 2);
-      const filename = withId
+      const filename = trigger === els.saveRecipeIdBtn
         ? fitDownloadName(state.sourceName, `-recipe-id-${nameDigest(json)}.json`, 252)
         : recipeDownloadName(state.sourceName, json);
-      requestDownload(new Blob([json], { type: "application/json" }), filename);
-      showDownloadRequest(filename);
+      try {
+        requestDownload(new Blob([json], { type: "application/json" }), filename, trigger);
+      } catch {
+        const failure = "Download failed. Try again.";
+        showToast(message(failure), null, trigger, failure);
+        return;
+      }
+      showDownloadRequest(filename, null, trigger);
       logActivity(message("Download requested for {0}", filename));
     }
-    els.saveRecipeFileBtn.addEventListener("click", () => saveAppliedRecipe(false));
-    els.saveRecipeIdBtn.addEventListener("click", () => saveAppliedRecipe(true));
+    els.saveRecipeFileBtn.addEventListener("click", event => saveAppliedRecipe(event.currentTarget));
+    els.saveRecipeIdBtn.addEventListener("click", event => saveAppliedRecipe(event.currentTarget));
 
     els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
     els.recipeFileInput.addEventListener("change", (e) => {

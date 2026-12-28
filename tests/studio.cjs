@@ -5739,7 +5739,17 @@ async function checkCrop(browser, url, binary, locale) {
 }
 
 
+function checkLargeBase64Source() {
+  const source = fs.readFileSync(path.join(__dirname, "../web/app.js"), "utf8");
+  const body = source.match(/function downloadBase64\([\s\S]*?\n  }\n\n  \/\//)?.[0] || "";
+  assert.match(body, /b64\.length > 2 \* 1024 \* 1024/);
+  assert.match(body, /requestDownloadHref\(`data:\$\{mime\};base64,\$\{b64\}`/);
+  assert.match(body, /const bin = atob\(b64\)/);
+  console.log("Large Base64 download fast-path regression passed");
+}
+
 async function main() {
+  checkLargeBase64Source();
   const binary = process.argv[2] || "target/release/pixelpatch";
   const server = spawn(binary, ["serve", "--port", "0"]);
   let browser;

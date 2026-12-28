@@ -250,6 +250,7 @@
   const preview = document.getElementById("queuePreview");
   const previewImage = preview.querySelector("img");
   const cropExportDialog = document.getElementById("cropExportDialog");
+  const batchClearDialog = document.getElementById("batchClearDialog");
   const sourceInfoDialog = document.getElementById("sourceInfoDialog");
   let cropConfirmation = null;
 
@@ -664,7 +665,10 @@
   }
 
   function setSurface(surface) {
-    if (surface !== state.surface) cropExportDialog.close();
+    if (surface !== state.surface) {
+      cropExportDialog.close();
+      batchClearDialog.close();
+    }
     if (surface !== "batch" && state.pack?.data && state.toast?.owner === state.pack.data) clearToast();
     state.surface = surface;
     document.querySelectorAll(".mode-btn").forEach((b) => {
@@ -1171,6 +1175,7 @@
       sourceInfoDialog.showModal();
     });
     document.getElementById("cancelCropExport").addEventListener("click", () => cropExportDialog.close());
+    document.getElementById("cancelBatchClear").addEventListener("click", () => batchClearDialog.close());
 
     // Multi-Size Export Pack, Web Batch & Quality Audit
     els.auditProfileSelect.addEventListener("input", checkPackInputs);
@@ -2864,16 +2869,22 @@
       moveMatch(1);
     });
     queue.advance.addEventListener("click", event => {
-      queue.matches = null;
-      if (queue.result || queue.files.some(file => file.completed)) queue.round++;
-      for (const entry of queue.files) entry.status = "finished";
-      queue.retry = null;
-      queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
-      queue.details.open = false;
-      updateQueue(queue);
-      if (event.detail === 0 && !queue.run.disabled) queue.run.focus();
-      else queue.details.querySelector("summary").focus();
+      const advance = () => advanceQueue(queue, event.detail === 0);
+      if (queue === batch) confirmBatchClear(queue.advance, advance);
+      else advance();
     });
+  }
+
+  function advanceQueue(queue, keyboard) {
+    queue.matches = null;
+    if (queue.result || queue.files.some(file => file.completed)) queue.round++;
+    for (const entry of queue.files) entry.status = "finished";
+    queue.retry = null;
+    queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
+    queue.details.open = false;
+    updateQueue(queue);
+    if (keyboard && !queue.run.disabled) queue.run.focus();
+    else queue.details.querySelector("summary").focus();
   }
 
   function queueSettings(queue) {
@@ -2999,6 +3010,8 @@
       els.batchBundleInfo.textContent = "";
       batch.bundlePlan = null;
       batch.requested = null;
+      batch.pending = [];
+      batchClearDialog.close();
       els.batchRequests.classList.add("hidden");
       els.batchRequests.textContent = "";
       batch.bundleError = false;
@@ -3341,7 +3354,7 @@
         button.textContent = t(queue.result ? "Select only #{0} and clear results" : "Select only #{0} for retry", entry.position);
         button.disabled = !!queue.controller;
         button.addEventListener("click", () => {
-          if (button.isConnected) selectBatchRetry(entry);
+          if (button.isConnected) confirmBatchClear(button, () => selectBatchRetry(entry), entry.position);
         });
         actions.appendChild(button);
       } else if (entry.status !== "finished" && entry !== queue.retry) {
@@ -3600,8 +3613,48 @@
     });
   }
 
+  function confirmBatchClear(trigger, action, retryPosition) {
+    if (batchClearDialog.open) return;
+    if (!batch.requested?.size || !batch.pending.length) return action();
+    const result = batch.result;
+    const previous = document.getElementById("confirmBatchClear");
+    const confirm = previous.cloneNode(false);
+    previous.replaceWith(confirm);
+    confirm.textContent = retryPosition ? t("Skip and select retry #{0}", retryPosition) : t("Skip and queue next batch");
+    confirm.addEventListener("click", () => {
+      if (!batchClearDialog.open || !confirm.isConnected || batch.result !== result) return;
+      batchClearDialog.close();
+      if (trigger.isConnected && !trigger.classList.contains("hidden")) action();
+    });
+    document.getElementById("batchClearTitle").textContent = t("Downloads not yet requested");
+    document.getElementById("batchClearDetails").textContent = t("Clearing these results removes the download buttons. To get these files later, process this batch again. Check your browser for previous downloads.");
+    document.getElementById("cancelBatchClear").textContent = t("Cancel");
+    document.getElementById("batchClearPending").replaceChildren(...batch.pending.map(batchRequestLink));
+    trigger.focus({preventScroll: true});
+    batchClearDialog.showModal();
+  }
+
+  function batchRequestLink({key, name, button}) {
+    const link = document.createElement("button");
+    link.type = "button";
+    link.className = "btn-secondary btn-sm";
+    link.textContent = t("Go to {0}", name);
+    link.addEventListener("click", () => {
+      if (!link.isConnected || link.closest("dialog:not([open])") || !batch.result || batch.requested?.has(key)) return;
+      batchClearDialog.close();
+      if (!button && typeof key === "number") {
+        document.querySelector('[data-batch-filter="all"]').click();
+        button = els.batchItemList.querySelector(`[data-oversized="${key}"]`);
+      }
+      button?.scrollIntoView({block: "center"});
+      button?.focus({preventScroll: true});
+    });
+    return link;
+  }
+
   function recordBatchRequest(key) {
     if (!batch.requested || batch.requested.has(key)) return;
+    batchClearDialog.close();
     batch.requested.add(key);
     renderBatchRequests();
   }
@@ -3612,7 +3665,7 @@
     const pending = [];
     function label(button, key, name, shortName = name) {
       const marked = requested?.has(key);
-      if (requested && !marked) pending.push(shortName);
+      if (requested && !marked) pending.push({key, name: shortName, button});
       if (button) button.textContent = marked ? name + " · " + t("Requested") : name;
     }
     parts.forEach((_, index) => {
@@ -3625,14 +3678,15 @@
     for (const index of oversized) {
       const button = els.batchItemList.querySelector(`[data-oversized="${index}"]`);
       const number = "#" + batch.files[index].position;
-      label(button?.disabled ? null : button, index, t("Download") + " " + number, number);
+      label(button, index, button?.disabled ? button.textContent : t("Download") + " " + number, number);
       if (button && !button.disabled) button.setAttribute("aria-label", button.textContent + " " + batch.result.items[index].filename);
     }
     if (!requested) return;
+    batch.pending = pending;
     const status = els.batchRequests;
     status.classList.remove("hidden");
     status.textContent = t("Requested {0}/{1} · Check your browser downloads.", requested.size, requested.size + pending.length);
-    if (pending.length) status.append(" ", t("Not requested: {0}", pending.join(" · ")));
+    if (pending.length) status.append(" ", t("Not requested:"), " ", ...pending.map(batchRequestLink));
   }
 
   function renderBatchBundle(data) {

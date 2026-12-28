@@ -1424,7 +1424,7 @@ kbd {
   max-width: 100%;
 }
 
-#queuePreview, #cropExportDialog, #sourceInfoDialog {
+#queuePreview, #cropExportDialog, #sourceInfoDialog, #batchClearDialog {
   width: min(540px, 90vw);
   max-height: 90vh;
   padding: 14px;
@@ -1435,7 +1435,7 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-#queuePreview::backdrop, #cropExportDialog::backdrop, #sourceInfoDialog::backdrop {
+#queuePreview::backdrop, #cropExportDialog::backdrop, #sourceInfoDialog::backdrop, #batchClearDialog::backdrop {
   background: rgb(0 0 0 / 50%);
 }
 
@@ -1459,13 +1459,13 @@ kbd {
   text-align: right;
 }
 
-#cropExportDialog {
+#cropExportDialog, #batchClearDialog {
   width: min(420px, 90vw);
   padding: 20px;
   line-height: 1.5;
 }
 
-#cropExportDialog h2 {
+#cropExportDialog h2, #batchClearDialog h2 {
   font-size: 1.2em;
   margin: 0 0 12px;
 }
@@ -1477,6 +1477,17 @@ kbd {
 
 #cropExportDetails p {
   margin: 8px 0;
+}
+
+#batchRequests, #batchClearPending {
+  gap: 6px;
+}
+
+#batchRequests button, #batchClearPending button {
+  min-height: 44px;
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
 }
 
 .crop-export-actions {

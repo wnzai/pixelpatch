@@ -683,6 +683,15 @@
   </div>
 
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <dialog id="batchClearDialog" aria-labelledby="batchClearTitle" aria-describedby="batchClearDetails">
+    <h2 id="batchClearTitle"></h2>
+    <p id="batchClearDetails"></p>
+    <div id="batchClearPending" class="batch-zip"></div>
+    <div class="crop-export-actions">
+      <button type="button" class="btn-secondary" id="cancelBatchClear" autofocus>Cancel</button>
+      <button type="button" class="btn-primary" id="confirmBatchClear"></button>
+    </div>
+  </dialog>
   <dialog id="cropExportDialog" aria-labelledby="cropExportTitle" aria-describedby="cropExportDetails">
     <h2 id="cropExportTitle"></h2>
     <div id="cropExportDetails">

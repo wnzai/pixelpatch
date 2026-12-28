@@ -273,6 +273,9 @@ def check_install_guides(version: str, errors: list[str]) -> None:
         errors.append("Expected English fixed preview guide link")
     if 'heroPreviewLink.href' not in site or 'README.zh-CN.md#试用固定预览功能' not in site:
         errors.append("Expected language-specific fixed preview guide links")
+    expected_preview_switch = 'activeLang === "zh"\n        ? "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#试用固定预览功能"\n        : "https://github.com/wnzai/pixelpatch/blob/main/README.md#try-fixed-preview-features"'
+    if expected_preview_switch not in site:
+        errors.append("Expected language-specific fixed preview guide link mapping")
     hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
                   "pre-publication guards", "tab drafts")
     hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")

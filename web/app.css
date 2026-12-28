@@ -2341,6 +2341,15 @@ input[type="range"] {
   z-index: 50;
 }
 
+.toast.toast-tight {
+  padding-block: 2px;
+  box-shadow: none;
+}
+
+.toast.toast-silent {
+  opacity: 0;
+}
+
 @media (max-width: 1020px) {
   .app-shell {
     height: auto;

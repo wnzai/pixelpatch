@@ -344,6 +344,7 @@
     state.toast?.positioning?.abort();
     state.toast = null;
     els.toast.classList.add("hidden");
+    els.toast.classList.remove("toast-tight", "toast-silent");
     els.toast.style.translate = "";
     els.toast.style.maxWidth = "";
     els.toast.textContent = "";
@@ -365,14 +366,18 @@
     if (state.toast.positioning) positionDownloadToast(state.toast);
   }
 
-  function positionDownloadToast(toast) {
+  function positionDownloadToast(toast, tight = false) {
+    // Always try the regular layout first, including after focus or viewport changes.
+    els.toast.classList.toggle("toast-tight", tight);
+    els.toast.classList.remove("toast-silent");
     // Follow scroll, focus and visual viewport changes only while the notice lives.
     // Touch activation in WebKit can leave focus on a different element.
     const viewport = window.visualViewport;
     const left = viewport.offsetLeft + 12;
-    const top = viewport.offsetTop + 12;
+    const inset = tight ? 4 : 12;
+    const top = viewport.offsetTop + inset;
     const right = left + viewport.width - 24;
-    const bottom = top + viewport.height - 24;
+    const bottom = viewport.offsetTop + viewport.height - inset;
     const maxWidth = viewport.scale > 1 ? `${viewport.width - 24}px` : "";
     if (els.toast.style.maxWidth !== maxWidth) els.toast.style.maxWidth = maxWidth;
     const box = els.toast.getBoundingClientRect();
@@ -425,9 +430,16 @@
     }
     const findPosition = obstacles => candidates.find(pos => pos >= top && pos + box.height <= bottom &&
       obstacles.every(rect => pos + box.height <= rect.top - gap || pos >= rect.bottom + gap));
-    const y = findPosition(content) ?? findPosition(controls) ?? findPosition(protectedAreas)
-      ?? findPosition(essential)
-      // If the focused element fills a short viewport, still spare the actual save control.
+    const clear = findPosition(content) ?? findPosition(controls) ?? findPosition(protectedAreas)
+      ?? findPosition(essential);
+    if (clear === undefined && isRecipe && document.activeElement === els.recipeJsonArea) {
+      if (!tight) return positionDownloadToast(toast, true);
+      // With no room even for the compact line, keep the live status and log
+      // without painting over the text. A later scroll or resize can reveal it.
+      els.toast.classList.add("toast-silent");
+      return;
+    }
+    const y = clear
       ?? (isRecipe ? findPosition(visibleRects([toast.trigger])) : undefined) ?? preferred;
     const dx = x - (box.left - toast.x);
     const dy = y - base;

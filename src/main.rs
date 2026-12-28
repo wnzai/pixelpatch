@@ -17,7 +17,7 @@ use pixelpatch::export_pack::{
     builtin_export_templates, find_export_template, write_export_pack_with_outputs,
 };
 use pixelpatch::fixture::generate_sample_png_bytes;
-use pixelpatch::intent::{AiEndpointConfig, suggest_recipe};
+use pixelpatch::intent::{AiEndpointConfig, suggest_recipe, suggest_recipe_offline};
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
     EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
@@ -424,6 +424,10 @@ struct SuggestArgs {
     /// Natural-language repair intent (flag; mutually exclusive with positional PROMPT).
     #[arg(short, long, value_name = "PROMPT")]
     prompt: Option<String>,
+
+    /// Use only local rules for this request, ignoring PIXELPATCH_AI_* settings.
+    #[arg(long, conflicts_with_all = ["ai_url", "ai_model", "ai_key"])]
+    local_only: bool,
 
     /// Optional OpenAI-compatible base URL (text-only; falls back to offline rules on error).
     #[arg(long)]
@@ -1270,22 +1274,25 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
         bail!("prompt must not be empty");
     }
 
-    let ai_cfg = if let Some(url) = args.ai_url {
-        Some(AiEndpointConfig {
-            base_url: url,
-            api_key: args
-                .ai_key
-                .or_else(|| std::env::var("PIXELPATCH_AI_KEY").ok()),
-            model: args.ai_model.unwrap_or_else(|| "gpt-4o-mini".into()),
-        })
-    } else {
-        AiEndpointConfig::from_env()
-    };
-
     if let Some(out_path) = &args.output {
         OutputPlan::default().output(out_path, "suggested recipe", args.overwrite)?;
     }
-    let suggestion = suggest_recipe(&prompt, None, ai_cfg.as_ref()).await;
+    let suggestion = if args.local_only {
+        suggest_recipe_offline(&prompt)
+    } else {
+        let ai_cfg = if let Some(url) = args.ai_url {
+            Some(AiEndpointConfig {
+                base_url: url,
+                api_key: args
+                    .ai_key
+                    .or_else(|| std::env::var("PIXELPATCH_AI_KEY").ok()),
+                model: args.ai_model.unwrap_or_else(|| "gpt-4o-mini".into()),
+            })
+        } else {
+            AiEndpointConfig::from_env()
+        };
+        suggest_recipe(&prompt, None, ai_cfg.as_ref()).await
+    };
 
     if let Some(out_path) = &args.output {
         if let Some(parent) = out_path.parent()

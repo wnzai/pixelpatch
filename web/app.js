@@ -302,6 +302,7 @@
     renderPackVariants();
     renderBatchItems();
     renderStandaloneAudit();
+    renderDownloadHelp();
     if (state.lastReport) renderReport(state.lastReport);
     if (state.pendingSuggestion) renderSuggestion();
     if (state.error) els.errorBannerText.textContent = state.error();
@@ -3215,7 +3216,12 @@
       els.downloadStandaloneAuditBtn.disabled = true;
       els.downloadAuditPositionsBtn.disabled = true;
       standalone.auditSnapshot = null;
+      // Requests for the cleared result must not reopen the tip for a later one.
+      for (let i = recentDownloads.length - 1; i >= 0; i--) {
+        if (recentDownloads[i].audit) recentDownloads.splice(i, 1);
+      }
     }
+    renderDownloadHelp();
   }
 
   function cancelQueue(queue) {
@@ -4002,17 +4008,30 @@
   // download policy or whether it saved a file.
   const downloadTips = document.querySelectorAll(".download-help");
   const recentDownloads = [];
+  // Kept apart from the list: clearing one panel's requests must not erase
+  // the pause that rearms a dismissed tip.
+  let lastDownloadRequest = -Infinity;
   let dismissedDownloadHelp = false;
+
+  // Standalone audit requests show only the audit tip, which never mentions a
+  // ZIP. Other requests keep the shared export pack and batch tips.
+  function auditDownload(trigger) {
+    return els.standaloneAuditResults.contains(trigger);
+  }
 
   function renderDownloadHelp() {
     const show = recentDownloads.length === 4 && !dismissedDownloadHelp;
+    const fromAudit = recentDownloads.some(entry => entry.audit);
+    const fromOther = recentDownloads.some(entry => !entry.audit);
     for (const tip of downloadTips) {
+      const audit = tip.parentElement === els.standaloneAuditResults;
       const zip = tip.parentElement.querySelector("#downloadPackBundleBtn, #downloadBatchBundleBtn");
-      const visible = show && !!zip && (tip.parentElement === els.packResults || !!batch.result);
+      const visible = show && (audit ? fromAudit && !!standalone.result
+        : fromOther && !!zip && (tip.parentElement === els.packResults || !!batch.result));
       tip.classList.toggle("hidden", !visible);
       const status = tip.querySelector("span");
       let text = visible ? t("Check your browser downloads. If a file is missing, wait a moment and click its original button again.") : "";
-      if (visible && !zip.disabled) text += " " + t("For multiple files, prefer one complete ZIP.");
+      if (visible && zip && !zip.disabled) text += " " + t("For multiple files, prefer one complete ZIP.");
       if (status.textContent !== text) status.textContent = text;
     }
   }
@@ -4020,9 +4039,10 @@
   function recordDownloadRequest(trigger) {
     const now = performance.now();
     const windowMs = 2000;
-    if (now - recentDownloads.at(-1) > windowMs) dismissedDownloadHelp = false;
-    recentDownloads.push(now);
-    while (recentDownloads.length > 4 || now - recentDownloads[0] > windowMs) recentDownloads.shift();
+    if (now - lastDownloadRequest > windowMs) dismissedDownloadHelp = false;
+    lastDownloadRequest = now;
+    recentDownloads.push({time: now, audit: auditDownload(trigger)});
+    while (recentDownloads.length > 4 || now - recentDownloads[0].time > windowMs) recentDownloads.shift();
     // Touch may leave focus elsewhere. Preserve the actual button's screen
     // position, accounting for any scroll anchoring the browser already did.
     const surface = els.surfaceBatch;

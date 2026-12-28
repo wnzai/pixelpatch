@@ -2613,6 +2613,192 @@ async function checkDownloadHelp(browser, url) {
   }
 }
 
+async function checkStandaloneAuditDownloadHelp(browser, url) {
+  for (const [theme, width] of [["dark", 320], ["light", 365]]) {
+    const page = await browser.newPage({locale: "en-US", viewport: {width, height: 844}, hasTouch: true, acceptDownloads: true});
+    const el = id => page.locator("#" + id);
+    const tip = el("standaloneAuditResults").locator(".download-help");
+    const packTip = el("packResults").locator(".download-help");
+    const batchTip = el("batchResults").locator(".download-help");
+    const english = /^Check your browser downloads\. If a file is missing, wait a moment and click its original button again\.$/;
+    const chinese = /^请核对浏览器下载记录。如有缺少，稍候再点原下载按钮。$/;
+    await runWithCleanup(async () => {
+      await page.goto(url + "?theme=" + theme);
+      const sample = await (await page.request.get(url + "/api/sample")).body();
+      const source = {name: "sample.png", mimeType: "image/png", buffer: sample};
+      await page.locator('[data-surface="batch"]').click();
+      const audit = async files => {
+        await el("auditFilesInput").setInputFiles(files);
+        const response = page.waitForResponse("**/api/audit");
+        await el("runStandaloneAuditBtn").click();
+        const data = await (await response).json();
+        await page.waitForSelector("#downloadStandaloneAuditBtn:enabled");
+        return data;
+      };
+      const data = await audit(source);
+
+      // Real downloads with normal spacing: every click gives an event and a saved file.
+      const saved = [];
+      for (const id of ["downloadStandaloneAuditBtn", "downloadAuditPositionsBtn"]) {
+        await page.waitForTimeout(1000);
+        const event = page.waitForEvent("download", {timeout: 10000});
+        await el(id).click();
+        const file = await event;
+        const json = JSON.parse(fs.readFileSync(await file.path(), "utf8"));
+        assert.deepEqual(id === "downloadStandaloneAuditBtn" ? json : json.report, data);
+        saved.push(file.suggestedFilename());
+      }
+      assert.ok(await tip.isHidden(), "two spaced downloads must not show the tip");
+
+      // Control the clock and count link activations separately from browser downloads.
+      await page.evaluate(() => {
+        window.now = 10000;
+        performance.now = () => window.now;
+        window.links = [];
+        HTMLAnchorElement.prototype.click = function () { window.links.push(this.download); };
+      });
+      const request = async (id, time) => {
+        await page.evaluate(now => { window.now = now; }, time);
+        // Measure after any scroll Playwright needs, so only the tip could move it.
+        await el(id).scrollIntoViewIfNeeded();
+        const before = await el(id).boundingBox();
+        await el(id).press("Enter");
+        assert.ok(await el(id).evaluate(button => document.activeElement === button), `${id} keeps focus`);
+        const after = await el(id).boundingBox();
+        assert.ok(Math.abs(after.y - before.y) < 1, `${id} must not move when the tip appears`);
+      };
+      for (const time of [20000, 20500, 21000]) await request("downloadStandaloneAuditBtn", time);
+      assert.ok(await tip.isHidden());
+      await request("downloadAuditPositionsBtn", 21500);
+      assert.ok(await tip.isVisible(), "four requests within two seconds show the tip");
+      assert.match(await tip.locator("span").innerText(), english);
+      assert.doesNotMatch(await tip.innerText(), /ZIP|saved|已保存/i);
+      assert.ok(await packTip.isHidden() && await batchTip.isHidden(), "other panels without results stay quiet");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+      const box = await tip.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= width);
+      // No automatic retry: only the four clicks produced links.
+      assert.equal(await page.evaluate(() => window.links.length), 4);
+      await page.waitForTimeout(500);
+      assert.equal(await page.evaluate(() => window.links.length), 4);
+
+      // Switching language translates the tip in place.
+      await el("studioLanguageBtn").click();
+      assert.match(await tip.locator("span").innerText(), chinese);
+      await el("studioLanguageBtn").click();
+      assert.match(await tip.locator("span").innerText(), english);
+
+      // Close hides it until a new burst after a quiet gap.
+      await tip.getByRole("button", {name: "Close download tip"}).click();
+      assert.ok(await tip.isHidden());
+      for (const time of [22000, 22100, 22200, 22300]) await request("downloadStandaloneAuditBtn", time);
+      assert.ok(await tip.isHidden(), "dismissal holds during the same burst");
+      for (const time of [30000, 30100, 30200, 30300]) await request("downloadAuditPositionsBtn", time);
+      assert.ok(await tip.isVisible(), "a new burst after a gap shows the tip again");
+
+      // Invalidating the result hides the tip; a new result does not bring it back by itself.
+      await el("auditMaxKbInput").fill("1");
+      await page.waitForFunction(() => document.querySelector("#downloadStandaloneAuditBtn").disabled);
+      assert.ok(await tip.isHidden(), "stale results hide the tip");
+      await el("auditMaxKbInput").fill("");
+      await audit(source);
+      assert.ok(await tip.isHidden());
+
+      // With batch and export pack results on the page too, audit-only bursts
+      // show only the audit tip, and pack-only bursts show only the ZIP tips.
+      await el("fileInput").setInputFiles(source);
+      await page.waitForSelector("#exportBtn:enabled");
+      await page.locator('[data-surface="batch"]').click();
+      await el("runExportPackBtn").click();
+      await el("downloadPackBundleBtn").waitFor();
+      await el("batchFilesInput").setInputFiles([source, {...source, name: "second.png"}]);
+      await el("runWebBatchBtn").click();
+      await el("batchResults").waitFor();
+      const visibleTips = () => page.evaluate(() => [...document.querySelectorAll(".download-help")]
+        .filter(tip => !tip.classList.contains("hidden")).map(tip => tip.parentElement.id));
+      for (const time of [40000, 40500, 41000, 41500]) {
+        await request(time % 1000 ? "downloadAuditPositionsBtn" : "downloadStandaloneAuditBtn", time);
+      }
+      assert.deepEqual(await visibleTips(), ["standaloneAuditResults"], "audit-only bursts must not open ZIP tips");
+      const inView = await tip.evaluate(node => { const r = node.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; });
+      assert.ok(inView, "the audit tip is on screen next to its buttons");
+      await el("studioLanguageBtn").click();
+      assert.deepEqual(await visibleTips(), ["standaloneAuditResults"]);
+      assert.match(await tip.locator("span").innerText(), chinese);
+      await el("studioLanguageBtn").click();
+      for (const time of [50000, 50100, 50200, 50300]) await request("downloadPackAuditBtn", time);
+      assert.deepEqual((await visibleTips()).sort(), ["batchResults", "packResults"], "pack-only bursts must not open the audit tip");
+      assert.match(await packTip.innerText(), /complete ZIP/);
+      // A mixed burst shows each panel's own tip.
+      for (const time of [60000, 60100]) await request("downloadPackAuditBtn", time);
+      for (const time of [60200, 60300]) await request("downloadStandaloneAuditBtn", time);
+      assert.deepEqual((await visibleTips()).sort(), ["batchResults", "packResults", "standaloneAuditResults"]);
+      assert.doesNotMatch(await tip.innerText(), /ZIP/);
+      await tip.getByRole("button", {name: "Close download tip"}).click();
+      assert.deepEqual(await visibleTips(), [], "one close dismisses every tip, as before");
+      // A manual continuation starts without the earlier tip or its requests.
+      for (const time of [70000, 70100, 70200]) await request("downloadStandaloneAuditBtn", time);
+      const run = async () => {
+        const response = page.waitForResponse("**/api/audit");
+        await el("runStandaloneAuditBtn").click();
+        const result = await (await response).json();
+        await page.waitForSelector("#downloadStandaloneAuditBtn:enabled");
+        return result;
+      };
+      const first = await audit([...Array(25)].map((_, i) => ({...source, name: `n${i}.png`})));
+      assert.equal(first.items.length, 24);
+      assert.deepEqual(await visibleTips(), []);
+      for (const time of [70300, 70400, 70500]) await request("downloadStandaloneAuditBtn", time);
+      await el("auditQueueInfo").locator(".queue-advance").click();
+      assert.deepEqual(await visibleTips(), [], "queuing the next batch clears the audit tip");
+      assert.equal((await run()).items.length, 1);
+      await request("downloadStandaloneAuditBtn", 70600);
+      assert.deepEqual(await visibleTips(), [], "earlier requests must not count toward the next batch");
+      for (const time of [70700, 70800, 70900]) await request("downloadAuditPositionsBtn", time);
+      assert.deepEqual(await visibleTips(), ["standaloneAuditResults"]);
+
+      // Close, then clear the result: a later burst after a pause must still rearm
+      // the tip, needing four requests again. Checked for both a continuation and
+      // a reselection, and with a pack tip whose requests must survive the clear.
+      const recent = () => page.evaluate(() => document.querySelectorAll("#standaloneAuditResults .download-help:not(.hidden)").length);
+      const rearm = async (label, clear, start) => {
+        await tip.getByRole("button", {name: "Close download tip"}).click();
+        assert.deepEqual(await visibleTips(), [], `${label}: closed`);
+        // Still inside the closed burst: under two seconds since the last request.
+        await request("downloadStandaloneAuditBtn", start);
+        assert.equal(await recent(), 0, `${label}: closing holds within the same burst`);
+        await clear();
+        assert.deepEqual(await visibleTips(), [], `${label}: clearing hides the tip`);
+        // More than two seconds after the last request.
+        const next = start + 2600;
+        for (const [i, time] of [next, next + 100, next + 200].entries()) {
+          await request(i % 2 ? "downloadAuditPositionsBtn" : "downloadStandaloneAuditBtn", time);
+          assert.equal(await recent(), 0, `${label}: request ${i + 1} of the new burst must not show the tip`);
+        }
+        await request("downloadStandaloneAuditBtn", next + 300);
+        assert.deepEqual(await visibleTips(), ["standaloneAuditResults"], `${label}: the fourth request shows the tip again`);
+        return next + 300;
+      };
+      let clock = await rearm("continuation", async () => {
+        await audit([...Array(25)].map((_, i) => ({...source, name: `m${i}.png`})));
+        await el("auditQueueInfo").locator(".queue-advance").click();
+        assert.equal((await run()).items.length, 1);
+      }, 71000);
+      clock = await rearm("reselection", async () => {
+        await audit({...source, name: "other.png"});
+      }, clock + 100);
+      // Mixed: pack requests made before an audit clear still count afterwards.
+      await tip.getByRole("button", {name: "Close download tip"}).click();
+      clock += 2600;
+      for (const time of [clock, clock + 100, clock + 200]) await request("downloadPackAuditBtn", time);
+      await audit({...source, name: "third.png"});
+      await request("downloadPackAuditBtn", clock + 300);
+      assert.deepEqual((await visibleTips()).sort(), ["batchResults", "packResults"], "an audit clear keeps other panels' requests");
+      console.log("Standalone audit download tip", theme, width, "passed; real downloads", saved.length);
+    }, [["checkStandaloneAuditDownloadHelp page.close", () => page.close()]]);
+  }
+}
+
 async function checkZipResponsiveness(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
   const el = id => page.locator("#" + id);
@@ -6358,6 +6544,7 @@ async function main() {
     await checkPreviewRetry(browser, url);
     await checkPackNotice(browser, url, binary);
     await checkDownloadHelp(browser, url);
+    await checkStandaloneAuditDownloadHelp(browser, url);
     await checkZipResponsiveness(browser, url);
     await checkPackBundle(browser, url);
     await checkPackValidity(browser, url, binary);

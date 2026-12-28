@@ -2819,7 +2819,7 @@
         const filename = `${state.sourceName}-export-pack-sheet.png`;
         downloadBase64(data.contact_sheet_base64, "image/png", filename, button,
           () => currentPack(pack) && pack.data === data,
-          ok => { if (ok) showDownloadRequest(filename, data, button); else showToast(message("Download failed. Try again.")); }, data);
+          (ok, trigger) => { if (ok) showDownloadRequest(filename, data, trigger); else showToast(message("Download failed. Try again.")); }, data);
       });
     }
     applyAuditPill(els.packAuditStatus, audit.overall_status);
@@ -2860,9 +2860,10 @@
         if (tile.isConnected && currentPack(pack)) {
           downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button,
             () => currentPack(pack),
-            ok => { if (ok) showDownloadRequest(v.summary.filename, data, button); else showToast(message("Download failed. Try again.")); }, v);
+            (ok, trigger) => { if (ok) showDownloadRequest(v.summary.filename, data, trigger); else showToast(message("Download failed. Try again.")); }, v);
         }
       });
+      adoptBase64Download(button, v);
       els.packVariantList.appendChild(tile);
     });
 
@@ -3147,7 +3148,7 @@
     bind("downloadBatchSheetBtn", button => {
       downloadBase64(data.contact_sheet_base64, "image/png", names.sheet, button,
         () => batch.result === data,
-        ok => { if (ok) { recordBatchRequest("sheet"); showDownloadRequest(names.sheet, batch, button); } else showToast(message("Download failed. Try again.")); });
+        (ok, trigger) => { if (ok) { recordBatchRequest("sheet"); showDownloadRequest(names.sheet, batch, trigger); } else showToast(message("Download failed. Try again.")); }, data);
     });
   }
 
@@ -3704,8 +3705,9 @@
           const filename = plan.names[position - 1];
           downloadBase64(item.image_base64, item.mime_type, filename, button,
             () => batch.result === data,
-            ok => { if (ok) { if (button.dataset.oversized !== undefined) recordBatchRequest(idx); showDownloadRequest(filename, batch, button); } else showToast(message("Download failed. Try again.")); });
+            (ok, trigger) => { if (ok) { if (button.dataset.oversized !== undefined) recordBatchRequest(idx); showDownloadRequest(filename, batch, trigger); } else showToast(message("Download failed. Try again.")); }, item);
         });
+        adoptBase64Download(button, item);
       } else {
         tile.innerHTML = `
           <div class="variant-tile-head">
@@ -4043,22 +4045,44 @@
     requestDownloadHref(url, filename, trigger, () => URL.revokeObjectURL(url));
   }
 
+  // One decode job per result payload, shared by every button that a language
+  // or filter redraw creates for it, so a redrawn button cannot start a copy.
   const base64InFlight = new WeakMap();
 
-  function decodeBase64Async(b64, mime, filename, trigger, valid, complete, identity) {
-    if (trigger.hasAttribute("aria-busy")) return;
-    trigger.setAttribute("aria-busy", "true");
-    trigger.setAttribute("aria-disabled", "true");
-    let offset = 0;
-    const chunks = [];
-    const finish = ok => {
-      if (identity) base64InFlight.delete(identity);
+  function setBase64Busy(trigger, busy) {
+    if (busy) {
+      trigger.setAttribute("aria-busy", "true");
+      trigger.setAttribute("aria-disabled", "true");
+    } else {
       trigger.removeAttribute("aria-busy");
       trigger.removeAttribute("aria-disabled");
-      complete(ok);
+    }
+  }
+
+  // Mark a freshly rendered button busy when its payload is still decoding.
+  function adoptBase64Download(trigger, identity) {
+    const job = base64InFlight.get(identity);
+    if (!job) return;
+    job.triggers.add(trigger);
+    setBase64Busy(trigger, true);
+  }
+
+  function decodeBase64Async(b64, mime, filename, trigger, valid, complete, identity) {
+    const job = {triggers: new Set([trigger])};
+    base64InFlight.set(identity, job);
+    setBase64Busy(trigger, true);
+    let offset = 0;
+    const chunks = [];
+    const current = () => [...job.triggers].reverse().find(button => button.isConnected) || trigger;
+    const finish = ok => {
+      base64InFlight.delete(identity);
+      for (const button of job.triggers) setBase64Busy(button, false);
+      // An expired result is cancelled quietly instead of reported as a failure.
+      if (ok === null) return;
+      complete(ok, current());
     };
     const step = () => {
-      if (!valid()) { finish(false); return; }
+      if (!valid()) { finish(null); return; }
       const started = performance.now();
       try {
         while (offset < b64.length && performance.now() - started < 7) {
@@ -4070,29 +4094,42 @@
           offset = end;
         }
         if (offset < b64.length) { setTimeout(step, 0); return; }
-        requestDownload(new Blob(chunks, {type: mime}), filename, trigger);
-        finish(true);
+        if (!valid()) { finish(null); return; }
+        requestDownload(new Blob(chunks, {type: mime}), filename, current());
       } catch {
         finish(false);
+        return;
       }
+      finish(true);
     };
     setTimeout(step, 0);
   }
 
   function downloadBase64(b64, mime, filename, trigger, valid = () => trigger?.isConnected !== false,
-    complete = () => {}, identity = null) {
-    if (identity && base64InFlight.has(identity)) return;
+    complete = () => {}, identity = trigger) {
+    if (!valid()) return;
+    const job = base64InFlight.get(identity);
+    if (job) {
+      // Another button for the same payload is already decoding it.
+      adoptBase64Download(trigger, identity);
+      return;
+    }
     if (b64.length > 2 * 1024 * 1024) {
-      if (identity) base64InFlight.set(identity, true);
       decodeBase64Async(b64, mime, filename, trigger, valid, complete, identity);
       return;
     }
-    if (!valid()) return;
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    requestDownload(new Blob([bytes], { type: mime }), filename, trigger);
-    complete(true);
+    let blob;
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      blob = new Blob([bytes], { type: mime });
+    } catch {
+      complete(false, trigger);
+      return;
+    }
+    requestDownload(blob, filename, trigger);
+    complete(true, trigger);
   }
 
   function escapeHtml(str) {

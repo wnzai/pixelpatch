@@ -1223,18 +1223,54 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 fn metadata_intent(lower: &str) -> (bool, bool) {
     let mut keep = false;
     let mut strip = contains_any(lower, &["隐私", "privacy"]);
-    for object in ["元数据", "exif", "gps", "定位", "位置信息"] {
-        let location = matches!(object, "gps" | "定位" | "位置信息");
+    for object in [
+        "元数据",
+        "exif",
+        "gps",
+        "定位",
+        "位置",
+        "地理位置",
+        "经纬度",
+        "坐标",
+    ] {
+        let location = !matches!(object, "元数据" | "exif");
         for (at, _) in lower.match_indices(object) {
-            let prefix = lower[..at].trim_end();
-            let prefix = ["原图的", "照片的", "图片的", "原始", "所有", "全部"]
-                .iter()
-                .find_map(|word| prefix.strip_suffix(word))
-                .unwrap_or(prefix)
-                .trim_end();
+            if object.is_ascii()
+                && lower[at + object.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
+            {
+                continue;
+            }
+            let prefix = lower[..at].trim_end_matches([' ', '\t', ':', '：']);
+            let prefix = [
+                "原图的",
+                "照片的",
+                "图片的",
+                "原始",
+                "所有",
+                "全部",
+                "照片中的",
+                "图片中的",
+                "原图中的",
+                "图像中的",
+                "照片里的",
+                "图片里的",
+                "原图里的",
+                "图像里的",
+                "照片中",
+                "图片中",
+                "照片里",
+                "图片里",
+                "内嵌的",
+                "所有的",
+                "全部的",
+            ]
+            .iter()
+            .find_map(|word| prefix.strip_suffix(word))
+            .unwrap_or(prefix)
+            .trim_end();
             for action in [
                 "保留", "保存", "保住", "去除", "去掉", "清除", "清理", "删除", "移除", "抹除",
-                "抹掉", "删", "去",
+                "抹掉", "删掉", "擦除", "删", "去",
             ] {
                 let Some(before) = prefix.strip_suffix(action) else {
                     continue;
@@ -1254,9 +1290,32 @@ fn metadata_intent(lower: &str) -> (bool, bool) {
     let normalized = lower.replace(['’', '‘'], "'");
     for clause in normalized.split([',', '.', ';', '!', '?', '，', '。', '；', '！', '？', '\n'])
     {
-        let words: Vec<_> = clause.split_whitespace().collect();
+        // Keep contractions intact, but treat punctuation such as GPS:
+        // and hyphens in geo-tags as word boundaries.
+        let words: Vec<_> = clause
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+            .map(|word| word.trim_matches('\''))
+            .filter(|word| !word.is_empty())
+            .collect();
         for (i, object) in words.iter().enumerate() {
-            if !matches!(*object, "metadata" | "exif" | "gps" | "location") {
+            if !matches!(
+                *object,
+                "metadata"
+                    | "exif"
+                    | "gps"
+                    | "location"
+                    | "geolocation"
+                    | "geotag"
+                    | "geotags"
+                    | "geotagging"
+                    | "coordinates"
+                    | "geo"
+            ) {
+                continue;
+            }
+            if *object == "geo"
+                && !matches!(words.get(i + 1).copied(), Some("tag" | "tags" | "location"))
+            {
                 continue;
             }
             let mut prefix = words[..i].iter().rev().copied().skip_while(|word| {
@@ -1268,6 +1327,10 @@ fn metadata_intent(lower: &str) -> (bool, bool) {
                         | "original"
                         | "image"
                         | "photo"
+                        | "picture"
+                        | "precise"
+                        | "geographic"
+                        | "geographical"
                         | "embedded"
                         | "my"
                         | "your"
@@ -1278,7 +1341,9 @@ fn metadata_intent(lower: &str) -> (bool, bool) {
             let preserve = matches!(action, Some("keep" | "preserve" | "retain" | "save"));
             let remove = matches!(
                 action,
-                Some("remove" | "strip" | "delete" | "erase" | "clear" | "discard" | "drop")
+                Some(
+                    "remove" | "strip" | "delete" | "erase" | "clear" | "discard" | "drop" | "wipe"
+                )
             );
             let negated = matches!(
                 prefix.next(),

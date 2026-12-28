@@ -176,6 +176,8 @@
     batchSheetImg: document.getElementById("batchSheetImg"),
     batchItemList: document.getElementById("batchItemList"),
     downloadBatchZipBtn: document.getElementById("downloadBatchZipBtn"),
+    downloadBatchBundleBtn: document.getElementById("downloadBatchBundleBtn"),
+    batchBundleInfo: document.getElementById("batchBundleInfo"),
     batchZipInfo: document.getElementById("batchZipInfo"),
     batchZipParts: document.getElementById("batchZipParts"),
     downloadBatchAuditBtn: document.getElementById("downloadBatchAuditBtn"),
@@ -2934,14 +2936,33 @@
   function bindBatchDownloads(data) {
     const bind = (key, download) => bindQueueDownload(batch, key, download);
     const suffix = batch.round === 1 ? "" : `-run-${batch.round}`;
+    const names = {
+      audit: `pixelpatch-batch-audit${suffix}.json`,
+      sheet: `pixelpatch-batch-contact-sheet${suffix}.png`,
+    };
+    const positions = batch.files.map(entry => entry.position);
+    batch.bundlePlan = batchZip.planBundle(data, positions, names);
+    batch.bundleError = false;
+    bind("downloadBatchBundleBtn", button => {
+      if (button.disabled) return;
+      if (state.toast?.owner === batch) clearToast();
+      const filename = `pixelpatch-batch-complete${suffix}.zip`;
+      try {
+        requestDownload(batchZip.createBundle(data, positions, names), filename);
+        batch.bundleError = false;
+        showDownloadRequest(filename, batch, button);
+      } catch {
+        batch.bundleError = true;
+      }
+      renderBatchBundle(data);
+    });
     bind("downloadBatchZipBtn", button => downloadBatchZip(0, button));
     bind("downloadBatchAuditBtn", button => {
-      downloadJson(data.audit, `pixelpatch-batch-audit${suffix}.json`, batch, button);
+      downloadJson(data.audit, names.audit, batch, button);
     });
     bind("downloadBatchSheetBtn", button => {
-      const filename = `pixelpatch-batch-contact-sheet${suffix}.png`;
-      downloadBase64(data.contact_sheet_base64, "image/png", filename);
-      showDownloadRequest(filename, batch, button);
+      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet);
+      showDownloadRequest(names.sheet, batch, button);
     });
   }
 
@@ -2969,6 +2990,11 @@
       els.downloadBatchAuditBtn.disabled = true;
       els.downloadBatchZipBtn.disabled = true;
       els.downloadBatchZipBtn.textContent = "";
+      els.downloadBatchBundleBtn.disabled = true;
+      els.downloadBatchBundleBtn.textContent = "";
+      els.batchBundleInfo.textContent = "";
+      batch.bundlePlan = null;
+      batch.bundleError = false;
       els.batchZipInfo.replaceChildren();
       els.batchZipParts.replaceChildren();
       batch.zipPlan = null;
@@ -3423,7 +3449,7 @@
         renderQueue(queue);
         if (keyboard && queue.result && document.activeElement === queue.run) {
           const download = queue === standalone ? els.downloadStandaloneAuditBtn
-            : els.batchResults.querySelector(".batch-zip button:not(:disabled):not(.hidden)") || els.downloadBatchAuditBtn;
+            : els.batchResults.querySelector("#downloadBatchZipBtn:enabled, #batchZipParts button:enabled") || els.downloadBatchAuditBtn;
           download.focus();
         }
       }
@@ -3436,6 +3462,7 @@
     els.downloadBatchAuditBtn.textContent = t("Audit JSON");
     els.downloadBatchSheetBtn.textContent = t("Contact Sheet");
     renderBatchZip(data.items);
+    renderBatchBundle(data);
     const audit = data.audit;
     applyAuditPill(els.batchAuditStatus, audit.overall_status);
     els.batchAuditCounts.textContent = auditCounts(audit);
@@ -3563,6 +3590,26 @@
       `;
       els.standaloneAuditList.appendChild(tile);
     });
+  }
+
+  function renderBatchBundle(data) {
+    const button = els.downloadBatchBundleBtn;
+    const info = els.batchBundleInfo;
+    const { oversized, invalid } = batch.bundlePlan;
+    button.textContent = t("Download complete batch ZIP");
+    button.disabled = oversized || invalid;
+    info.classList.toggle("batch-warning", button.disabled || batch.bundleError);
+    if (oversized) {
+      info.textContent = t("Complete ZIP exceeds 64 MiB. Use image ZIPs or individual downloads and download the report and any contact sheet separately.");
+    } else if (invalid || batch.bundleError) {
+      info.textContent = t("Could not create the complete ZIP. Use separate downloads.");
+    } else if (!data.succeeded) {
+      info.textContent = t("Audit JSON only. No images succeeded.");
+    } else {
+      info.textContent = t(data.contact_sheet_base64
+        ? "Successful images: {0} · Audit JSON · Contact sheet"
+        : "Successful images: {0} · Audit JSON · No contact sheet", data.succeeded);
+    }
   }
 
   function renderBatchZip(items) {

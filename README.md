@@ -125,6 +125,8 @@ When you open another image, Studio keeps the current preview available for expo
 
 Studio keeps numbered drafts in memory until you leave the page. Whenever an adjustment, preset, Reset, undo, redo or recipe recovery is about to replace JSON you typed but did not apply, the text is kept first as **Restore draft 1**, **Restore draft 2** and so on, and the activity log notes it. Unchanged text and text you applied are not kept again, so moving a slider does not add drafts. Use a numbered draft to return to that text. Drafts are never stored, validated or applied on their own, and tab drafts stay off unless you turn them on. **Save .json** and **Copy** always use the applied recipe. While the editor holds different text, a note below it says so and offers **Save editor text (.txt)**, which downloads the exact editor text, including unfinished, invalid, blank or empty text, as a plain `.txt` file with its own numbered name. It does not upload, validate or apply anything. Restoring a recipe or draft only changes the editor. Apply valid JSON to update the preview and history.
 
+When you save applied recipes from sources with the same name on one page, the first gets `photo-recipe.json` for a source such as `photo.png`. Different JSON gets `photo-recipe-2.json`, then `photo-recipe-3.json`, and so on. Saving the same JSON again, including after undo or redo, reuses its suggested name. Reloading starts over. Other tabs and files already on disk can use the same names.
+
 ---
 
 ## Try fixed preview features

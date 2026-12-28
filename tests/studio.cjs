@@ -6374,6 +6374,70 @@ async function checkRecipeDownloadNames(browser, url, binary) {
       for (const {name, bytes} of order) assert.deepEqual(fs.readFileSync(path.join(folder, name)), bytes);
     }
     assert.notDeepEqual(files[1].pixels, files[2].pixels);
+    // Reuse assignments across edits, history navigation and source changes.
+    const alternate = path.join(fs.mkdtempSync(path.join(dir, "other-")), "sample.png");
+    execFileSync(binary, ["sample", "--width", "80", "--height", "56", "-o", alternate]);
+    const alternateBytes = fs.readFileSync(alternate);
+    assert.notDeepEqual(alternateBytes, original);
+    const saveApplied = async (name, json) => {
+      const pending = page.waitForEvent("download", {timeout: 10000});
+      await activate("#saveRecipeFileBtn");
+      const download = await pending;
+      assert.equal(download.suggestedFilename(), name);
+      const bytes = fs.readFileSync(await download.path());
+      assert.deepEqual(bytes, Buffer.from(json));
+      assert.ok((await page.textContent("#toast")).includes(name));
+      assert.ok((await page.locator("#activityLog li").first().textContent()).includes(name));
+      return {name, bytes};
+    };
+    const apply = async operations => {
+      await page.fill("#recipeJsonArea", JSON.stringify({version: 1, name: "A", strip_metadata: true, operations}));
+      const pixels = await preview(() => activate("#applyJsonBtn"));
+      return {pixels, json: await page.inputValue("#recipeJsonArea")};
+    };
+    const gray = [{op: "grayscale"}];
+    const bright = [{op: "exposure", stops: 1.15}];
+    await preview(() => page.setInputFiles("#fileInput", sample));
+    await activate('[data-tab="history"]');
+    const a = await apply(gray);
+    a.download = await saveApplied("sample-recipe.json", a.json);
+    await page.fill("#recipeJsonArea", "{unfinished");
+    await saveApplied("sample-recipe.json", a.json);
+    await activate("#studioLanguageBtn");
+    await saveApplied("sample-recipe.json", a.json);
+    const b = await apply(bright);
+    b.download = await saveApplied("sample-recipe-2.json", b.json);
+    await preview(() => activate("#undoBtn"));
+    await saveApplied("sample-recipe.json", a.json);
+    await preview(() => activate("#redoBtn"));
+    await saveApplied("sample-recipe-2.json", b.json);
+    await preview(() => page.setInputFiles("#fileInput", alternate));
+    await activate('[data-tab="history"]');
+    await saveApplied("sample-recipe-2.json", b.json);
+    const c = await apply([{op: "exposure", stops: -0.5}]);
+    c.download = await saveApplied("sample-recipe-3.json", c.json);
+    const versions = [a, b, c];
+    for (const order of [[0, 1, 2], [2, 1, 0]]) {
+      const folder = fs.mkdtempSync(path.join(dir, "versions-"));
+      for (const i of order) {
+        const {name, bytes} = versions[i].download;
+        fs.writeFileSync(path.join(folder, name), bytes, {flag: "wx"});
+      }
+      for (const i of order) {
+        const file = path.join(folder, versions[i].download.name);
+        assert.deepEqual(fs.readFileSync(file), versions[i].download.bytes);
+        const output = path.join(folder, i + ".png");
+        execFileSync(binary, ["apply", "-i", i === 2 ? alternate : sample, "-o", output, "-r", file]);
+        assert.deepEqual(fs.readFileSync(output), versions[i].pixels);
+      }
+    }
+    assert.deepEqual(fs.readFileSync(sample), original);
+    assert.deepEqual(fs.readFileSync(alternate), alternateBytes);
+    await preview(() => page.setInputFiles("#fileInput", path.join(dir, stems.at(-1) + ".png")));
+    await activate('[data-tab="history"]');
+    const long = await apply(gray);
+    const marker = files.at(-1).digest;
+    await saveApplied(cluster.repeat(36) + "…" + marker + "…" + cluster.repeat(36) + "-recipe-2.json", long.json);
     console.log("Recipe download names passed", stems.length, "sources in both orders");
   }, [
     ["recipe names context.close", () => context.close()],

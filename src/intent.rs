@@ -114,21 +114,19 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     let mut suggested_format: Option<String> = None;
 
     // Negation intents: suppress operations the user explicitly opted out of.
-    let negate_sharpen = contains_any(
+    let negate_sharpen = lower.match_indices("锐化").any(|(at, _)| {
+        let prefix = lower[..at].trim_end();
+        chinese_negated(prefix, &["做", "进行", "加", "添加", "使用", "应用"])
+            || prefix.ends_with("关闭")
+    }) || contains_any(
         &lower,
         &[
-            "不要锐化",
-            "不锐化",
-            "别锐化",
-            "无需锐化",
-            "不用锐化",
-            "关闭锐化",
-            "取消锐化",
             "no sharpen",
             "no sharpening",
             "without sharpen",
             "without sharpening",
             "don't sharpen",
+            "don’t sharpen",
             "do not sharpen",
             "skip sharpen",
         ],
@@ -148,22 +146,7 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
             "don't auto-level",
         ],
     );
-    let negate_grayscale = contains_any(
-        &lower,
-        &[
-            "不要黑白",
-            "不转黑白",
-            "不要灰度",
-            "保留彩色",
-            "no grayscale",
-            "no greyscale",
-            "not black and white",
-            "no black and white",
-            "no monochrome",
-            "keep color",
-            "keep colour",
-        ],
-    );
+    let grayscale_intent = grayscale_intent(&lower);
     let negate_crop = contains_any(
         &lower,
         &[
@@ -370,11 +353,15 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     ) {
         matched.push("document_scan".into());
         auto_level = Some(2.5);
-        grayscale = true;
         exposure = Some(0.18);
-        contrast = Some(0.36);
         sharpen = Some((0.55, 1.0));
-        notes.push("applied high-legibility monochrome document scan cleanup".into());
+        if grayscale_intent == Some(false) {
+            notes.push("enhanced document scan while preserving color".into());
+        } else {
+            grayscale = true;
+            contrast = Some(0.36);
+            notes.push("applied high-legibility monochrome document scan cleanup".into());
+        }
     }
 
     // Dehaze / remove gray haze ("去灰", "去雾", "灰蒙蒙", "dehaze").
@@ -621,27 +608,10 @@ pub fn suggest_recipe_offline(prompt: &str) -> RecipeSuggestion {
     }
 
     // Grayscale / monochrome.
-    if negate_grayscale {
-        grayscale = false;
+    if grayscale_intent == Some(false) {
         matched.push("no_grayscale".into());
         notes.push("kept color (skipped grayscale as requested)".into());
-    } else if contains_any(
-        &lower,
-        &[
-            "grayscale",
-            "greyscale",
-            "black and white",
-            "black & white",
-            "b&w",
-            "monochrome",
-            "mono",
-            "黑白",
-            "灰度",
-            "去色",
-            "单色",
-        ],
-    ) || has_word(&lower, "bw")
-    {
+    } else if grayscale_intent == Some(true) {
         matched.push("grayscale".into());
         grayscale = true;
         if !negate_contrast {
@@ -1345,10 +1315,160 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| haystack.contains(n))
 }
 
-fn has_word(haystack: &str, word: &str) -> bool {
-    haystack
-        .split(|c: char| !c.is_alphanumeric())
-        .any(|tok| tok == word)
+// An explicit request to retain color takes precedence over a monochrome
+// preset. Limit negation to the conversion itself, not an earlier edit.
+fn grayscale_intent(lower: &str) -> Option<bool> {
+    match (chinese_grayscale(lower), english_grayscale(lower)) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+// Only skip words belonging to this operation. Punctuation and other
+// edits stop the search, so 不要锐化，转成黑白 still requests grayscale.
+fn chinese_negated(mut prefix: &str, modifiers: &[&str]) -> bool {
+    prefix = prefix.trim_end();
+    while let Some(rest) = modifiers.iter().find_map(|word| prefix.strip_suffix(word)) {
+        prefix = rest.trim_end();
+    }
+    [
+        "不",
+        "不要",
+        "别",
+        "不需要",
+        "无需",
+        "不用",
+        "避免",
+        "禁止",
+        "切勿",
+        "取消",
+        "拒绝",
+    ]
+    .iter()
+    .any(|word| prefix.ends_with(word))
+}
+
+fn chinese_grayscale(lower: &str) -> Option<bool> {
+    #[rustfmt::skip]
+    const CONVERSION: &[&str] = &[
+        "转成", "转为", "转换成", "转换为", "转", "变成", "变为", "改成", "改为", "调成",
+        "做成", "处理成", "使用", "用", "把", "将", "图片", "图像", "原图", "照片", "它", "这张图", "图",
+    ];
+    let mut requested = false;
+    for term in ["黑白", "灰度", "灰阶", "去色", "单色"] {
+        for (at, _) in lower.match_indices(term) {
+            requested = true;
+            if chinese_negated(&lower[..at], CONVERSION) {
+                return Some(false);
+            }
+        }
+    }
+    for verb in [
+        "保持", "保留", "维持", "保住", "去掉", "去除", "移除", "删除",
+    ] {
+        let removal = matches!(verb, "去掉" | "去除" | "移除" | "删除");
+        for (at, _) in lower.match_indices(verb) {
+            // A negated removal preserves color only when its object is
+            // color, independently of requests to remove metadata.
+            if chinese_negated(&lower[..at], &["把", "将"]) != removal {
+                continue;
+            }
+            let rest = lower[at + verb.len()..].trim_start();
+            let rest = [
+                "原有的",
+                "原来的",
+                "原本的",
+                "原图的",
+                "照片的",
+                "图片的",
+                "图像的",
+                "原始的",
+                "原始",
+                "原有",
+                "原来",
+                "原本",
+                "原图",
+            ]
+            .iter()
+            .find_map(|word| rest.strip_prefix(word))
+            .unwrap_or(rest);
+            if ["彩色", "颜色", "色彩", "原色"]
+                .iter()
+                .any(|word| rest.starts_with(word))
+            {
+                return Some(false);
+            }
+        }
+    }
+
+    requested.then_some(true)
+}
+
+fn english_grayscale(lower: &str) -> Option<bool> {
+    #[rustfmt::skip]
+    const CONVERSION: &[&str] = &[
+        "make", "making", "turn", "turning", "convert", "converting", "change", "switch",
+        "transform", "render", "apply", "use", "using", "go", "to", "into", "in", "as",
+        "it", "this", "the", "a", "an", "image", "photo", "picture", "original", "natural",
+        "its", "my", "please", "filter",
+    ];
+    let negated = |word: &str| {
+        matches!(
+            word,
+            "no" | "not" | "don't" | "dont" | "never" | "avoid" | "without" | "skip"
+        )
+    };
+    let mut requested = false;
+    let normalized = lower
+        .replace(['’', '‘'], "'")
+        .replace("b/w", "bw")
+        .replace('&', " and ");
+    for clause in normalized.split([',', '.', ';', '!', '?', '，', '。', '；', '！', '？', '\n'])
+    {
+        let words: Vec<_> = clause
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '\'')
+            .map(|word| word.trim_matches('\''))
+            .filter(|word| !word.is_empty())
+            .collect();
+        for (i, word) in words.iter().enumerate() {
+            let mono = matches!(
+                *word,
+                "grayscale" | "greyscale" | "monochrome" | "mono" | "bw"
+            ) || matches!(
+                &words[i..],
+                ["black", "and", "white", ..]
+                    | ["b", "and", "w", ..]
+                    | ["gray" | "grey", "scale", ..]
+            );
+            let color = matches!(*word, "color" | "colour" | "colors" | "colours");
+            if !mono && !color {
+                continue;
+            }
+            // Limit the lookback to the current conversion, stopping at
+            // unrelated verbs such as "sharpen" and at punctuation.
+            let verb = words[..i]
+                .iter()
+                .enumerate()
+                .rev()
+                .take(7)
+                .find(|(_, word)| !CONVERSION.contains(word));
+            if mono {
+                if verb.is_some_and(|(_, word)| negated(word)) {
+                    return Some(false);
+                }
+                requested = true;
+            } else if verb.is_some_and(|(index, word)| {
+                matches!(
+                    *word,
+                    "keep" | "preserve" | "retain" | "maintain" | "leave" | "stay"
+                ) && (index == 0 || !negated(words[index - 1]))
+            }) {
+                return Some(false);
+            }
+        }
+    }
+    requested.then_some(true)
 }
 
 fn parse_resize_intent(lower: &str) -> Option<(Option<u32>, Option<u32>, ResizeFit)> {

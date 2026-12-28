@@ -937,6 +937,7 @@
       const composingKey = e.isComposing || e.keyCode === 229 || composing.has(e.target);
       if (e.target === els.intentInput && e.key === "Enter") composingEnter = composingKey;
       if (composingKey) return;
+      if (e.target.closest(".queue-jump")) return;
       if (document.querySelector("dialog[open]")) return;
       if (e.key === "Escape") {
         if (!state.pendingSuggestion) clearSuggestion();
@@ -2706,8 +2707,14 @@
 
   function createQueue(root, run, endpoint) {
     root.appendChild(document.getElementById("queueTemplate").content.cloneNode(true));
+    const jump = root.querySelector(".queue-jump");
+    const position = jump.querySelector("input");
+    const feedback = jump.querySelector('[role="status"]');
+    feedback.id = root.id + "JumpFeedback";
+    position.setAttribute("aria-describedby", feedback.id);
     return {
       run, endpoint,
+      jump, position, feedback,
       summary: root.querySelector('[role="status"]'),
       selection: root.querySelector(".queue-selection"),
       advance: root.querySelector(".queue-advance"),
@@ -2746,7 +2753,10 @@
         if (!queue.controller) confirmUncropped(queue.run, () => runQueue(queue, keyboard));
       } else runQueue(queue, keyboard);
     });
-    queue.details.addEventListener("toggle", () => renderQueuePage(queue));
+    queue.details.addEventListener("toggle", () => {
+      // A jump can render the page before the asynchronous toggle arrives.
+      if (queue.details.open !== !!queue.list.childElementCount) renderQueuePage(queue);
+    });
     const changePage = (delta, event) => {
       queue.page += delta;
       queue.list.scrollTop = 0;
@@ -2755,6 +2765,37 @@
     };
     queue.previous.addEventListener("click", event => changePage(-1, event));
     queue.next.addEventListener("click", event => changePage(1, event));
+    const field = queue.position;
+    const jump = () => {
+      const value = field.value.trim();
+      const index = Number(value) - 1;
+      if (!/^\d+$/.test(value) || index < 0 || index >= queue.entries.length) {
+        field.setAttribute("aria-invalid", "true");
+        queue.feedback.textContent = t("Enter a whole number from 1 to {0}.", queue.entries.length);
+        field.focus();
+        return;
+      }
+      queue.page = Math.floor(index / BATCH_LIMIT);
+      renderQueuePage(queue);
+      const row = queue.list.children[index % BATCH_LIMIT];
+      const view = row.querySelector(".queue-preview");
+      row.scrollIntoView({ block: "center", inline: "nearest" });
+      view.focus({ preventScroll: true });
+      view.scrollIntoView({ block: "nearest" });
+    };
+    field.addEventListener("input", () => {
+      field.removeAttribute("aria-invalid");
+      queue.feedback.textContent = "";
+    });
+    field.addEventListener("compositionstart", () => composing.set(field, field.value));
+    field.addEventListener("compositionend", () => composing.delete(field));
+    field.addEventListener("blur", () => composing.delete(field));
+    field.addEventListener("keydown", event => {
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229 || composing.has(field)) return;
+      event.preventDefault();
+      if (!event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey) jump();
+    });
+    queue.jump.querySelector("button").addEventListener("click", jump);
     queue.advance.addEventListener("click", event => {
       queue.round++;
       for (const entry of queue.files) entry.status = "finished";
@@ -3008,6 +3049,9 @@
       entry.duplicate = asciiCounts.get(entry.key) > 1 || nameCounts.get(entry.downloadKey) > 1;
     }
     queue.page = 0;
+    queue.position.value = "";
+    queue.position.removeAttribute("aria-invalid");
+    queue.feedback.textContent = "";
     queue.details.open = false;
     updateQueue(queue);
     if (queue === batch) prepareBatchNames(els.exportFormat.value);
@@ -3170,6 +3214,10 @@
       queue.list.appendChild(row);
     }
     queue.pages.classList.toggle("hidden", queue.entries.length <= BATCH_LIMIT);
+    queue.jump.classList.toggle("hidden", queue.entries.length <= BATCH_LIMIT);
+    if (queue.position.hasAttribute("aria-invalid")) {
+      queue.feedback.textContent = t("Enter a whole number from 1 to {0}.", queue.entries.length);
+    }
     queue.range.textContent = `${start + 1}–${end} / ${queue.entries.length}`;
     queue.previous.disabled = start === 0;
     queue.next.disabled = end === queue.entries.length;

@@ -667,6 +667,142 @@ async function checkDynamicLabels(browser, url) {
   await page.close();
 }
 
+async function checkQueueJump(browser, url, locale = "en-US", width = 320, theme = "dark") {
+  const page = await browser.newPage({locale, hasTouch: true, viewport: {width, height: 844}});
+  const zh = locale === "zh-CN";
+  const el = id => page.locator("#" + id);
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().includes("/api/")) requests.push(request.url());
+  });
+  try {
+    await page.goto(url + "?theme=" + theme);
+    await page.locator('[data-tab="history"]').click();
+    await el("recipeJsonArea").fill('{"draft": ');
+    await page.locator('[data-surface="batch"]').click();
+    const bytes = await page.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 24;
+      return canvas.toDataURL().split(",")[1];
+    });
+    const files = Array.from({length: 2000}, (_, i) => ({
+      name: `photo-${i + 1}.png`, mimeType: "image/png", buffer: Buffer.from(bytes, "base64"),
+    }));
+    const history = await el("historyCounter").textContent();
+    const draft = await el("recipeJsonArea").inputValue();
+    for (const audit of [false, true]) {
+      const queue = el(audit ? "auditQueueInfo" : "batchQueueInfo");
+      const picker = el(audit ? "auditFilesInput" : "batchFilesInput");
+      const run = el(audit ? "runStandaloneAuditBtn" : "runWebBatchBtn");
+      const jump = queue.locator(".queue-jump");
+      const input = jump.locator("input");
+      const status = jump.locator('[role="status"]');
+      const row = queue.locator(".queue-list li").filter({has: page.locator(".queue-preview:focus")});
+      const before = requests.length;
+      const open = async selection => {
+        await picker.setInputFiles(selection);
+        await queue.locator("summary").press("Enter");
+        await queue.locator(".queue-list li").first().waitFor();
+      };
+      const go = async (position, touch = false) => {
+        await input.fill(String(position));
+        if (touch) await jump.locator("button").tap();
+        else await input.press("Enter");
+        assert.equal(await row.locator("bdi").textContent(), files[position - 1].name);
+        assert.ok(await row.locator(".queue-preview").evaluate((button, n) => {
+          const box = button.getBoundingClientRect();
+          const list = button.closest("ol").getBoundingClientRect();
+          return getComputedStyle(button).outlineStyle === "solid" &&
+            button.getAttribute("aria-label").includes("#" + n + " ") &&
+            box.top >= Math.max(list.top, 0) && box.bottom <= Math.min(list.bottom, innerHeight);
+        }, position));
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+      };
+      await open(files.slice(0, 24));
+      assert.ok(await jump.isHidden());
+      await open(files.slice(0, 25));
+      assert.equal(await input.inputValue(), "");
+      assert.equal(await jump.locator("label span").innerText(), zh ? "原序号" : "Original #");
+      assert.equal(await jump.locator("button").innerText(), zh ? "跳转" : "Go");
+      await go(25, true);
+      await go(24);
+      await go(1);
+      for (const value of ["", "0", "-1", "1.5", "1e1", "26"]) {
+        await input.fill(value);
+        await input.press("Enter");
+        assert.equal(await input.getAttribute("aria-invalid"), "true");
+        assert.match(await status.innerText(), /1.*25/);
+        assert.ok(await input.evaluate(el => el === document.activeElement));
+      }
+      await open(files);
+      assert.equal(await status.textContent(), "");
+      assert.equal(await input.inputValue(), "");
+      await input.fill("1900");
+      await input.press("Control+k");
+      assert.ok(await input.evaluate(el => el === document.activeElement));
+      await input.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionstart")));
+      await input.press("Enter");
+      assert.ok(await input.evaluate(el => el === document.activeElement));
+      await input.evaluate(el => el.dispatchEvent(new CompositionEvent("compositionend")));
+      await go(1900, audit);
+      assert.match(await queue.locator(".queue-page").innerText(), /1897.*1920.*2000/);
+      await page.keyboard.press("Enter");
+      await el("queuePreview").locator("img").waitFor();
+      assert.equal(await el("queuePreviewName").innerText(), "#1900 photo-1900.png");
+      await page.keyboard.press("Escape");
+      await row.waitFor();
+      const target = queue.locator(".queue-list li").filter({hasText: "photo-1900.png"});
+      await target.locator(".queue-edit").tap();
+      assert.match(await target.innerText(), zh ? /已移除/ : /Removed/);
+      await go(1900);
+      await target.locator(".queue-edit").press("Enter");
+      assert.match(await target.innerText(), zh ? /候补/ : /Waiting/);
+      await go(2000);
+      assert.equal(requests.length, before);
+      const result = page.waitForResponse("**/api/" + (audit ? "audit" : "batch"));
+      await run.click();
+      const data = await (await result).json();
+      await queue.locator(".queue-advance").waitFor();
+      const count = requests.length;
+      await go(1900);
+      await target.locator(".queue-edit").click();
+      await target.locator(".queue-edit").click();
+      await go(1);
+      assert.match(await row.innerText(), zh ? /结果/ : /In results/);
+      assert.equal(requests.length, count);
+      const pending = page.waitForEvent("download");
+      await el(audit ? "downloadAuditPositionsBtn" : "downloadBatchZipBtn").click();
+      const path = await (await pending).path();
+      if (audit) {
+        assert.deepEqual(JSON.parse(fs.readFileSync(path)), {
+          batch_number: 1, original_positions: Array.from({length: 24}, (_, i) => i + 1), report: data,
+        });
+      } else {
+        const hashes = JSON.parse(execFileSync("python3", ["-c", `
+import hashlib,json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    print(json.dumps([hashlib.sha256(z.read(n)).hexdigest() for n in z.namelist()]))
+`, path]));
+        assert.deepEqual(hashes, data.items.map(item => createHash("sha256").update(item.image_base64, "base64").digest("hex")));
+      }
+      await queue.locator(".queue-advance").click();
+      await queue.locator("summary").click();
+      await go(1);
+      assert.equal(await row.locator(".queue-edit").count(), 0);
+      await go(25);
+      assert.match(await row.innerText(), zh ? /本批待处理/ : /Queued/);
+      assert.equal(requests.length, count);
+    }
+    assert.equal(await el("historyCounter").textContent(), history);
+    assert.equal(await el("recipeJsonArea").inputValue(), draft);
+    console.log("Queue jump, original positions, keyboard, touch and downloads passed", locale, width, theme);
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkQueueKeyboard(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
   try {
@@ -4330,6 +4466,7 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkQueueJump(browser, url);
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);
     await checkExportNotice(browser, url);

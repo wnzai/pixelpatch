@@ -2393,6 +2393,7 @@
   let activeExport = null;
   let exportNumber = 0;
   let packNumber = 0;
+  let auditNumber = 0;
   // Counters restart on reload. Keep a separate, non-persistent discriminator
   // for each document without deriving it from the image or the user.
   const pageExportId = Array.from(crypto.getRandomValues(new Uint8Array(6)),
@@ -3739,7 +3740,10 @@
     if (report.items.length !== positions.length) throw new Error("Audit failed");
     const snapshot = { batch_number: round, original_positions: positions, report };
     standalone.auditSnapshot = snapshot;
-    const suffix = round === 1 ? "" : `-run-${round}`;
+    // Keep the batch run suffix, then tell results apart across tabs, reloads,
+    // reselections and reruns with this page's id and its successful audit count.
+    // Both downloads of one result share the same suffix.
+    const suffix = `${round === 1 ? "" : `-run-${round}`}-${pageExportId}-${++auditNumber}`;
     bindQueueDownload(standalone, "downloadStandaloneAuditBtn", button => {
       downloadJson(report, `pixelpatch-audit-report${suffix}.json`, standalone, button);
     });

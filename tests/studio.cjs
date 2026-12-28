@@ -2756,6 +2756,44 @@ async function checkStandaloneAuditDownloadHelp(browser, url) {
       assert.deepEqual(await visibleTips(), [], "earlier requests must not count toward the next batch");
       for (const time of [70700, 70800, 70900]) await request("downloadAuditPositionsBtn", time);
       assert.deepEqual(await visibleTips(), ["standaloneAuditResults"]);
+
+      // Close, then clear the result: a later burst after a pause must still rearm
+      // the tip, needing four requests again. Checked for both a continuation and
+      // a reselection, and with a pack tip whose requests must survive the clear.
+      const recent = () => page.evaluate(() => document.querySelectorAll("#standaloneAuditResults .download-help:not(.hidden)").length);
+      const rearm = async (label, clear, start) => {
+        await tip.getByRole("button", {name: "Close download tip"}).click();
+        assert.deepEqual(await visibleTips(), [], `${label}: closed`);
+        // Still inside the closed burst: under two seconds since the last request.
+        await request("downloadStandaloneAuditBtn", start);
+        assert.equal(await recent(), 0, `${label}: closing holds within the same burst`);
+        await clear();
+        assert.deepEqual(await visibleTips(), [], `${label}: clearing hides the tip`);
+        // More than two seconds after the last request.
+        const next = start + 2600;
+        for (const [i, time] of [next, next + 100, next + 200].entries()) {
+          await request(i % 2 ? "downloadAuditPositionsBtn" : "downloadStandaloneAuditBtn", time);
+          assert.equal(await recent(), 0, `${label}: request ${i + 1} of the new burst must not show the tip`);
+        }
+        await request("downloadStandaloneAuditBtn", next + 300);
+        assert.deepEqual(await visibleTips(), ["standaloneAuditResults"], `${label}: the fourth request shows the tip again`);
+        return next + 300;
+      };
+      let clock = await rearm("continuation", async () => {
+        await audit([...Array(25)].map((_, i) => ({...source, name: `m${i}.png`})));
+        await el("auditQueueInfo").locator(".queue-advance").click();
+        assert.equal((await run()).items.length, 1);
+      }, 71000);
+      clock = await rearm("reselection", async () => {
+        await audit({...source, name: "other.png"});
+      }, clock + 100);
+      // Mixed: pack requests made before an audit clear still count afterwards.
+      await tip.getByRole("button", {name: "Close download tip"}).click();
+      clock += 2600;
+      for (const time of [clock, clock + 100, clock + 200]) await request("downloadPackAuditBtn", time);
+      await audit({...source, name: "third.png"});
+      await request("downloadPackAuditBtn", clock + 300);
+      assert.deepEqual((await visibleTips()).sort(), ["batchResults", "packResults"], "an audit clear keeps other panels' requests");
       console.log("Standalone audit download tip", theme, width, "passed; real downloads", saved.length);
     }, [["checkStandaloneAuditDownloadHelp page.close", () => page.close()]]);
   }

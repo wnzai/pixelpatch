@@ -4008,6 +4008,9 @@
   // download policy or whether it saved a file.
   const downloadTips = document.querySelectorAll(".download-help");
   const recentDownloads = [];
+  // Kept apart from the list: clearing one panel's requests must not erase
+  // the pause that rearms a dismissed tip.
+  let lastDownloadRequest = -Infinity;
   let dismissedDownloadHelp = false;
 
   // Standalone audit requests show only the audit tip, which never mentions a
@@ -4036,7 +4039,8 @@
   function recordDownloadRequest(trigger) {
     const now = performance.now();
     const windowMs = 2000;
-    if (now - recentDownloads.at(-1)?.time > windowMs) dismissedDownloadHelp = false;
+    if (now - lastDownloadRequest > windowMs) dismissedDownloadHelp = false;
+    lastDownloadRequest = now;
     recentDownloads.push({time: now, audit: auditDownload(trigger)});
     while (recentDownloads.length > 4 || now - recentDownloads[0].time > windowMs) recentDownloads.shift();
     // Touch may leave focus elsewhere. Preserve the actual button's screen

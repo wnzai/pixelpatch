@@ -1476,7 +1476,7 @@ async function checkToastFocus(browser, url) {
     const download = async () => {
       const file = page.waitForEvent("download");
       await page.keyboard.press("Enter");
-      assert.equal((await file).suggestedFilename(), "pixelpatch-audit-report.json");
+      assert.match((await file).suggestedFilename(), /^pixelpatch-audit-report-[a-f0-9]{12}-1\.json$/);
     };
     const check = async target => {
       const result = await target.evaluate(async button => {
@@ -4943,6 +4943,137 @@ async function checkExtensionMismatch(browser, url) {
   } finally { await page.close(); }
 }
 
+async function checkStandaloneAuditNames(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-audit-names-"));
+  const context = await browser.newContext({locale: "en-US", viewport: {width: 320, height: 844}, acceptDownloads: true});
+  const pattern = /^pixelpatch-audit-(report|positions)(-run-(\d+))?-([a-f0-9]{12})-(\d+)\.json$/;
+  return runWithCleanup(async () => {
+    const files = [];
+    for (const [name, width] of [["a.png", 32], ["b.png", 40], ["c.png", 48]]) {
+      const file = path.join(dir, name);
+      execFileSync(binary, ["sample", "--width", String(width), "--height", "24", "-o", file]);
+      files.push(file);
+    }
+    const inputs = files.map(file => createHash("sha256").update(fs.readFileSync(file)).digest("hex"));
+    const open = async () => {
+      const page = await context.newPage();
+      await page.goto(url + "?theme=dark");
+      await page.locator('[data-surface="batch"]').click();
+      return page;
+    };
+    const run = async page => {
+      const response = page.waitForResponse("**/api/audit");
+      await page.locator("#runStandaloneAuditBtn").click();
+      const data = await (await response).json();
+      await page.waitForSelector("#downloadAuditPositionsBtn:enabled");
+      return data;
+    };
+    // Download both JSON files of the current result, check content and return the shared suffix.
+    // Each click waits for its own download event, with no automatic retry.
+    // Chromium can drop download events for anchor clicks about 30 ms apart
+    // (16 clicks gave 11 events locally), so space clicks by one second.
+    let clicks = 0;
+    let lastClick = 0;
+    const save = async (page, data, round = 1, repeat = false) => {
+      const names = {};
+      for (const [kind, id] of [["positions", "downloadAuditPositionsBtn"], ["report", "downloadStandaloneAuditBtn"]]) {
+        await page.waitForTimeout(Math.max(0, lastClick + 1000 - Date.now()));
+        const event = page.waitForEvent("download", {timeout: 10000});
+        await page.locator("#" + id).click();
+        lastClick = Date.now();
+        clicks++;
+        let file;
+        try {
+          file = await event;
+        } catch (error) {
+          throw new Error(`No download event for ${kind} click ${clicks}: ${error.message.split("\n")[0]}`);
+        }
+        const name = file.suggestedFilename();
+        const match = name.match(pattern);
+        assert.ok(match && match[1] === kind, name);
+        assert.equal(Number(match[3] || 1), round, name);
+        const json = JSON.parse(fs.readFileSync(await file.path(), "utf8"));
+        assert.deepEqual(kind === "report" ? json : json.report, data);
+        if (kind === "positions") assert.equal(json.batch_number, round);
+        // Distinct results are saved side by side without replacing one another.
+        // A repeat download of the same result reuses its name with identical bytes.
+        const bytes = fs.readFileSync(await file.path());
+        const target = path.join(dir, name);
+        if (repeat) assert.deepEqual(fs.readFileSync(target), bytes, `${name}: repeat download changed content`);
+        else fs.writeFileSync(target, bytes, {flag: "wx"});
+        names[kind] = name;
+      }
+      const suffix = names.report.replace(/^pixelpatch-audit-report/, "").replace(/\.json$/, "");
+      assert.equal(names.positions, "pixelpatch-audit-positions" + suffix + ".json", "both files of one result must pair");
+      return suffix;
+    };
+    const seen = new Set();
+    const fresh = suffix => { assert.ok(!seen.has(suffix), `suffix reused: ${suffix}`); seen.add(suffix); return suffix; };
+    const id = suffix => suffix.match(/-([a-f0-9]{12})-\d+$/)?.[1];
+
+    // Two open tabs audit different files, one after the other.
+    const a = await open();
+    const b = await open();
+    await a.locator("#auditFilesInput").setInputFiles(files[0]);
+    await b.locator("#auditFilesInput").setInputFiles(files[1]);
+    const [ra, rb] = [await run(a), await run(b)];
+    assert.notEqual(ra.items[0].width, rb.items[0].width);
+    const sa = fresh(await save(a, ra));
+    const sb = fresh(await save(b, rb));
+    assert.notEqual(id(sa), id(sb), "tabs must use their own page id");
+    assert.match(sa, /-1$/);
+    assert.match(sb, /-1$/);
+    // Repeat clicks and a language switch keep the same names for the same result.
+    assert.equal(await save(a, ra, 1, true), sa);
+    await a.locator("#studioLanguageBtn").click();
+    assert.equal(await save(a, ra, 1, true), sa);
+    assert.match(await a.locator("#toast").innerText(), /已请求下载 pixelpatch-audit-report/);
+    await a.locator("#studioLanguageBtn").click();
+    // Reselecting on the same page and rerunning the same selection both get new names.
+    await a.locator("#auditFilesInput").setInputFiles(files[2]);
+    const reselected = await run(a);
+    const sr = fresh(await save(a, reselected));
+    assert.equal(id(sr), id(sa));
+    assert.match(sr, /^-[a-f0-9]{12}-2$/);
+    const rerun = await run(a);
+    assert.match(fresh(await save(a, rerun)), /^-[a-f0-9]{12}-3$/);
+    // A cancelled request does not use a number; recovery gets the next one.
+    await a.locator("#auditFilesInput").setInputFiles(files);
+    await holdNextResponse(a, "/api/audit");
+    await a.locator("#runStandaloneAuditBtn").click();
+    await a.waitForFunction(() => window.heldResponse === 200);
+    await a.locator("#auditMaxKbInput").fill("1");
+    await a.evaluate(() => window.releaseResponse());
+    await a.waitForFunction(() => document.querySelector("#downloadAuditPositionsBtn").disabled);
+    assert.ok(await a.locator("#downloadStandaloneAuditBtn").isDisabled());
+    await a.locator("#auditMaxKbInput").fill("");
+    const recovered = await run(a);
+    assert.match(fresh(await save(a, recovered)), /^-[a-f0-9]{12}-4$/);
+    // A manual continuation keeps the batch number in front of the result suffix.
+    await a.locator("#auditFilesInput").setInputFiles([...Array(25)].map((_, i) => ({
+      name: `n${i}.png`, mimeType: "image/png", buffer: fs.readFileSync(files[i % 3])})));
+    const first = await run(a);
+    assert.equal(first.items.length, 24);
+    assert.match(fresh(await save(a, first)), /^-[a-f0-9]{12}-5$/);
+    await a.locator("#auditQueueInfo .queue-advance").click();
+    const second = await run(a);
+    assert.equal(second.items.length, 1);
+    assert.match(fresh(await save(a, second, 2)), /^-run-2-[a-f0-9]{12}-6$/);
+    // A reload starts a new page id.
+    await b.reload();
+    await b.locator('[data-surface="batch"]').click();
+    await b.locator("#auditFilesInput").setInputFiles(files[1]);
+    const reloaded = fresh(await save(b, await run(b)));
+    assert.notEqual(id(reloaded), id(sb));
+    assert.match(reloaded, /-1$/);
+    assert.deepEqual(files.map(file => createHash("sha256").update(fs.readFileSync(file)).digest("hex")), inputs);
+    console.log("Standalone audit names across tabs, reselection, reruns, cancellation, continuation and reloads passed", seen.size, "results", clicks, "clicks");
+  }, [
+    ["checkStandaloneAuditNames context.close", () => context.close()],
+    ["checkStandaloneAuditNames removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
+}
+
 async function checkStandaloneMetadata(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
   const el = id => page.locator("#" + id);
@@ -5034,6 +5165,7 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
     assert.ok(await report.isDisabled());
     assert.ok(await positioned.isDisabled());
   };
+  let paired = null;
   const submit = async (expectedWidths, positions, round = 1) => {
     const before = await page.evaluate(() => window.downloadLinks.length);
     const response = page.waitForResponse("**/api/audit");
@@ -5047,7 +5179,10 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
       await positioned.press("Enter");
       const file = await event;
       const suffix = round === 1 ? "" : "-run-" + round;
-      assert.equal(file.suggestedFilename(), "pixelpatch-audit-positions" + suffix + ".json");
+      const match = file.suggestedFilename().match(/^pixelpatch-audit-positions(-run-\d+)?(-[a-f0-9]{12}-\d+)\.json$/);
+      assert.ok(match, file.suggestedFilename());
+      assert.equal(match[1] || "", suffix);
+      paired = match[2];
       const snapshot = JSON.parse(fs.readFileSync(await file.path()));
       assert.deepEqual(snapshot, {batch_number: round, original_positions: positions, report: data});
       assert.ok((await toast.ariaSnapshot()).includes(file.suggestedFilename()));
@@ -5058,7 +5193,8 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
     const plain = await download;
     if (positions) {
       const suffix = round === 1 ? "" : "-run-" + round;
-      assert.equal(plain.suggestedFilename(), "pixelpatch-audit-report" + suffix + ".json");
+      // The plain report pairs with the positions file of the same result.
+      assert.equal(plain.suggestedFilename(), "pixelpatch-audit-report" + suffix + paired + ".json");
     }
     const downloaded = fs.readFileSync(await plain.path());
     const digest = hash(downloaded);
@@ -6203,6 +6339,7 @@ async function main() {
     await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
+    await checkStandaloneAuditNames(browser, url, binary);
     await checkExtensionMismatch(browser, url);
     await checkExifOrientationRecovery(browser, url, binary);
     await checkMetadataSuggestions(browser, url);

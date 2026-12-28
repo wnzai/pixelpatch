@@ -2796,6 +2796,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     await el("auditMaxKbInput").fill("1");
     await select([bad, good, good]);
     const mixed = await run();
+    assert.ok(await el("batchRequests").isHidden());
     assert.equal(mixed.succeeded, 2);
     assert.equal(mixed.audit.items[1].status, "fail");
     await page.locator('[data-batch-filter="pass"]').click();
@@ -3543,11 +3544,13 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
       };
     });
     const parts = el("batchZipParts").getByRole("button");
+    const progress = el("batchRequests");
     await select([files[2], bad, files[3], {...files[4], name: "春天.png"}, good]);
     const split = await submit();
     assert.ok(split.items[4].report.after.bytes > cap);
     assert.ok(await el("downloadBatchBundleBtn").isDisabled());
     assert.match(await el("batchBundleInfo").innerText(), /64 MiB.*individual/);
+    assert.match(await progress.innerText(), /Requested 0\/5.*ZIP 1\/2.*ZIP 2\/2.*Audit JSON.*Contact Sheet.*#5/);
     assert.ok(await zip.isHidden());
     assert.deepEqual(await parts.allTextContents(), [
       "Download ZIP 1/2 · #1–#3 · 2 images", "Download ZIP 2/2 · #4 · 1 image",
@@ -3561,11 +3564,53 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await toggle();
     await page.context().setOffline(true);
     assert.deepEqual(await page.evaluate(() => window.builtZips), []);
+    const beforeDownloads = await page.evaluate(() => window.downloadLinks.length);
+    const requestsBeforeDownloads = requests;
+    await page.evaluate(() => {
+      const create = batchZip.create;
+      batchZip.create = () => {
+        batchZip.create = create;
+        throw new Error("Controlled ZIP failure");
+      };
+    });
+    await parts.last().press("Enter");
+    assert.match(await zipInfo.innerText(), /Could not create ZIP 2/);
+    assert.match(await progress.innerText(), /Requested 0\/5/);
+    assert.equal(await page.evaluate(() => window.downloadLinks.length), beforeDownloads);
     const tail = await checkArchive(parts.last(), "pixelpatch-batch-2-of-2.zip", [split.items[3]], true);
     assert.deepEqual(await page.evaluate(() => window.builtZips), [[3]]);
     assert.ok(await parts.last().evaluate(button => button === document.activeElement));
+    await toggle();
+    await el("toast").waitFor({state: "hidden"});
+    assert.match(await progress.innerText(), /已请求 1\/5.*ZIP 1\/2.*审计 JSON.*联系表.*#5/);
+    assert.doesNotMatch(await progress.innerText(), /ZIP 2\/2/);
+    assert.match(await parts.last().ariaSnapshot(), /ZIP 2\/2.*已请求/);
+    await toggle();
+    const repeat = page.waitForEvent("download");
+    await parts.last().press("Enter");
+    assert.equal((await repeat).suggestedFilename(), "pixelpatch-batch-2-of-2.zip");
+    assert.match(await progress.innerText(), /Requested 1\/5/);
     const head = await checkArchive(parts.first(), "pixelpatch-batch-1-of-2.zip", [split.items[0], split.items[2]]);
-    assert.deepEqual(await page.evaluate(() => window.builtZips), [[3], [0, 2]]);
+    assert.deepEqual(await page.evaluate(() => window.builtZips), [[3], [3], [0, 2]]);
+    for (const id of ["downloadBatchAuditBtn", "downloadBatchSheetBtn"]) {
+      const event = page.waitForEvent("download");
+      await el(id).click();
+      await event;
+      assert.match(await el(id).ariaSnapshot(), /Requested/);
+    }
+    assert.match(await progress.innerText(), /Requested 4\/5.*Not requested: #5/);
+    await page.locator('[data-batch-filter="all"]').click();
+    const largeButton = el("batchItemList").getByRole("button", {name: /#5 .*good\.png/});
+    const largeDownload = page.waitForEvent("download");
+    await largeButton.click();
+    assert.equal((await largeDownload).suggestedFilename(), "good-pixelpatch.png");
+    assert.match(await largeButton.ariaSnapshot(), /#5.*Requested.*good.png/);
+    assert.match(await progress.innerText(), /Requested 5\/5.*Check your browser/);
+    assert.doesNotMatch(await progress.innerText(), /Not requested/);
+    await page.locator('[data-batch-filter="attention"]').click();
+    await page.locator('[data-batch-filter="all"]').click();
+    assert.match(await largeButton.ariaSnapshot(), /#5.*Requested.*good.png/);
+    assert.equal(requests, requestsBeforeDownloads);
     await page.context().setOffline(false);
     assert.deepEqual([...head, ...tail], ["01-春天-pixelpatch.png", "03-春天-pixelpatch.png", "04-春天-pixelpatch.png"]);
     const stale = await parts.first().elementHandle();
@@ -3573,20 +3618,28 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.equal(await parts.count(), 0);
     assert.ok(await el("toast").isHidden());
     await stale.evaluate(button => button.click());
-    assert.deepEqual(await page.evaluate(() => window.builtZips), [[3], [0, 2]]);
+    assert.deepEqual(await page.evaluate(() => window.builtZips), [[3], [3], [0, 2]]);
+    assert.equal(await progress.textContent(), "");
     await select([good]);
     assert.equal(await parts.count(), 0);
     assert.ok(await el("toast").isHidden());
-    await submit();
+    const oversized = await submit();
     assert.ok(await zip.isDisabled());
+    assert.match(await progress.innerText(), /Requested 0\/3.*#1/);
     assert.match(await zipInfo.innerText(), /Download individually/);
     await page.locator('[data-batch-filter="all"]').click();
     const individual = page.waitForEvent("download");
     await el("batchItemList").getByRole("button").click();
     assert.equal((await individual).suggestedFilename(), "good-pixelpatch.png");
+    delete oversized.contact_sheet_base64;
+    await page.route("**/api/batch", route => route.fulfill({json: oversized}), {times: 1});
+    await submit();
+    assert.match(await progress.innerText(), /Requested 0\/2.*Audit JSON.*#1/);
+    assert.doesNotMatch(await progress.innerText(), /Contact Sheet/);
     await select([files[2], good]);
     await submit();
     assert.ok(await zip.isEnabled());
+    assert.match(await progress.innerText(), /Requested 0\/4.*ZIP.*#2/);
     assert.match(await zip.innerText(), /1 image/);
     const links = await page.evaluate(() => window.downloadLinks.length);
     await stale.evaluate(button => button.click());
@@ -3596,6 +3649,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await submit();
     await next.click();
     const continuation = await submit();
+    assert.match(await progress.innerText(), /Requested 0\/4/);
     await toggle();
     assert.match(await parts.first().innerText(), /#25–#27/);
     assert.match(await zipInfo.innerText(), /最初选图顺序/);

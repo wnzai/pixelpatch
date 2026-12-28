@@ -178,6 +178,7 @@
     downloadBatchZipBtn: document.getElementById("downloadBatchZipBtn"),
     downloadBatchBundleBtn: document.getElementById("downloadBatchBundleBtn"),
     batchBundleInfo: document.getElementById("batchBundleInfo"),
+    batchRequests: document.getElementById("batchRequests"),
     batchZipInfo: document.getElementById("batchZipInfo"),
     batchZipParts: document.getElementById("batchZipParts"),
     downloadBatchAuditBtn: document.getElementById("downloadBatchAuditBtn"),
@@ -2942,6 +2943,7 @@
     };
     const positions = batch.files.map(entry => entry.position);
     batch.bundlePlan = batchZip.planBundle(data, positions, names);
+    batch.requested = batch.bundlePlan.oversized ? new Set() : null;
     batch.bundleError = false;
     bind("downloadBatchBundleBtn", button => {
       if (button.disabled) return;
@@ -2959,9 +2961,11 @@
     bind("downloadBatchZipBtn", button => downloadBatchZip(0, button));
     bind("downloadBatchAuditBtn", button => {
       downloadJson(data.audit, names.audit, batch, button);
+      recordBatchRequest("audit");
     });
     bind("downloadBatchSheetBtn", button => {
       downloadBase64(data.contact_sheet_base64, "image/png", names.sheet);
+      recordBatchRequest("sheet");
       showDownloadRequest(names.sheet, batch, button);
     });
   }
@@ -2994,6 +2998,9 @@
       els.downloadBatchBundleBtn.textContent = "";
       els.batchBundleInfo.textContent = "";
       batch.bundlePlan = null;
+      batch.requested = null;
+      els.batchRequests.classList.add("hidden");
+      els.batchRequests.textContent = "";
       batch.bundleError = false;
       els.batchZipInfo.replaceChildren();
       els.batchZipParts.replaceChildren();
@@ -3459,8 +3466,6 @@
   function renderBatchItems() {
     const data = batch.result;
     if (!data) return;
-    els.downloadBatchAuditBtn.textContent = t("Audit JSON");
-    els.downloadBatchSheetBtn.textContent = t("Contact Sheet");
     renderBatchZip(data.items);
     renderBatchBundle(data);
     const audit = data.audit;
@@ -3494,6 +3499,7 @@
         `;
         const button = tile.querySelector("button");
         button.setAttribute("aria-label", `${button.textContent} ${item.filename}`);
+        if (batch.zipPlan.oversized.includes(idx)) button.dataset.oversized = idx;
         const ext = item.output_filename.split(".").pop();
         const plan = prepareBatchNames(ext);
         if (!plan.names) {
@@ -3506,6 +3512,7 @@
           if (batch.result !== data || !button.isConnected || !plan.names) return;
           const filename = plan.names[position - 1];
           downloadBase64(item.image_base64, item.mime_type, filename);
+          if (button.dataset.oversized !== undefined) recordBatchRequest(idx);
           showDownloadRequest(filename, batch, button);
         });
       } else {
@@ -3520,6 +3527,7 @@
       els.batchItemList.appendChild(tile);
     });
 
+    renderBatchRequests();
     if (shown === 0) {
       els.batchItemList.innerHTML = `<div class="empty-muted">${t("No batch items match the active audit filter.")}</div>`;
     }
@@ -3592,6 +3600,41 @@
     });
   }
 
+  function recordBatchRequest(key) {
+    if (!batch.requested || batch.requested.has(key)) return;
+    batch.requested.add(key);
+    renderBatchRequests();
+  }
+
+  function renderBatchRequests() {
+    const {parts, oversized} = batch.zipPlan;
+    const requested = batch.requested;
+    const pending = [];
+    function label(button, key, name, shortName = name) {
+      const marked = requested?.has(key);
+      if (requested && !marked) pending.push(shortName);
+      if (button) button.textContent = marked ? name + " · " + t("Requested") : name;
+    }
+    parts.forEach((_, index) => {
+      const button = parts.length === 1 ? els.downloadBatchZipBtn : els.batchZipParts.children[index];
+      label(button, `zip-${index}`, button.dataset.label, parts.length === 1 ? "ZIP" : `ZIP ${index + 1}/${parts.length}`);
+    });
+    label(els.downloadBatchAuditBtn, "audit", t("Audit JSON"));
+    if (batch.result.contact_sheet_base64) label(els.downloadBatchSheetBtn, "sheet", t("Contact Sheet"));
+    else els.downloadBatchSheetBtn.textContent = t("Contact Sheet");
+    for (const index of oversized) {
+      const button = els.batchItemList.querySelector(`[data-oversized="${index}"]`);
+      const number = "#" + batch.files[index].position;
+      label(button?.disabled ? null : button, index, t("Download") + " " + number, number);
+      if (button && !button.disabled) button.setAttribute("aria-label", button.textContent + " " + batch.result.items[index].filename);
+    }
+    if (!requested) return;
+    const status = els.batchRequests;
+    status.classList.remove("hidden");
+    status.textContent = t("Requested {0}/{1} · Check your browser downloads.", requested.size, requested.size + pending.length);
+    if (pending.length) status.append(" ", t("Not requested: {0}", pending.join(" · ")));
+  }
+
   function renderBatchBundle(data) {
     const button = els.downloadBatchBundleBtn;
     const info = els.batchBundleInfo;
@@ -3618,7 +3661,7 @@
     const count = parts.reduce((sum, part) => sum + part.indices.length, 0);
     const button = els.downloadBatchZipBtn;
     button.classList.toggle("hidden", parts.length > 1);
-    button.textContent = count === 1
+    button.textContent = button.dataset.label = count === 1
       ? t("Download current batch ZIP (1 image)")
       : t("Download current batch ZIP ({0} images)", count);
     button.disabled = parts.length !== 1;
@@ -3638,7 +3681,7 @@
         const first = batch.files[indices[0]].position;
         const last = batch.files[indices.at(-1)].position;
         const range = first === last ? `#${first}` : `#${first}–#${last}`;
-        part.textContent = indices.length === 1
+        part.dataset.label = indices.length === 1
           ? t("Download ZIP {0}/{1} · {2} · 1 image", index + 1, parts.length, range)
           : t("Download ZIP {0}/{1} · {2} · {3} images", index + 1, parts.length, range, indices.length);
       });
@@ -3690,11 +3733,15 @@
       const positions = batch.files.map(entry => entry.position);
       requestDownload(batchZip.create(batch.result.items, parts[index].indices, positions), filename);
       batch.zipError = null;
+      recordBatchRequest(`zip-${index}`);
       showDownloadRequest(filename, batch, trigger);
     } catch {
       batch.zipError = index;
     }
-    if (previousError !== batch.zipError) renderBatchZip(batch.result.items);
+    if (previousError !== batch.zipError) {
+      renderBatchZip(batch.result.items);
+      renderBatchRequests();
+    }
   }
 
   function showDownloadRequest(filename, owner, trigger) {

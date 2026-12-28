@@ -6438,6 +6438,82 @@ async function checkRecipeDownloadNames(browser, url, binary) {
     const long = await apply(gray);
     const marker = files.at(-1).digest;
     await saveApplied(cluster.repeat(36) + "…" + marker + "…" + cluster.repeat(36) + "-recipe-2.json", long.json);
+    // The ID is independent of ordinary saves, including on a fresh page.
+    const saveId = async (tab, json, keyboard = false) => {
+      const button = tab.locator("#saveRecipeIdBtn");
+      const pending = tab.waitForEvent("download", {timeout: 10000});
+      if (keyboard) await button.press("Enter");
+      else if (touch) await button.tap();
+      else await button.click();
+      const download = await pending;
+      const name = download.suggestedFilename();
+      assert.match(name, /-recipe-id-[0-9a-f]{16}\.json$/);
+      assert.ok(Buffer.byteLength(name) <= 252);
+      const bytes = fs.readFileSync(await download.path());
+      assert.deepEqual(bytes, Buffer.from(json));
+      assert.ok((await tab.textContent("#toast")).includes(name));
+      assert.ok((await tab.locator("#activityLog li").first().textContent()).includes(name));
+      return {name, bytes};
+    };
+    const openId = async tab => {
+      const summary = tab.locator(".recipe-id summary");
+      if (touch) await summary.tap();
+      else await summary.press("Enter");
+      const button = tab.locator("#saveRecipeIdBtn");
+      await button.waitFor({state: "visible"});
+      const box = await button.boundingBox();
+      assert.ok(box.x >= 0 && box.x + box.width <= 320 && box.height >= 32);
+      assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth), 320);
+    };
+    await openId(page);
+    assert.equal(await page.textContent(".recipe-id summary"), "Save .json with a recipe ID");
+    await activate("#studioLanguageBtn");
+    assert.equal(await page.textContent(".recipe-id summary"), "另存带配方标识的 .json");
+    const longId = await saveId(page, long.json);
+    assert.match(longId.name, /^(x\u0301)+…[a-f0-9]{16}…(x\u0301)+-recipe-id-/u);
+    await preview(() => page.setInputFiles("#fileInput", sample));
+    await activate('[data-tab="history"]');
+    const importSaved = async (tab, item) => {
+      const response = tab.waitForResponse("**/api/process", {timeout: 10000});
+      await tab.setInputFiles("#recipeFileInput", {name: item.name, mimeType: "application/json", buffer: item.bytes});
+      const {image_base64} = await (await response).json();
+      assert.deepEqual(Buffer.from(image_base64, "base64"), item.pixels);
+      await tab.waitForFunction(json => document.querySelector("#recipeJsonArea").value === json, item.json);
+    };
+    await importSaved(page, {...a, ...a.download});
+    await page.fill("#recipeJsonArea", "{unfinished");
+    await activate("#studioLanguageBtn");
+    const requests = [];
+    const record = request => requests.push(request.url());
+    page.on("request", record);
+    await context.setOffline(true);
+    const first = await saveId(page, a.json, true);
+    await context.setOffline(false);
+    page.off("request", record);
+    assert.deepEqual(requests, []);
+    assert.equal(await page.inputValue("#recipeJsonArea"), "{unfinished");
+    assert.equal(first.name, "sample-recipe-id-" + longId.name.split("-recipe-id-").at(-1));
+    await importSaved(page, {...b, ...b.download});
+    const second = await saveId(page, b.json);
+    assert.notEqual(first.name, second.name);
+    for (const tab of [await context.newPage(), page]) {
+      if (tab === page) await tab.reload();
+      else await tab.goto(url);
+      const ready = tab.waitForResponse("**/api/process", {timeout: 10000});
+      await tab.setInputFiles("#fileInput", sample);
+      await ready;
+      await tab.waitForSelector("#exportBtn:enabled");
+      if (touch) await tab.tap('[data-tab="history"]');
+      else await tab.click('[data-tab="history"]');
+      await openId(tab);
+      await importSaved(tab, {...b, ...second});
+      assert.equal((await saveId(tab, b.json)).name, second.name);
+      await importSaved(tab, {...a, ...first});
+      assert.equal((await saveId(tab, a.json)).name, first.name);
+    }
+    await saveApplied("sample-recipe.json", a.json);
+    await importSaved(page, {...b, ...second});
+    await saveApplied("sample-recipe-2.json", b.json);
     console.log("Recipe download names passed", stems.length, "sources in both orders");
   }, [
     ["recipe names context.close", () => context.close()],

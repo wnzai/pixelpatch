@@ -132,6 +132,7 @@
     applyJsonBtn: document.getElementById("applyJsonBtn"),
     copyJsonBtn: document.getElementById("copyJsonBtn"),
     loadRecipeFileBtn: document.getElementById("loadRecipeFileBtn"),
+    saveRecipeIdBtn: document.getElementById("saveRecipeIdBtn"),
     saveRecipeFileBtn: document.getElementById("saveRecipeFileBtn"),
     dropStage: document.getElementById("dropStage"),
     sourceInfoBtn: document.getElementById("sourceInfoBtn"),
@@ -1122,13 +1123,17 @@
 
     // Save .json and Copy keep using the applied recipe. When the editor holds
     // other text, a separate control saves that text verbatim as plain text.
-    els.saveRecipeFileBtn.addEventListener("click", () => {
+    function saveAppliedRecipe(withId) {
       const json = JSON.stringify(state.recipe, null, 2);
-      const filename = recipeDownloadName(state.sourceName, json);
+      const filename = withId
+        ? fitDownloadName(state.sourceName, `-recipe-id-${nameDigest(json)}.json`, 252)
+        : recipeDownloadName(state.sourceName, json);
       requestDownload(new Blob([json], { type: "application/json" }), filename);
       showDownloadRequest(filename);
       logActivity(message("Download requested for {0}", filename));
-    });
+    }
+    els.saveRecipeFileBtn.addEventListener("click", () => saveAppliedRecipe(false));
+    els.saveRecipeIdBtn.addEventListener("click", () => saveAppliedRecipe(true));
 
     els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
     els.recipeFileInput.addEventListener("change", (e) => {

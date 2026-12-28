@@ -2127,6 +2127,28 @@ kbd {
   min-height: 44px;
 }
 
+.recipe-id {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.recipe-id summary {
+  cursor: pointer;
+  padding: 8px 0;
+}
+
+.recipe-id button {
+  min-height: 44px;
+  max-width: 100%;
+  white-space: normal;
+}
+
+.recipe-id p {
+  color: var(--ink-secondary);
+  margin: 0 0 8px;
+}
+
 .json-actions {
   display: flex;
   flex-wrap: wrap;

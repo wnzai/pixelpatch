@@ -672,6 +672,11 @@
                 <button type="button" class="btn-secondary btn-sm" id="applyJsonBtn">Validate &amp; Apply JSON</button>
                 <button type="button" class="btn-ghost btn-sm hidden" id="restoreRecipeBtn">Restore previous recipe</button>
               </div>
+              <details class="recipe-id">
+                <summary>Save .json with a recipe ID</summary>
+                <p id="recipeIdHelp">The short ID in the filename identifies the applied recipe across tabs and reloads. IDs can collide. Check for existing files before saving.</p>
+                <button type="button" class="btn-ghost btn-sm" id="saveRecipeIdBtn" aria-describedby="recipeIdHelp">Save applied JSON with ID</button>
+              </details>
               <div class="json-actions" id="savedDrafts" aria-live="polite"></div>
             </div>
           </section>

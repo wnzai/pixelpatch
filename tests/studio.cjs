@@ -7,7 +7,95 @@ const path = require("node:path");
 const { createHash } = require("node:crypto");
 const { execFileSync, spawn } = require("node:child_process");
 const { once } = require("node:events");
+const { fileURLToPath } = require("node:url");
 const assert = require("node:assert/strict");
+
+// Each run gets its own downloads folder; main() creates and removes it.
+let downloadsDir = null;
+const FIREFOX_SAVE_MS = 10000;
+const CLOSE_MS = 15000;
+
+// Fail with a labelled error instead of waiting forever. The original promise
+// keeps running, so a later rejection is observed to avoid an unhandled error.
+async function bounded(promise, ms, label) {
+  promise.catch(() => {});
+  let timer;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Timed out after ${ms} ms: ${label}`)), ms);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Close a page or context within a bound without hiding an earlier test failure.
+async function closeBounded(target, label, failure) {
+  try {
+    await bounded(target.close(), CLOSE_MS, label);
+  } catch (error) {
+    if (!failure) throw error;
+    console.error(error.message);
+  }
+}
+
+function savedWebpFiles() {
+  return fs.readdirSync(downloadsDir).filter(name => name.endsWith(".webp")).sort();
+}
+
+// Move checked files aside so a later save of the same name is not renamed by Firefox.
+let checkedWebp = 0;
+function archiveCheckedWebp(file) {
+  const archive = path.join(downloadsDir, "checked");
+  fs.mkdirSync(archive, {recursive: true});
+  fs.renameSync(path.join(downloadsDir, file), path.join(archive, `${++checkedWebp}-${file}`));
+}
+
+// Firefox saves WebP straight into the downloads folder and opens the file in
+// a new tab instead of emitting a download event. Start listening before the
+// click so the saved file can be checked rather than only the suggested name.
+function watchFirefoxWebpSave(page) {
+  assert.ok(downloadsDir, "Firefox WebP checks need the per-run downloads folder");
+  return {before: savedWebpFiles(), opening: page.context().waitForEvent("page", {timeout: FIREFOX_SAVE_MS})};
+}
+
+async function firefoxSavedWebp(page, watch, name, expected, reset) {
+  const label = `Firefox WebP save of ${name}`;
+  let tab;
+  try {
+    tab = await watch.opening;
+  } catch (error) {
+    throw new Error(`${label}: no tab opened for a saved file (${error.message.split("\n")[0]})`);
+  }
+  try {
+    assert.equal(await tab.opener(), page, `${label}: the file tab belongs to another page`);
+    await tab.waitForURL(/^file:/, {timeout: FIREFOX_SAVE_MS});
+    const shown = fileURLToPath(tab.url());
+    assert.equal(fs.realpathSync(path.dirname(shown)), fs.realpathSync(downloadsDir), `${label}: saved outside the run folder`);
+    // Exactly one new WebP file, under the suggested name, with the expected bytes.
+    const deadline = Date.now() + FIREFOX_SAVE_MS;
+    let added = [];
+    let bytes = null;
+    while (Date.now() < deadline) {
+      added = savedWebpFiles().filter(file => !watch.before.includes(file));
+      if (added.length === 1) {
+        bytes = fs.readFileSync(path.join(downloadsDir, added[0]));
+        if (bytes.length === expected.length) break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.equal(added.length, 1, `${label}: expected one new WebP file, found ${JSON.stringify(added)}`);
+    assert.equal(added[0].normalize("NFC"), name.normalize("NFC"), `${label}: saved under another name`);
+    assert.equal(path.basename(shown).normalize("NFC"), name.normalize("NFC"), `${label}: tab shows another file`);
+    assert.ok(bytes.equals(expected), `${label}: saved ${bytes.length} bytes that differ from the ${expected.length}-byte preview`);
+    archiveCheckedWebp(added[0]);
+    return bytes;
+  } finally {
+    await bounded(tab.close(), CLOSE_MS, `${label}: closing the file tab`);
+    // Clear the navigation Firefox leaves pending on the exporting page.
+    await bounded(page.goto(reset), CLOSE_MS, `${label}: reloading the exporting page`);
+  }
+}
 
 async function check(page, url) {
   const errors = [];
@@ -1519,6 +1607,7 @@ async function checkLongExportNames(browser, url) {
     ["e\u0301".repeat(79) + "末尾", "png"],
     ["🌅".repeat(60) + "AB", "webp"],
   ];
+  let failure = null;
   try {
     await page.goto(url + "?theme=dark");
     for (const [stem, format] of cases) {
@@ -1533,9 +1622,10 @@ async function checkLongExportNames(browser, url) {
       await page.waitForFunction(() => window.heldResponse === 200);
       await el("ctrlGrayscale").check();
       await page.waitForFunction(src => document.querySelector("#afterImg").src !== src, preview);
-      // Firefox may save WebP directly without a Playwright download event.
+      // Firefox saves WebP directly without a Playwright download event.
       const diskOnly = format === "webp" && browser.browserType().name() === "firefox";
       const event = diskOnly ? null : page.waitForEvent("download");
+      const watch = diskOnly ? watchFirefoxWebpSave(page) : null;
       await page.evaluate(() => window.releaseResponse());
       await page.waitForFunction(() => !document.querySelector("#exportBtn").disabled);
       const file = event && await event;
@@ -1552,15 +1642,18 @@ async function checkLongExportNames(browser, url) {
         document.querySelector("#activityLog li").textContent,
       ]);
       assert.ok(messages.every(text => text.normalize("NFC").includes(normalized)));
-      if (file) {
-        const output = path.join(dir, name);
-        fs.writeFileSync(output, fs.readFileSync(await file.path()), {flag: "wx"});
-        assert.deepEqual(fs.readFileSync(output), Buffer.from(preview.split(",")[1], "base64"));
-      }
+      const saved = file ? fs.readFileSync(await file.path())
+        : await firefoxSavedWebp(page, watch, name, Buffer.from(preview.split(",")[1], "base64"), url + "?theme=dark");
+      const output = path.join(dir, name);
+      fs.writeFileSync(output, saved, {flag: "wx"});
+      assert.deepEqual(fs.readFileSync(output), Buffer.from(preview.split(",")[1], "base64"));
       if (!diskOnly) await page.reload();
     }
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await page.close();
+    await closeBounded(page, "checkLongExportNames: page.close", failure);
     fs.rmSync(dir, {recursive: true, force: true});
   }
 }
@@ -1572,6 +1665,7 @@ async function checkMiddleExportNames(browser, url) {
   const first = stem("甲");
   const second = stem("乙");
   const names = new Map();
+  let failure = null;
   try {
     await context.addInitScript(() => {
       for (const key of ["sessionStorage", "localStorage"]) {
@@ -1605,6 +1699,7 @@ async function checkMiddleExportNames(browser, url) {
       const expected = Buffer.from((await el("afterImg").getAttribute("src")).split(",")[1], "base64");
       const diskOnly = format === "webp" && browser.browserType().name() === "firefox";
       const event = diskOnly ? null : page.waitForEvent("download");
+      const watch = diskOnly ? watchFirefoxWebpSave(page) : null;
       if (diskOnly) {
         // Firefox can leave a pending navigation after saving WebP.
         const box = await el("exportBtn").boundingBox();
@@ -1624,8 +1719,9 @@ async function checkMiddleExportNames(browser, url) {
         document.querySelector("#activityLog li").textContent,
       ]);
       assert.ok(messages.every(text => text.normalize("NFC").includes(name)));
-      const bytes = file && fs.readFileSync(await file.path());
-      if (bytes) assert.deepEqual(bytes, expected);
+      const bytes = file ? fs.readFileSync(await file.path())
+        : await firefoxSavedWebp(page, watch, name, expected, page.url());
+      assert.deepEqual(bytes, expected);
       return {name, bytes};
     };
     for (const format of ["png", "jpeg", "webp"]) {
@@ -1637,12 +1733,10 @@ async function checkMiddleExportNames(browser, url) {
       const digest = red.name.split("…")[1];
       if (names.size) assert.equal(digest, names.get("png"));
       names.set(format, digest);
-      if (red.bytes && blue.bytes) {
-        for (const order of [[red, blue], [blue, red]]) {
-          const folder = fs.mkdtempSync(path.join(dir, "pair-"));
-          for (const file of order) fs.writeFileSync(path.join(folder, file.name), file.bytes, {flag: "wx"});
-          for (const file of order) assert.deepEqual(fs.readFileSync(path.join(folder, file.name)), file.bytes);
-        }
+      for (const order of [[red, blue], [blue, red]]) {
+        const folder = fs.mkdtempSync(path.join(dir, "pair-"));
+        for (const file of order) fs.writeFileSync(path.join(folder, file.name), file.bytes, {flag: "wx"});
+        for (const file of order) assert.deepEqual(fs.readFileSync(path.join(folder, file.name)), file.bytes);
       }
       if (format === "png") {
         const sequential = await exportFile(a, format, second, "blue");
@@ -1652,8 +1746,11 @@ async function checkMiddleExportNames(browser, url) {
         assert.equal(repeated.name, red.name);
       }
     }
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
-    await context.close();
+    await closeBounded(context, "checkMiddleExportNames: context.close", failure);
     fs.rmSync(dir, {recursive: true, force: true});
   }
 }
@@ -6003,7 +6100,8 @@ async function main() {
     const url = data.toString().match(/http:\/\/127\.0\.0\.1:\d+/)[0];
     const engine = process.argv[3];
     const browserType = engine ? {chromium, firefox, webkit}[engine] : chromium;
-    browser = await browserType.launch({headless: true});
+    downloadsDir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-studio-downloads-"));
+    browser = await browserType.launch({headless: true, downloadsPath: downloadsDir});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
     await checkQueueDownloadLifecycle(browser, url);
@@ -6055,8 +6153,12 @@ async function main() {
       await checkCrop(browser, url, binary, locale);
     }
   } finally {
-    await browser?.close();
-    server.kill();
+    try {
+      if (browser) await bounded(browser.close(), CLOSE_MS, "browser.close");
+    } finally {
+      server.kill();
+      if (downloadsDir) fs.rmSync(downloadsDir, {recursive: true, force: true});
+    }
   }
 }
 main().catch(error => {

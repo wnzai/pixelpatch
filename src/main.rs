@@ -8,7 +8,7 @@ use pixelpatch::audit::{
     find_audit_profile,
 };
 use pixelpatch::batch::{
-    BatchOptions, BatchSummary, ResumeMode, run_batch_with_diagnostics, scan_images,
+    BatchOptions, BatchSummary, ResumeMode, run_batch_with_publication_check, scan_images,
 };
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
@@ -333,6 +333,11 @@ struct BatchArgs {
     /// render per image. A mismatch or processing error cancels publication.
     #[arg(long, conflicts_with = "overwrite")]
     verify_existing: bool,
+
+    /// Stop before staging any files if an image destination contains a possible
+    /// incomplete publication. This preflight cannot detect later changes.
+    #[arg(long)]
+    fail_on_incomplete_publish: bool,
 
     /// Allow replacing existing outputs, including in-place edits, sheets and reports.
     #[arg(long)]
@@ -773,7 +778,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let summary = run_batch_with_diagnostics(
+    let summary = run_batch_with_publication_check(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -794,14 +799,32 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         } else {
             ResumeMode::Skip
         },
-        |dir| {
-            eprintln!(
-                "warning: possible partial publication in `{}`. Outputs may mix old and new files. \
-                 Skipping existing files does not verify them. Wait for other writers to exit. \
-                 If a writer failed or the transaction remains, preserve all files and directories \
-                 and recover from trusted copies in a new output directory.",
-                dir.display()
-            );
+        |transactions| {
+            for dir in transactions {
+                eprintln!(
+                    "warning: possible partial publication in `{}`. Outputs may mix old and new files. \
+                     Skipping existing files does not verify them. Wait for other writers to exit. \
+                     If a writer failed or the transaction remains, preserve all files and directories \
+                     and recover from trusted copies in a new output directory.",
+                    dir.display()
+                );
+            }
+            if args.fail_on_incomplete_publish {
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "error": "incomplete_publish",
+                            "transaction_paths": transactions.iter().map(|dir| dir.to_string_lossy()).collect::<Vec<_>>(),
+                            "published": false,
+                        })
+                    );
+                }
+                return Err(pixelpatch::error::PixelPatchError::BatchConflict(
+                    "--fail-on-incomplete-publish stopped the batch before staging; no outputs published".into(),
+                ));
+            }
+            Ok(())
         },
     )?;
 

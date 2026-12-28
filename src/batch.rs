@@ -144,6 +144,37 @@ pub fn run_batch_with_diagnostics(
     resume: ResumeMode,
     mut warn: impl FnMut(&Path),
 ) -> Result<BatchSummary> {
+    run_batch_with_publication_check(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        |transactions| {
+            for dir in transactions {
+                warn(dir);
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Inspect all affected transaction directories before creating any staging
+/// files. Returning an error here aborts the batch before image or auxiliary
+/// writes. This preflight does not lock the destination against later changes.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_publication_check(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+) -> Result<BatchSummary> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -229,8 +260,10 @@ pub fn run_batch_with_diagnostics(
         }
     }
     if !in_place {
-        for dir in plan.publishing_transactions() {
-            warn(&dir);
+        let mut transactions: Vec<_> = plan.publishing_transactions().collect();
+        if !transactions.is_empty() {
+            transactions.sort();
+            check(&transactions)?;
         }
     }
     let mut tx = plan.prepare()?;

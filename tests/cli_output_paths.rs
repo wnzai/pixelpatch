@@ -356,6 +356,91 @@ fn batch_warns_about_partial_publication_only_in_image_destinations() {
 }
 
 #[test]
+fn publication_guard_stops_before_images_and_auxiliaries() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let nested = root.join("src/album");
+    fs::create_dir(&nested).unwrap();
+    fs::rename(root.join("src/b.png"), nested.join("b.png")).unwrap();
+    let base = "batch -i src -o out --recursive --brightness 0.1 --fail-on-incomplete-publish";
+    let aux = "--audit-report reports/audit.json --contact-sheet reports/sheet.png";
+    let output = root.join("out");
+    let album = output.join("album");
+    fs::create_dir_all(&album).unwrap();
+    let preparing = output.join(".pixelpatch-ABC123");
+    let unrelated = output.join("elsewhere/.pixelpatch-ABC124");
+    for dir in [&preparing, &unrelated] {
+        fs::create_dir_all(dir).unwrap();
+        fs::write(dir.join("pixelpatch-transaction-v1"), b"preparing").unwrap();
+    }
+    fs::write(
+        unrelated.join("pixelpatch-transaction-v1"),
+        b"preparingpublishing",
+    )
+    .unwrap();
+    let clean = run(root, &format!("{base} --json"));
+    assert!(clean.status.success() && clean.stderr.is_empty());
+    let expected = snapshot(&output);
+    let mut transactions = Vec::new();
+    for dir in [
+        album.join(".pixelpatch-ABC126"),
+        album.join(".pixelpatch-ABC125"),
+        output.join(".pixelpatch-ABC127"),
+    ] {
+        fs::create_dir_all(dir.join("new")).unwrap();
+        fs::create_dir(dir.join("old")).unwrap();
+        fs::write(
+            dir.join("pixelpatch-transaction-v1"),
+            b"preparingpublishing",
+        )
+        .unwrap();
+        transactions.push(fs::canonicalize(dir).unwrap());
+    }
+    transactions.sort();
+    let before = snapshot(root);
+    for mode in [
+        "",
+        "--verify-existing",
+        "--overwrite",
+        "--overwrite --min-width 1000 --fail-on fail",
+    ] {
+        let result = run(root, &format!("{base} {aux} {mode} --json"));
+        assert_eq!(result.status.code(), Some(1));
+        let diagnostic: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(diagnostic["error"], "incomplete_publish");
+        assert_eq!(diagnostic["published"], false);
+        assert_eq!(
+            diagnostic["transaction_paths"],
+            serde_json::to_value(&transactions).unwrap()
+        );
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(stderr.contains("trusted copies in a new output directory"));
+        assert!(stderr.contains("before staging"));
+        assert_eq!(snapshot(root), before);
+    }
+    let human = run(root, &format!("{base} --overwrite"));
+    assert_eq!(human.status.code(), Some(1));
+    assert!(human.stdout.is_empty());
+    assert_eq!(snapshot(root), before);
+    fs::remove_file(album.join("b.png")).unwrap();
+    let missing = snapshot(root);
+    let result = run(root, &format!("{base} --verify-existing --json {aux}"));
+    assert_eq!(result.status.code(), Some(1));
+    assert_eq!(snapshot(root), missing);
+    let fresh = run(root, &base.replace("-o out", "-o fresh"));
+    assert!(fresh.status.success() && fresh.stderr.is_empty());
+    let restored = snapshot(&root.join("fresh"));
+    for path in ["a.png", "album/b.png"] {
+        assert_eq!(restored[Path::new(path)], expected[Path::new(path)]);
+    }
+    reject(
+        root,
+        "batch -i out -o other --overwrite --fail-on-incomplete-publish",
+        &["unsafe source"],
+    );
+}
+
+#[test]
 fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
     for marked in [false, true] {
         let tmp = fixture();

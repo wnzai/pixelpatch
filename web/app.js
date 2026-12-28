@@ -1123,7 +1123,7 @@
     // Save .json and Copy keep using the applied recipe. When the editor holds
     // other text, a separate control saves that text verbatim as plain text.
     els.saveRecipeFileBtn.addEventListener("click", () => {
-      const filename = `${state.sourceName}-recipe.json`;
+      const filename = fitDownloadName(state.sourceName, "-recipe.json", 252);
       downloadJson(state.recipe, filename);
       logActivity(message("Download requested for {0}", filename));
     });
@@ -2460,9 +2460,12 @@
   function imageDownloadName(stem, suffix, ext, prefix = "") {
     // Firefox can truncate names beyond 252 bytes (250 for WebP).
     // Reserve the ASCII ending first and keep whole user-visible characters.
-    const ending = `-pixelpatch${suffix}.${ext}`;
+    return fitDownloadName(stem, `-pixelpatch${suffix}.${ext}`, ext === "webp" ? 250 : 252, prefix);
+  }
+
+  function fitDownloadName(stem, ending, limit, prefix = "") {
     const encoder = nameEncoder;
-    const budget = (ext === "webp" ? 250 : 252) - prefix.length - ending.length;
+    const budget = limit - prefix.length - ending.length;
     if (encoder.encode(stem).length <= budget) return prefix + stem + ending;
 
     // A 64-bit FNV-1a digest of the full stem distinguishes names whose

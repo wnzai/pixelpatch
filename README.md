@@ -127,6 +127,8 @@ Studio keeps numbered drafts in memory until you leave the page. Whenever an adj
 
 When you save applied recipes from sources with the same name on one page, the first gets `photo-recipe.json` for a source such as `photo.png`. Different JSON gets `photo-recipe-2.json`, then `photo-recipe-3.json`, and so on. Saving the same JSON again, including after undo or redo, reuses its suggested name. Reloading starts over. Other tabs and files already on disk can use the same names.
 
+For a name you can recognize across tabs and reloads, open **Save .json with a recipe ID** and choose **Save applied JSON with ID**. A name such as `photo-recipe-id-3d1f568097acba01.json` uses a short fingerprint of the applied JSON. The same source name and applied JSON give the same suggestion regardless of save order. Unapplied text and the image bytes are excluded. This works offline without storing a naming history and leaves regular numbering alone. IDs can collide. Check for existing files to avoid overwriting them.
+
 ---
 
 ## Try fixed preview features

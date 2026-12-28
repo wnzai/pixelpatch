@@ -1443,7 +1443,7 @@
       : "No prompt, dimensions or pixels sent to an AI service.";
     for (const status of [els.suggestionMode, els.drawerSuggestionMode]) {
       const label = document.createElement("strong");
-      label.textContent = t(source);
+      label.textContent = t("Next request: {0}", t(source));
       status.replaceChildren(label, " · ", t(scope));
     }
   }
@@ -1566,6 +1566,7 @@
   }
 
   function suggestionSource(suggestion) {
+    if (suggestion.source === "offline_rules") return t("Local rules");
     return t(isServiceSuggestion(suggestion) ? "OpenAI-compatible service" : suggestion.source);
   }
 
@@ -1575,7 +1576,7 @@
     const intents = suggestion.matched_intents || [];
     const ops = suggestion.recipe.operations || [];
     const source = suggestionSource(suggestion);
-    els.suggestionSource.textContent = `${source} · ${Math.round(suggestion.confidence * 100)}%`;
+    els.suggestionSource.textContent = `${t("This suggestion: {0}", source)} · ${Math.round(suggestion.confidence * 100)}%`;
     let rationale = suggestionText(suggestion.rationale);
     if (language === "zh-CN" && suggestion.source === "offline_rules" && intents.length) {
       const matches = intents.map(intent => {

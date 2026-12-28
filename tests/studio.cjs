@@ -397,7 +397,7 @@ async function checkSuggestionMode(browser, url) {
       return route.fulfill({json: replies.shift()});
     });
     await page.goto(url);
-    assert.match(await mode.innerText(), /unknown.*may go.*No pixels/);
+    assert.match(await mode.innerText(), /Next request:.*unknown.*may go.*No pixels/);
     await el("aiSettingsBtn").tap();
     await el("aiModelInput").fill("local-mock");
     assert.match(await mode.innerText(), /unknown/);
@@ -408,7 +408,7 @@ async function checkSuggestionMode(browser, url) {
     await page.waitForFunction(() => document.getElementById("versionPill").textContent === "vtest");
     assert.match(await mode.innerText(), /Page AI/);
     await el("studioLanguageBtn").tap();
-    assert.match(await mode.innerText(), /页面地址.*提示词.*宽高.*像素/);
+    assert.match(await mode.innerText(), /下次请求：页面地址.*提示词.*宽高.*像素/);
     assert.doesNotMatch(await mode.innerText(), /127\.0\.0\.1|local-mock/);
     await endpoint.fill("   ");
     assert.match(await mode.innerText(), /服务端已配置/);
@@ -420,11 +420,12 @@ async function checkSuggestionMode(browser, url) {
       await el("suggestionBox").waitFor();
     };
     await submit();
-    assert.match(await el("suggestionSource").innerText(), /OpenAI 兼容接口/);
+    assert.match(await el("suggestionSource").innerText(), /本次来源：OpenAI 兼容接口/);
     assert.match(await el("suggestionRationale").innerText(), /OpenAI 兼容模型.*local-mock/);
     await el("studioLanguageBtn").tap();
-    assert.match(await el("suggestionSource").innerText(), /OpenAI-compatible service/);
+    assert.match(await el("suggestionSource").innerText(), /This suggestion: OpenAI-compatible service/);
     await submit();
+    assert.match(await el("suggestionSource").innerText(), /This suggestion: Local rules/);
     assert.match(await el("suggestionFallback").innerText(), /may have received/);
     await submit();
     assert.ok(await el("suggestionFallback").isHidden());
@@ -444,6 +445,50 @@ async function checkSuggestionMode(browser, url) {
     await endpoint.fill("");
     assert.match(await mode.innerText(), /Local rules.*No prompt/);
     assert.equal(calls.length, 3);
+
+    // Changing the endpoint affects future requests, not the submitted suggestion.
+    const switches = [];
+    let releaseSuggestion;
+    const waiting = new Promise(resolve => { releaseSuggestion = resolve; });
+    const local = {source: "offline_rules", confidence: 0.8, recipe: {version: 1, operations: []},
+      rationale: "Offline rule match: grayscale."};
+    await page.route("**/api/suggest", async route => {
+      const override = !!route.request().postDataJSON().ai_endpoint;
+      switches.push(override);
+      if (switches.length === 1) await waiting;
+      await route.fulfill({json: override ? service("open_ai_compatible") : local});
+    });
+    await endpoint.fill("http://127.0.0.1:1/v1");
+    await el("closeAiDrawerBtn").tap();
+    await prompt.fill("grayscale");
+    const sent = page.waitForRequest("**/api/suggest");
+    await prompt.press("Enter");
+    await sent;
+    await el("aiSettingsBtn").tap();
+    await endpoint.fill("");
+    assert.match(await mode.innerText(), /Next request: Local rules/);
+    assert.equal(await mode.innerText(), await el("drawerSuggestionMode").innerText());
+    await el("closeAiDrawerBtn").tap();
+    releaseSuggestion();
+    await el("suggestionBox").waitFor();
+    assert.match(await el("suggestionSource").innerText(), /This suggestion: OpenAI-compatible service/);
+    await el("studioLanguageBtn").tap();
+    assert.match(await mode.innerText(), /下次请求：本地规则/);
+    assert.match(await el("suggestionSource").innerText(), /本次来源：OpenAI 兼容接口/);
+    assert.ok(await el("applySuggestionBtn").isEnabled());
+    await submit();
+    await el("aiSettingsBtn").tap();
+    await endpoint.fill("http://127.0.0.1:1/v1");
+    assert.match(await mode.innerText(), /下次请求：页面地址/);
+    assert.match(await el("suggestionSource").innerText(), /本次来源：本地规则/);
+    await el("closeAiDrawerBtn").tap();
+    await submit();
+    await el("aiSettingsBtn").tap();
+    await endpoint.fill("");
+    assert.match(await mode.innerText(), /下次请求：本地规则/);
+    assert.match(await el("suggestionSource").innerText(), /本次来源：OpenAI 兼容接口/);
+    assert.deepEqual(switches, [true, false, true]);
+    assert.equal(await el("historyCounter").innerText(), "1/1");
   } finally {
     releaseHealth();
     await page.close();

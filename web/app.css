@@ -1786,6 +1786,13 @@ kbd {
   margin-bottom: 5px;
 }
 
+#suggestionSource {
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  text-wrap: balance;
+}
+
 .badge {
   font-family: var(--font-mono);
   font-size: 9.5px;

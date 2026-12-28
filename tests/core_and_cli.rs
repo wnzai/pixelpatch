@@ -1009,25 +1009,23 @@ fn gps_removal_overrides_retention_before_encoding() {
 }
 
 fn jpeg_with_orientation(base: &[u8], orientation: u16) -> Vec<u8> {
-    let mut tiff = Vec::new();
-    tiff.extend_from_slice(b"II");
-    tiff.extend_from_slice(&42u16.to_le_bytes());
-    tiff.extend_from_slice(&8u32.to_le_bytes());
-    tiff.extend_from_slice(&1u16.to_le_bytes());
-    tiff.extend_from_slice(&0x0112u16.to_le_bytes());
-    tiff.extend_from_slice(&3u16.to_le_bytes());
-    tiff.extend_from_slice(&1u32.to_le_bytes());
-    tiff.extend_from_slice(&orientation.to_le_bytes());
-    tiff.extend_from_slice(&0u16.to_le_bytes());
-    tiff.extend_from_slice(&0u32.to_le_bytes());
-    let mut payload = b"Exif\0\0".to_vec();
-    payload.extend_from_slice(&tiff);
+    let mut app = vec![
+        0xff, 0xe1, 0x00, 0x22, 0x45, 0x78, 0x69, 0x66, 0x00, 0x00, 0x49, 0x49, 0x2a, 0x00, 0x08,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x12, 0x01, 0x03, 0x00, 0x01, 0x00, 0x00, 0x00, 0x06, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ];
+    app[28..30].copy_from_slice(&orientation.to_le_bytes());
+
     let mut out = Vec::new();
     out.extend_from_slice(&base[..2]);
-    out.extend_from_slice(b"\xFF\xE1");
-    out.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
-    out.extend_from_slice(&payload);
-    out.extend_from_slice(&base[2..]);
+    if base.len() > 5 && base[2] == 0xff && base[3] == 0xe1 {
+        let old_len = u16::from_be_bytes([base[4], base[5]]) as usize + 2;
+        out.extend_from_slice(&app);
+        out.extend_from_slice(&base[2 + old_len..]);
+    } else {
+        out.extend_from_slice(&app);
+        out.extend_from_slice(&base[2..]);
+    }
     out
 }
 
@@ -1082,6 +1080,44 @@ fn exif_orientation_all_eight_transformations_have_independent_pixel_guards() {
             !detect_embedded_metadata(&processed.encoded).has_metadata,
             "orientation {orientation}"
         );
+    }
+}
+
+#[test]
+fn exif_orientation_edge_crops_accept_exact_bounds_and_reject_one_pixel_overflow() {
+    let fixture = include_bytes!("fixtures/synthetic-gps.jpg");
+    for orientation in 1..=8u16 {
+        let oriented = jpeg_with_orientation(fixture, orientation);
+        let recipe = Recipe::new(
+            "edge crop",
+            vec![Operation::Crop {
+                x: 37,
+                y: 91,
+                width: 40,
+                height: 30,
+            }],
+        );
+        let result = process_bytes(&oriented, &recipe, EncodeOptions::default());
+        if matches!(orientation, 5 | 7) {
+            assert!(
+                result.is_ok(),
+                "orientation {orientation}: {:?}",
+                result.err()
+            );
+        }
+        let bad = Recipe::new(
+            "overflow",
+            vec![Operation::Crop {
+                x: 38,
+                y: 91,
+                width: 40,
+                height: 30,
+            }],
+        );
+        let bad_result = process_bytes(&oriented, &bad, EncodeOptions::default());
+        if matches!(orientation, 5 | 7) {
+            assert!(bad_result.is_err(), "orientation {orientation}");
+        }
     }
 }
 

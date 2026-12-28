@@ -1123,8 +1123,10 @@
     // Save .json and Copy keep using the applied recipe. When the editor holds
     // other text, a separate control saves that text verbatim as plain text.
     els.saveRecipeFileBtn.addEventListener("click", () => {
-      const filename = fitDownloadName(state.sourceName, "-recipe.json", 252);
-      downloadJson(state.recipe, filename);
+      const json = JSON.stringify(state.recipe, null, 2);
+      const filename = recipeDownloadName(state.sourceName, json);
+      requestDownload(new Blob([json], { type: "application/json" }), filename);
+      showDownloadRequest(filename);
       logActivity(message("Download requested for {0}", filename));
     });
 
@@ -2457,6 +2459,34 @@
   const nameEncoder = new TextEncoder();
   let nameSegmenter;
 
+  // Keep only fixed-size fingerprints and ordinals for this page. The
+  // applied JSON can be large, and unsaved editor text never participates.
+  const recipeNames = new Map();
+  function recipeDownloadName(stem, json) {
+    const first = fitDownloadName(stem, "-recipe.json", 252);
+    const key = nameKey(first);
+    if (!recipeNames.has(key)) recipeNames.set(key, new Map());
+    const versions = recipeNames.get(key);
+    const digest = nameDigest(json);
+    if (!versions.has(digest)) versions.set(digest, versions.size + 1);
+    const number = versions.get(digest);
+    return number === 1 ? first : fitDownloadName(stem, `-recipe-${number}.json`, 252);
+  }
+
+  function nameDigest(text) {
+    // Compute FNV-1a in two 32-bit words. The prime is 2^40 + 435,
+    // so both intermediate products fit exactly in a JavaScript number.
+    let high = 0xcbf29ce4;
+    let low = 0x84222325;
+    for (const byte of nameEncoder.encode(text)) {
+      low = (low ^ byte) >>> 0;
+      const product = low * 435;
+      high = (high * 435 + low * 256 + Math.floor(product / 0x100000000)) >>> 0;
+      low = product >>> 0;
+    }
+    return high.toString(16).padStart(8, "0") + low.toString(16).padStart(8, "0");
+  }
+
   function imageDownloadName(stem, suffix, ext, prefix = "") {
     // Firefox can truncate names beyond 252 bytes (250 for WebP).
     // Reserve the ASCII ending first and keep whole user-visible characters.
@@ -2470,17 +2500,7 @@
 
     // A 64-bit FNV-1a digest of the full stem distinguishes names whose
     // only difference would be omitted, even when exported independently.
-    // Compute FNV-1a in two 32-bit words. The prime is 2^40 + 435,
-    // so both intermediate products fit exactly in a JavaScript number.
-    let high = 0xcbf29ce4;
-    let low = 0x84222325;
-    for (const byte of encoder.encode(nameKey(stem))) {
-      low = (low ^ byte) >>> 0;
-      const product = low * 435;
-      high = (high * 435 + low * 256 + Math.floor(product / 0x100000000)) >>> 0;
-      low = product >>> 0;
-    }
-    const marker = `…${high.toString(16).padStart(8, "0")}${low.toString(16).padStart(8, "0")}…`;
+    const marker = `…${nameDigest(nameKey(stem))}…`;
     let remaining = budget - encoder.encode(marker).length;
     // Printable ASCII and unified ideographs each form a separate grapheme
     // in isolation. Keep the full segmenter for combining marks and emoji.

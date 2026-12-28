@@ -6300,6 +6300,87 @@ async function checkCropFallback(browser, url, binary) {
   }
 }
 
+// Keep the recipe suffix and distinguish independently downloaded sources
+// even when the browser would truncate the differing part of the name.
+async function checkRecipeDownloadNames(browser, url, binary) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-recipe-names-"));
+  const touch = browser.browserType().name() === "webkit";
+  const context = await browser.newContext({hasTouch: touch, locale: "zh-CN", viewport: {width: 320, height: 844}});
+  const page = await context.newPage();
+  const activate = selector => touch ? page.tap(selector) : page.click(selector);
+  await runWithCleanup(async () => {
+    await page.goto(url);
+    const sample = path.join(dir, "sample.png");
+    execFileSync(binary, ["sample", "--width", "96", "--height", "64", "-o", sample]);
+    const original = fs.readFileSync(sample);
+    const preview = async action => {
+      const response = page.waitForResponse("**/api/process", {timeout: 10000});
+      await action();
+      const {image_base64} = await (await response).json();
+      await page.waitForFunction(src => document.querySelector("#afterImg").src.endsWith(src), image_base64);
+      return Buffer.from(image_base64, "base64");
+    };
+    const cluster = "x\u0301";
+    const stems = [
+      "photo.v1", "林".repeat(80), "林".repeat(80) + "a",
+      "林".repeat(82) + "雁", "林".repeat(82) + "雀",
+      ...["雁", "雀"].map(c => cluster.repeat(41) + c + cluster.repeat(41)),
+    ];
+    const files = [];
+    for (const [i, stem] of stems.entries()) {
+      const source = path.join(dir, stem + ".png");
+      fs.writeFileSync(source, original, {flag: "wx"});
+      await preview(() => page.setInputFiles("#fileInput", source));
+      await activate('[data-tab="history"]');
+      const recipe = {
+        version: 1, name: "测试" + i, strip_metadata: true,
+        operations: [i % 2 ? {op: "exposure", stops: 1.15} : {op: "grayscale"}],
+      };
+      await page.fill("#recipeJsonArea", JSON.stringify(recipe));
+      const pixels = await preview(() => activate("#applyJsonBtn"));
+      const applied = await page.inputValue("#recipeJsonArea");
+      assert.equal(JSON.parse(applied).name, recipe.name);
+      const pending = page.waitForEvent("download", {timeout: 10000});
+      await activate("#saveRecipeFileBtn");
+      const download = await pending;
+      const name = download.suggestedFilename();
+      const file = path.join(dir, i + ".json");
+      await download.saveAs(file);
+      const bytes = fs.readFileSync(file);
+      assert.deepEqual(bytes, Buffer.from(applied));
+      assert.ok(Buffer.byteLength(name) <= 252);
+      if (Buffer.byteLength(stem) <= 240) {
+        assert.equal(name, stem + "-recipe.json");
+      } else {
+        const [, head, digest, tail] = name.match(/^(.+)…([a-f0-9]{16})…(.+)-recipe\.json$/u);
+        assert.ok(stem.startsWith(head) && stem.endsWith(tail));
+        if (stem.startsWith(cluster)) {
+          assert.equal(head, cluster.repeat(36));
+          assert.equal(tail, cluster.repeat(36));
+        }
+        assert.ok(!files.some(item => item.digest === digest));
+        files.push({name, bytes, digest, pixels});
+      }
+      assert.ok((await page.textContent("#toast")).includes(name));
+      assert.ok((await page.locator("#activityLog li").first().textContent()).includes(name));
+      const output = path.join(dir, i + ".png");
+      execFileSync(binary, ["apply", "-i", source, "-o", output, "-r", file]);
+      assert.deepEqual(fs.readFileSync(output), pixels);
+      assert.deepEqual(fs.readFileSync(source), original);
+    }
+    for (const order of [files, files.slice().reverse()]) {
+      const folder = fs.mkdtempSync(path.join(dir, "order-"));
+      for (const {name, bytes} of order) fs.writeFileSync(path.join(folder, name), bytes, {flag: "wx"});
+      for (const {name, bytes} of order) assert.deepEqual(fs.readFileSync(path.join(folder, name)), bytes);
+    }
+    assert.notDeepEqual(files[1].pixels, files[2].pixels);
+    console.log("Recipe download names passed", stems.length, "sources in both orders");
+  }, [
+    ["recipe names context.close", () => context.close()],
+    ["recipe names removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
+}
+
 async function checkRecipeFiles(browser, url, binary) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-import-"));
   const sample = (name, width, height) => {
@@ -6937,6 +7018,7 @@ async function main() {
     await checkSuggestionMode(browser, url);
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);
+    await checkRecipeDownloadNames(browser, url, binary);
     await checkBatchDownloadNames(browser, url);
     await checkNumberedBatchDownloads(browser, url);
     if (engine === "webkit") await checkEditorTextSave(browser, url, binary, "zh-CN", "dark", 320);

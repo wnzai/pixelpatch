@@ -2817,8 +2817,9 @@
     if (data.contact_sheet_base64) {
       packDownloadButton("downloadPackSheetBtn", "Contact Sheet", "btn-secondary", button => {
         const filename = `${state.sourceName}-export-pack-sheet.png`;
-        downloadBase64(data.contact_sheet_base64, "image/png", filename, button);
-        showDownloadRequest(filename, data, button);
+        downloadBase64(data.contact_sheet_base64, "image/png", filename, button,
+          () => currentPack(pack) && pack.data === data,
+          ok => { if (ok) showDownloadRequest(filename, data, button); });
       });
     }
     applyAuditPill(els.packAuditStatus, audit.overall_status);
@@ -2857,8 +2858,9 @@
       const button = tile.querySelector("button");
       button.addEventListener("click", () => {
         if (tile.isConnected && currentPack(pack)) {
-          downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button);
-          showDownloadRequest(v.summary.filename, data, button);
+          downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button,
+            () => tile.isConnected && currentPack(pack),
+            ok => { if (ok) showDownloadRequest(v.summary.filename, data, button); });
         }
       });
       els.packVariantList.appendChild(tile);
@@ -3143,9 +3145,9 @@
       recordBatchRequest("audit");
     });
     bind("downloadBatchSheetBtn", button => {
-      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet, button);
-      recordBatchRequest("sheet");
-      showDownloadRequest(names.sheet, batch, button);
+      downloadBase64(data.contact_sheet_base64, "image/png", names.sheet, button,
+        () => batch.result === data,
+        ok => { if (ok) { recordBatchRequest("sheet"); showDownloadRequest(names.sheet, batch, button); } });
     });
   }
 
@@ -3700,9 +3702,9 @@
         button.addEventListener("click", () => {
           if (batch.result !== data || !button.isConnected || !plan.names) return;
           const filename = plan.names[position - 1];
-          downloadBase64(item.image_base64, item.mime_type, filename, button);
-          if (button.dataset.oversized !== undefined) recordBatchRequest(idx);
-          showDownloadRequest(filename, batch, button);
+          downloadBase64(item.image_base64, item.mime_type, filename, button,
+            () => batch.result === data && button.isConnected,
+            ok => { if (ok) { if (button.dataset.oversized !== undefined) recordBatchRequest(idx); showDownloadRequest(filename, batch, button); } });
         });
       } else {
         tile.innerHTML = `
@@ -4041,17 +4043,43 @@
     requestDownloadHref(url, filename, trigger, () => URL.revokeObjectURL(url));
   }
 
-  function downloadBase64(b64, mime, filename, trigger) {
-    // Decoding a large image just to create a Blob blocks the click task and
-    // duplicates the payload. A data URL keeps the user activation synchronous.
+  function decodeBase64Async(b64, mime, filename, trigger, valid, complete) {
+    if (trigger.hasAttribute("aria-busy")) return;
+    trigger.setAttribute("aria-busy", "true");
+    trigger.setAttribute("aria-disabled", "true");
+    let offset = 0;
+    const chunks = [];
+    const step = () => {
+      if (!valid()) { trigger.removeAttribute("aria-busy"); trigger.removeAttribute("aria-disabled"); return; }
+      const end = Math.min(b64.length, offset + 512 * 1024);
+      const bin = atob(b64.slice(offset, end));
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      chunks.push(bytes);
+      offset = end;
+      if (offset < b64.length) setTimeout(step, 0);
+      else {
+        trigger.removeAttribute("aria-busy");
+        trigger.removeAttribute("aria-disabled");
+        try { requestDownload(new Blob(chunks, {type: mime}), filename, trigger); complete(true); }
+        catch { complete(false); }
+      }
+    };
+    setTimeout(step, 0);
+  }
+
+  function downloadBase64(b64, mime, filename, trigger, valid = () => trigger?.isConnected !== false,
+    complete = () => {}) {
     if (b64.length > 2 * 1024 * 1024) {
-      requestDownloadHref(`data:${mime};base64,${b64}`, filename, trigger);
+      decodeBase64Async(b64, mime, filename, trigger, valid, complete);
       return;
     }
+    if (!valid()) return;
     const bin = atob(b64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
     requestDownload(new Blob([bytes], { type: mime }), filename, trigger);
+    complete(true);
   }
 
   function escapeHtml(str) {

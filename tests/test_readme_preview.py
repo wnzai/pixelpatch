@@ -58,6 +58,15 @@ class PreviewRevision(unittest.TestCase):
                 for guide in self.guides:
                     self.assertTrue(any(guide in e and "verified preview" in e for e in errors), errors)
 
+    def test_local_only_example_rejects_installed_binary_and_missing_check(self):
+        binary = '"$next/target/release/pixelpatch"'
+        for guide in self.guides:
+            for before, after in [(binary, "pixelpatch"), (f"{binary} suggest --help", "pixelpatch suggest --help")]:
+                with self.subTest(guide=guide, before=before):
+                    errors = self.check({}, {guide: (before, after)})
+                    self.assertIn(f"[{guide}] expected an isolated main build and local-only capability check", errors)
+                    self.assertIn("README local-only commands must match across languages", errors)
+
     def test_either_guide_drifting_is_rejected(self):
         for guide in self.guides:
             with self.subTest(guide=guide):

@@ -156,9 +156,17 @@ In **Local Multi-File Batch**, select the generated `$work/input/a/cover.png` an
 
 ### Local rules for one suggestion
 
-Only a current `main` build supports `--local-only`. The `v0.5.1` release and the pinned preview above lack this flag. Check `pixelpatch suggest --help` on the binary you intend to run.
+Only a current `main` build supports `--local-only`. The `v0.5.1` release and the pinned preview above lack this flag. Run the block below from any directory, including the pinned checkout. It builds in a separate temporary directory and checks the new binary before running the example. Your installed binary and pinned checkout stay intact.
 
-`pixelpatch suggest "brighten" --local-only --json` uses local rules for this call alone, even when `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL` or `PIXELPATCH_AI_KEY` is set. You can also pass the text with `--prompt`. Combining `--local-only` with `--ai-url`, `--ai-model` or `--ai-key` stops the command before any request or file write. Later calls without the flag use the usual configuration.
+```sh
+next=$(mktemp -d) &&
+git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+"$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
+"$next/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
+This call ignores `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL` and `PIXELPATCH_AI_KEY`. You can also pass the text with `--prompt`. Combining `--local-only` with `--ai-url`, `--ai-model` or `--ai-key` stops the command before any request or file write. Later calls without the flag use the usual configuration. `apply --prompt` always uses local rules. The Studio switch affects only the current page.
 
 ### Verify existing exports
 

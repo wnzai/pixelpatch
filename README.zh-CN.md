@@ -156,9 +156,17 @@ grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
 
 ### 单次建议仅用本地规则
 
-只有当前 `main` 构建支持 `--local-only`。正式版 `v0.5.1` 和上方固定预览均无此选项。请用准备运行的程序执行 `pixelpatch suggest --help` 核对。
+只有当前 `main` 构建支持 `--local-only`。正式版 `v0.5.1` 和上方固定预览均无此选项。可从任意目录执行以下命令，包括固定预览目录。命令会在新的临时目录构建并检查该程序，再运行示例，保留原安装和固定预览。
 
-`pixelpatch suggest "提亮" --local-only --json` 仅在本次调用中使用本地规则，忽略环境变量 `PIXELPATCH_AI_URL`、`PIXELPATCH_AI_MODEL` 和 `PIXELPATCH_AI_KEY`。也可用 `--prompt` 传入提示词。若同时传入 `--ai-url`、`--ai-model` 或 `--ai-key`，命令会在发起请求或写入文件前退出。后续调用省略该选项即可沿用原配置。
+```sh
+next=$(mktemp -d) &&
+git clone --depth 1 --branch main https://github.com/wnzai/pixelpatch.git "$next/source" &&
+cargo build --release --locked --manifest-path "$next/source/Cargo.toml" --target-dir "$next/target" &&
+"$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
+"$next/target/release/pixelpatch" suggest "提亮" --local-only --json
+```
+
+本次调用忽略环境变量 `PIXELPATCH_AI_URL`、`PIXELPATCH_AI_MODEL` 和 `PIXELPATCH_AI_KEY`。也可用 `--prompt` 传入提示词。若同时传入 `--ai-url`、`--ai-model` 或 `--ai-key`，命令会在发起请求或写入文件前退出。后续调用省略该选项即可沿用原配置。`apply --prompt` 始终使用本地规则。工作台开关仅作用于当前页面。
 
 ### 核验已有输出
 

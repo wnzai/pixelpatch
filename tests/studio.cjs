@@ -3450,13 +3450,14 @@ async function checkAsyncBase64Lifecycle(browser, url) {
     await el("studioLanguageBtn").click();
     await page.waitForTimeout(100);
     assert.ok((await page.evaluate(() => window.links.length)) <= 1);
+    const redrawn = el("batchItemList").locator("button").first();
     await page.context().setOffline(false);
     await page.evaluate(() => { window.atob = () => { throw new Error("injected decode failure"); }; });
-    await button.click();
+    await redrawn.click();
     await page.waitForFunction(() => document.querySelector("#toast:not(.hidden)")?.textContent.includes("failed"));
-    assert.equal(await button.getAttribute("aria-busy"), null);
+    assert.equal(await redrawn.getAttribute("aria-busy"), null);
     await page.evaluate(() => { window.atob = window._atob; });
-    await button.click();
+    await redrawn.click();
     await page.waitForFunction(() => window.links.length === 1, null, {timeout: 10000});
     console.log("Async Base64 lifecycle, language redraw, cancellation, retry and failure recovery passed");
   } finally { await page.close(); }

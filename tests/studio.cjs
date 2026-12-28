@@ -926,6 +926,176 @@ async function checkSuggestionValidity(browser, url) {
   }
 }
 
+// The editor text can differ from the applied recipe. Save .json and Copy keep
+// using the applied recipe; a separate control saves the editor text verbatim.
+async function checkEditorTextSave(browser, url, binary, locale, theme, width) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-editor-text-"));
+  const touch = browser.browserType().name() === "webkit";
+  const context = await browser.newContext({locale, viewport: {width, height: 844}, acceptDownloads: true, hasTouch: touch});
+  await context.addInitScript(() => {
+    let copied;
+    Object.defineProperty(navigator, "clipboard", {value: {
+      writeText: async text => { copied = text; },
+      readText: async () => copied,
+    }});
+  });
+  const page = await context.newPage();
+  const activate = target => touch ? target.tap() : target.click();
+  const el = id => page.locator("#" + id);
+  const editor = el("recipeJsonArea");
+  const note = el("editorDiffers");
+  const save = el("saveEditorTextBtn");
+  const zh = locale === "zh-CN";
+  await runWithCleanup(async () => {
+    const requests = [];
+    page.on("request", request => { if (request.url().includes("/api/")) requests.push(request.url()); });
+    await page.goto(url + "?theme=" + theme);
+    const source = path.join(dir, "source.png");
+    execFileSync(binary, ["sample", "--width", "96", "--height", "64", "-o", source]);
+    const input = fs.readFileSync(source);
+    await el("fileInput").setInputFiles(source);
+    await page.waitForSelector("#exportBtn:enabled");
+    await activate(page.locator('[data-tab="history"]'));
+    const applied = await editor.inputValue();
+    assert.ok(await note.isHidden(), "the note is hidden while the editor matches the recipe");
+    const names = new Set();
+    let last = 0;
+    const download = async (trigger, kind) => {
+      await page.waitForTimeout(Math.max(0, last + 1000 - Date.now()));
+      const event = page.waitForEvent("download", {timeout: 10000});
+      if (kind === "key") {
+        await trigger.focus();
+        await page.keyboard.press("Enter");
+      } else {
+        await activate(trigger);
+      }
+      last = Date.now();
+      const file = await event;
+      return {name: file.suggestedFilename(), bytes: fs.readFileSync(await file.path())};
+    };
+    const gray = '{"version":1,"operations":[{"op":"grayscale"}]}';
+    const cases = [gray, '{"version":1,"operations":[{"op":"crop","x":', "{bad json", "  \n\t  ", "", "中文 草稿 🍏\r\n末尾"];
+    const before = await el("historyCounter").innerText();
+    requests.length = 0;
+    for (const [i, text] of cases.entries()) {
+      await editor.fill(text);
+      assert.ok(await note.isVisible(), `note shown for case ${i}`);
+      assert.match(await note.locator("span").innerText(), zh
+        ? /^编辑器中的文本尚未应用。「保存 \.json」和「复制」使用的是已应用的配方。$/
+        : /^Editor text is not applied\. Save \.json and Copy use the applied recipe\.$/);
+      assert.equal(await save.innerText(), zh ? "保存编辑器原文 (.txt)" : "Save editor text (.txt)");
+      // WebKit can retain CRLF. Only accept the original or its LF normalization.
+      const shown = await editor.inputValue();
+      assert.ok(shown === text || shown === text.replace(/\r\n/g, "\n"));
+      const file = await download(save, i % 2 ? "key" : "click");
+      assert.deepEqual(file.bytes, Buffer.from(shown), `case ${i} saved verbatim`);
+      assert.match(file.name, /^source-pixelpatch-editor-text-[a-f0-9]{12}-\d+\.txt$/);
+      assert.ok(!names.has(file.name), "each save gets its own name");
+      names.add(file.name);
+      fs.writeFileSync(path.join(dir, file.name), file.bytes, {flag: "wx"});
+      assert.equal(await editor.inputValue(), shown, "saving does not change the editor");
+    }
+    // Save .json and Copy still use the applied recipe, under the recipe name.
+    await editor.fill(gray);
+    const json = await download(el("saveRecipeFileBtn"), "click");
+    assert.equal(json.name, "source-recipe.json");
+    assert.ok(!names.has(json.name));
+    assert.deepEqual(JSON.parse(json.bytes.toString("utf8")), JSON.parse(applied));
+    await activate(el("copyJsonBtn"));
+    const copied = await page.evaluate(() => navigator.clipboard.readText());
+    assert.deepEqual(JSON.parse(copied), JSON.parse(applied), "Copy uses the applied recipe");
+    // Nothing was applied, uploaded or stored.
+    assert.equal(await el("historyCounter").innerText(), before);
+    assert.ok(!requests.some(r => r.includes("/api/recipe/validate") || r.includes("/api/process")), "saving never validates or processes");
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    // Language switch keeps the note and translates it.
+    await activate(el("studioLanguageBtn"));
+    assert.match(await note.locator("span").innerText(), zh ? /^Editor text is not applied/ : /^编辑器中的文本尚未应用/);
+    await activate(el("studioLanguageBtn"));
+    // IME composition: an unconfirmed candidate is not saved.
+    await editor.fill('{"name":"');
+    await editor.evaluate(node => {
+      node.dispatchEvent(new CompositionEvent("compositionstart", {data: ""}));
+      node.value += "zhong";
+      node.dispatchEvent(new InputEvent("input", {isComposing: true, data: "zhong"}));
+    });
+    const composingSave = await download(save, "click");
+    assert.equal(composingSave.bytes.toString("utf8"), '{"name":"', "an unconfirmed IME candidate is not saved");
+    // Leaving the editor discarded the candidate; a confirmed one is saved.
+    assert.equal(await editor.inputValue(), '{"name":"');
+    await editor.evaluate(node => {
+      node.focus();
+      node.dispatchEvent(new CompositionEvent("compositionstart", {data: ""}));
+      node.value += "zhong";
+      node.value = node.value.replace("zhong", "中");
+      node.dispatchEvent(new CompositionEvent("compositionend", {data: "中"}));
+      node.dispatchEvent(new InputEvent("input", {data: "中"}));
+    });
+    assert.equal((await download(save, "click")).bytes.toString("utf8"), '{"name":"中');
+    // Applying the text, restoring a draft and adjusting all update the note.
+    await editor.fill(gray);
+    await activate(el("applyJsonBtn"));
+    await page.waitForFunction(() => document.querySelector("#editorDiffers").classList.contains("hidden"));
+    await editor.fill("{after apply");
+    assert.ok(await note.isVisible());
+    await activate(page.locator('[data-tab="adjust"]'));
+    await activate(el("ctrlGrayscale"));
+    assert.ok(!await el("ctrlGrayscale").isChecked());
+    await page.waitForFunction(() => document.querySelector("#editorDiffers").classList.contains("hidden"));
+    await activate(page.locator('[data-tab="history"]'));
+    const drafts = el("savedDrafts").locator("button");
+    const titles = await drafts.evaluateAll(nodes => nodes.map(node => node.title));
+    await activate(drafts.nth(titles.indexOf("{after apply")));
+    assert.ok(await note.isVisible(), "a restored draft shows the note");
+    // Restoring an earlier draft that differs from the applied recipe keeps the
+    // save control, and saving it preserves its exact text.
+    const restoredSave = await download(save, "click");
+    assert.equal(restoredSave.bytes.toString("utf8"), "{after apply");
+    // Layout: no overflow and the save control fits.
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    const box = await save.boundingBox();
+    assert.ok(box.x >= 0 && box.x + box.width <= width && box.height >= 44);
+    // Exported image still matches the CLI, and the input is unchanged.
+    const recipeFile = path.join(dir, "recipe.json");
+    await activate(page.locator('[data-tab="adjust"]'));
+    await activate(el("ctrlGrayscale"));
+    assert.ok(await el("ctrlGrayscale").isChecked());
+    await page.waitForFunction(() => document.querySelector("#editorDiffers").classList.contains("hidden"));
+    fs.writeFileSync(recipeFile, await editor.inputValue());
+    const cliFile = path.join(dir, "cli.png");
+    execFileSync(binary, ["apply", "-i", source, "-o", cliFile, "-r", recipeFile]);
+    const expected = fs.readFileSync(cliFile);
+    await page.waitForFunction(b64 => document.querySelector("#afterImg").src === "data:image/png;base64," + b64
+      && !document.querySelector("#exportBtn").disabled, expected.toString("base64"), {timeout: 10000});
+    const exported = await download(el("exportBtn"), "click");
+    assert.deepEqual(exported.bytes, expected, "export matches the CLI");
+    assert.deepEqual(fs.readFileSync(source), input, "the input is unchanged");
+    // A long Chinese source name is shortened within the byte limit, keeping
+    // the .txt ending and a unique suffix.
+    // Pass the name in memory: it is longer than many file systems allow.
+    await el("fileInput").setInputFiles({name: "海岸".repeat(60) + "末尾.png", mimeType: "image/png", buffer: input});
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent.startsWith("96×64"));
+    await activate(page.locator('[data-tab="history"]'));
+    const longText = "长名 " + "草".repeat(20);
+    const longFiles = [];
+    for (let i = 0; i < 2; i++) {
+      await editor.fill(longText + i);
+      const file = await download(save, "click");
+      assert.equal(file.bytes.toString("utf8"), longText + i);
+      assert.ok(Buffer.byteLength(file.name) <= 252, `${Buffer.byteLength(file.name)} bytes`);
+      assert.match(file.name, /-pixelpatch-editor-text-[a-f0-9]{12}-\d+\.txt$/);
+      assert.match(file.name, /^海岸/);
+      longFiles.push(file.name);
+      fs.writeFileSync(path.join(dir, file.name), file.bytes, {flag: "wx"});
+    }
+    assert.notEqual(longFiles[0], longFiles[1]);
+    console.log("Editor text save", locale, theme, width, "passed;", names.size + longFiles.length, "text files");
+  }, [
+    ["checkEditorTextSave context.close", () => context.close()],
+    ["checkEditorTextSave removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
+}
+
 // Hand-edited JSON survives every editor overwrite as a numbered in-memory
 // draft, without tab storage and without adding drafts for unchanged syncs.
 async function checkEditorDraftsBeforeSync(browser, url, binary, locale, theme, width) {
@@ -6769,6 +6939,7 @@ async function main() {
     await checkRecipeFiles(browser, url, binary);
     await checkBatchDownloadNames(browser, url);
     await checkNumberedBatchDownloads(browser, url);
+    if (engine === "webkit") await checkEditorTextSave(browser, url, binary, "zh-CN", "dark", 320);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);
@@ -6780,6 +6951,7 @@ async function main() {
       await checkTabDraftFailures(browser, url, locale);
       await checkSourceChange(browser, url, binary, locale);
       await checkEditorDraftsBeforeSync(browser, url, binary, locale, locale === "zh-CN" ? "dark" : "light", 365);
+      await checkEditorTextSave(browser, url, binary, locale, locale === "zh-CN" ? "dark" : "light", 320);
       await checkCrop(browser, url, binary, locale);
     }
   }, [

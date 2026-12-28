@@ -162,6 +162,8 @@ const zh = {
   "Could not clear the draft. Saving is off. Try clearing it again.": "无法清除草稿，保存已关闭。请重试清除。",
   "Load .json": "加载 .json",
   "Save .json": "保存 .json",
+  "Editor text is not applied. Save .json and Copy use the applied recipe.": "编辑器中的文本尚未应用。「保存 .json」和「复制」使用的是已应用的配方。",
+  "Save editor text (.txt)": "保存编辑器原文 (.txt)",
   "Copy": "复制",
   "Validate & Apply JSON": "校验并应用 JSON",
   "Before / After Metrics": "前后对比指标",

@@ -2604,6 +2604,141 @@ async function checkNumberedBatchDownloads(browser, url) {
   }
 }
 
+async function checkBatchRetry(browser, url) {
+  const page = await browser.newPage({locale: "en-US", hasTouch: true, viewport: {width: 320, height: 844}});
+  const el = id => page.locator("#" + id);
+  const queue = el("batchQueueInfo");
+  const run = el("runWebBatchBtn");
+  const failures = queue.locator(".queue-failures");
+  const row = position => queue.locator("li").nth((position - 1) % 24);
+  const requests = [];
+  page.on("request", request => {
+    if (request.url().endsWith("/api/batch")) requests.push(request);
+  });
+  try {
+    const image = async width => {
+      const data = await page.evaluate(width => {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = 80;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = width === 96 ? "red" : "blue";
+        ctx.fillRect(0, 0, width, 80);
+        return canvas.toDataURL().split(",")[1];
+      }, width);
+      return {name: "same.png", mimeType: "image/png", buffer: Buffer.from(data, "base64")};
+    };
+    const good = await image(96);
+    const small = await image(80);
+    const bad = {...good, buffer: Buffer.from("bad")};
+    const surface = name => page.locator('[data-surface="' + name + '"]').click();
+    const apply = async width => {
+      await surface("single");
+      await page.locator('[data-tab="history"]').click();
+      await el("recipeJsonArea").fill(JSON.stringify({version: 1, strip_metadata: true,
+        operations: [{op: "crop", x: 8, y: 8, width, height: 64}]}));
+      await el("applyJsonBtn").click();
+      await page.waitForFunction(w => document.querySelector("#metricDims").innerText.includes(w + "×64"), width);
+      await surface("batch");
+    };
+    const submit = async count => {
+      const before = requests.length;
+      const response = page.waitForResponse("**/api/batch");
+      await run.press("Enter");
+      const data = await (await response).json();
+      await el("batchResults").waitFor();
+      assert.equal(requests.length, before + 1);
+      assert.equal(data.items.length, count);
+      return data;
+    };
+    const download = async (button, name) => {
+      const event = page.waitForEvent("download");
+      await button.click();
+      const file = await event;
+      assert.equal(file.suggestedFilename(), name);
+      return fs.readFileSync(await file.path());
+    };
+    await page.goto(url + "?theme=dark");
+    await el("fileInput").setInputFiles(good);
+    await el("exportBtn").waitFor();
+    await page.waitForSelector("#exportBtn:enabled");
+    await el("exportFormat").selectOption("png");
+    await apply(88);
+    await el("auditProfileSelect").selectOption("strict");
+    await el("batchFilesInput").setInputFiles([good, small, bad, ...Array(22).fill(good)]);
+    const first = await submit(24);
+    assert.equal(first.failed, 2);
+    assert.equal(first.items[0].ok, true);
+    assert.equal(first.audit.items[0].status, "fail");
+    await queue.locator(".queue-advance").click();
+    await submit(1);
+    await download(el("downloadBatchZipBtn"), "pixelpatch-batch-run-2.zip");
+    await failures.tap();
+    assert.match(await row(2).innerText(), /Processing failed.*crop/is);
+    assert.equal(await row(1).locator(".queue-retry").count(), 0);
+    assert.equal(await row(2).locator(".queue-retry").count(), 1);
+    const old = await el("downloadBatchZipBtn").elementHandle();
+    await row(2).locator(".queue-retry").press("Enter");
+    assert.equal(requests.length, 2);
+    assert.ok(await el("batchResults").isHidden());
+    assert.ok(await run.evaluate(button => button === document.activeElement));
+    await old.evaluate(button => button.click());
+    assert.ok(await el("toast").isHidden());
+    await page.context().setOffline(true);
+    await run.click();
+    await el("batchSummary").locator(".batch-warning").waitFor();
+    await page.context().setOffline(false);
+    assert.equal((await submit(1)).failed, 1);
+    await apply(72);
+    const corrected = await submit(1);
+    assert.equal(corrected.items[0].report.after.width, 72);
+    assert.match(await el("batchItemList").innerText(), /^#2 /);
+    assert.deepEqual(await download(el("batchItemList").locator("button"), "#2-same-pixelpatch.png"),
+      Buffer.from(corrected.items[0].image_base64, "base64"));
+    const report = await download(el("downloadBatchAuditBtn"), "pixelpatch-batch-audit-run-4.json");
+    assert.deepEqual(JSON.parse(report), corrected.audit);
+    await failures.tap();
+    assert.match(await row(3).innerText(), /Processing failed/);
+    assert.equal(await row(2).locator(".queue-retry").count(), 0);
+    await row(3).locator(".queue-retry").tap();
+    assert.equal((await submit(1)).failed, 1);
+    assert.ok(await el("downloadBatchZipBtn").isDisabled());
+    await failures.tap();
+    assert.match(await row(3).innerText(), /Processing failed|In results/);
+    await surface("single");
+    const draft = '{"unfinished": ';
+    await el("recipeJsonArea").fill(draft);
+    await el("fileInput").setInputFiles(await image(72));
+    await el("errorBanner").waitFor();
+    await surface("batch");
+    const before = requests.length;
+    await run.press("Enter");
+    await el("cropExportDialog").waitFor();
+    assert.match(await el("cropExportFilename").innerText(), /1 files/);
+    await page.keyboard.press("Escape");
+    assert.equal(requests.length, before);
+    assert.equal(await el("recipeJsonArea").inputValue(), draft);
+    assert.ok(await failures.isVisible());
+    await el("batchFilesInput").setInputFiles([good]);
+    assert.ok(await failures.isHidden());
+    assert.ok(await el("batchResults").isHidden());
+    await apply(60);
+    await el("batchFilesInput").setInputFiles([bad]);
+    assert.equal((await submit(1)).failed, 1);
+    await failures.tap();
+    const count = requests.length;
+    await row(1).locator(".queue-retry").tap();
+    assert.ok(await el("batchResults").isHidden());
+    assert.equal(requests.length, count);
+    const retry = await submit(1);
+    assert.equal(retry.failed, 1);
+    assert.deepEqual(JSON.parse(await download(el("downloadBatchAuditBtn"), "pixelpatch-batch-audit-run-2.json")), retry.audit);
+    console.log("Batch failed-item retries, isolation and delivery names passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkBatchResults(browser, url, binary) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 390, height: 844}});
   const errors = [];
@@ -4524,6 +4659,7 @@ async function main() {
     browser = await browserType.launch({headless: true});
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkBatchRetry(browser, url);
     await checkQueueJump(browser, url);
     await checkQueueKeyboard(browser, url);
     await checkToastFocus(browser, url);

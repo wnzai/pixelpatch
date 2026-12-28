@@ -119,6 +119,31 @@ pub fn run_batch_with_resume(
     report_path: Option<&Path>,
     resume: ResumeMode,
 ) -> Result<BatchSummary> {
+    run_batch_with_diagnostics(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        |_| {},
+    )
+}
+
+/// Report possible partial publication before staging, separately from the
+/// structured batch summary and per-item verification diagnostics.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_diagnostics(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    mut warn: impl FnMut(&Path),
+) -> Result<BatchSummary> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -201,6 +226,11 @@ pub fn run_batch_with_resume(
         }
         if let Some(report) = report_path {
             plan.output(report, "--audit-report", options.overwrite)?;
+        }
+    }
+    if !in_place {
+        for dir in plan.publishing_transactions() {
+            warn(&dir);
         }
     }
     let mut tx = plan.prepare()?;

@@ -270,6 +270,92 @@ fn recovery_advice_distinguishes_residual_transactions_and_occupied_targets() {
 }
 
 #[test]
+fn batch_warns_about_partial_publication_only_in_image_destinations() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let batch = "batch -i src -o out --brightness 0.1";
+    succeed(root, "batch -i src -o expected --brightness 0.1");
+    let expected = hashes(&root.join("expected"));
+    let source = hashes(&root.join("src"));
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    fs::copy(root.join("expected/a.png"), out.join("a.png")).unwrap();
+    fs::copy(root.join("src/b.png"), out.join("b.png")).unwrap();
+    let tx = out.join(".pixelpatch-ABC123");
+    fs::create_dir_all(tx.join("old")).unwrap();
+    fs::create_dir(tx.join("new")).unwrap();
+    fs::copy(root.join("src/a.png"), tx.join("old/a.png")).unwrap();
+    fs::copy(root.join("expected/b.png"), tx.join("new/b.png")).unwrap();
+    let marker = tx.join("pixelpatch-transaction-v1");
+    fs::write(&marker, b"preparing").unwrap();
+    let unrelated = out.join("other/.pixelpatch-ABC124");
+    fs::create_dir_all(&unrelated).unwrap();
+    fs::write(
+        unrelated.join("pixelpatch-transaction-v1"),
+        b"preparingpublishing",
+    )
+    .unwrap();
+    let clean = run(root, &format!("{batch} --json"));
+    assert!(clean.status.success() && clean.stderr.is_empty());
+    fs::write(&marker, b"preparingpublishing").unwrap();
+    let before = snapshot(root);
+    let residual = snapshot(&tx);
+    for flags in [
+        "",
+        "--json",
+        "--verify-existing --json",
+        "--overwrite --json",
+    ] {
+        let result = run(root, &format!("{batch} {flags}"));
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(
+            stderr
+                .matches("warning: possible partial publication")
+                .count(),
+            1
+        );
+        assert!(stderr.contains(".pixelpatch-ABC123"));
+        assert!(!stderr.contains(".pixelpatch-ABC124"));
+        assert!(stderr.contains("mix old and new files"));
+        assert!(stderr.contains("Skipping existing files does not verify them"));
+        assert!(stderr.contains("Wait for other writers to exit"));
+        assert!(stderr.contains("preserve all files and directories"));
+        assert!(stderr.contains("trusted copies in a new output directory"));
+        let verify = flags.contains("--verify-existing");
+        assert_eq!(result.status.code(), Some(i32::from(verify)));
+        if flags.contains("--json") {
+            let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert!(json.get("warning").is_none());
+            if verify {
+                assert_eq!(json["verified_existing"], 1);
+                assert_eq!(json["failed"], 1);
+                assert!(
+                    json["items"][1]["error"]
+                        .as_str()
+                        .unwrap()
+                        .contains("output bytes differ")
+                );
+            } else if flags.contains("--overwrite") {
+                assert_eq!(json["succeeded"], 2);
+            } else {
+                assert_eq!(json["skipped"], 2);
+                assert_eq!(json["failed"], 0);
+            }
+        }
+        if flags.contains("--overwrite") {
+            assert_eq!(hashes(&out), expected);
+        } else {
+            assert_eq!(snapshot(root), before);
+        }
+        assert_eq!(snapshot(&tx), residual);
+        assert_eq!(hashes(&root.join("src")), source);
+    }
+    let fresh = run(root, "batch -i src -o fresh --brightness 0.1 --json");
+    assert!(fresh.status.success() && fresh.stderr.is_empty());
+    assert_eq!(hashes(&root.join("fresh")), expected);
+}
+
+#[test]
 fn partial_publication_blocks_repeated_edits_and_preserves_backups() {
     for marked in [false, true] {
         let tmp = fixture();

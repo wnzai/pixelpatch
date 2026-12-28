@@ -124,6 +124,7 @@ pub struct OutputPlan {
     outputs: HashMap<PathBuf, PathBuf>,
     directories: HashMap<PathBuf, PathBuf>,
     checked_overwrites: HashSet<PathBuf>,
+    batch_destinations: HashSet<PathBuf>,
     existing: HashMap<FileId, PathBuf>,
     writes: Vec<PathBuf>,
 }
@@ -286,6 +287,9 @@ impl OutputPlan {
         if overwrite && meta.is_some() && self.checked_overwrites.insert(dir.clone()) {
             check_staging_children(&dir, false)?;
         }
+        if resume {
+            self.batch_destinations.insert(dir.clone());
+        }
         let key = key(&resolved);
         if let Some(other) = self.outputs.get(&key) {
             return Err(duplicate(path, other, label));
@@ -340,6 +344,14 @@ impl OutputPlan {
         }
         self.outputs.insert(key, path.to_owned());
         Ok(meta.is_some())
+    }
+
+    pub(crate) fn publishing_transactions(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        // Inspect only actual image destinations, once per directory and
+        // before the current batch creates any staging directories.
+        self.batch_destinations
+            .iter()
+            .flat_map(|dir| publishing_transactions(dir))
     }
 }
 
@@ -536,6 +548,22 @@ fn may_have_published(dir: &Path) -> Result<bool> {
 
 fn check_source(parent: &Path) -> Result<()> {
     check_staging_children(parent, true)
+}
+
+fn publishing_transactions(parent: &Path) -> impl Iterator<Item = PathBuf> {
+    // An advisory must not turn a skipped file or a new destination into
+    // a preflight failure. Only report validated publication markers.
+    fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.file_type().is_ok_and(|ty| ty.is_dir()))
+        .map(|entry| entry.path())
+        .filter(|dir| {
+            staging_name(dir)
+                && matches!(publishing_marker(dir), Ok(Some(true)))
+                && matches!(is_staging(dir), Ok(true))
+        })
 }
 
 fn check_staging_children(parent: &Path, processing: bool) -> Result<()> {

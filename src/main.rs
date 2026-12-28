@@ -8,7 +8,7 @@ use pixelpatch::audit::{
     find_audit_profile,
 };
 use pixelpatch::batch::{
-    BatchOptions, BatchSummary, ResumeMode, run_batch_with_resume, scan_images,
+    BatchOptions, BatchSummary, ResumeMode, run_batch_with_diagnostics, scan_images,
 };
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
@@ -773,7 +773,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let summary = run_batch_with_resume(
+    let summary = run_batch_with_diagnostics(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -793,6 +793,15 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             ResumeMode::VerifyExisting
         } else {
             ResumeMode::Skip
+        },
+        |dir| {
+            eprintln!(
+                "warning: possible partial publication in `{}`. Outputs may mix old and new files. \
+                 Skipping existing files does not verify them. Wait for other writers to exit. \
+                 If a writer failed or the transaction remains, preserve all files and directories \
+                 and recover from trusted copies in a new output directory.",
+                dir.display()
+            );
         },
     )?;
 

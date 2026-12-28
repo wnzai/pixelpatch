@@ -926,6 +926,216 @@ async function checkSuggestionValidity(browser, url) {
   }
 }
 
+// Hand-edited JSON survives every editor overwrite as a numbered in-memory
+// draft, without tab storage and without adding drafts for unchanged syncs.
+async function checkEditorDraftsBeforeSync(browser, url, binary, locale, theme, width) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-editor-drafts-"));
+  const page = await browser.newPage({locale, viewport: {width, height: 844}, acceptDownloads: true});
+  const el = id => page.locator("#" + id);
+  const editor = el("recipeJsonArea");
+  const drafts = el("savedDrafts").locator("button");
+  const zh = locale === "zh-CN";
+  await runWithCleanup(async () => {
+    const titles = () => drafts.evaluateAll(nodes => nodes.map(node => node.title));
+    const restore = async text => {
+      const index = (await titles()).indexOf(text.slice(0, 160));
+      assert.ok(index >= 0, `missing draft ${JSON.stringify(text)}`);
+      await drafts.nth(index).click();
+      assert.equal(await editor.inputValue(), text);
+    };
+    const counter = () => el("historyCounter").innerText();
+    const history = () => page.locator('[data-tab="history"]').click();
+    const requests = [];
+    page.on("request", request => { if (request.url().includes("/api/recipe/validate")) requests.push(request.postData()); });
+
+    // Empty page: Reset keeps both a half-typed and a valid unapplied recipe.
+    await page.goto(url + "?theme=" + theme);
+    await history();
+    assert.equal(await drafts.count(), 0, "loading the page adds no draft");
+    const partial = '{"name":';
+    const valid = JSON.stringify({version: 1, name: "灰色🍏", strip_metadata: true, operations: [{op: "grayscale"}]});
+    for (const [i, text] of [partial, valid].entries()) {
+      await editor.fill(text);
+      await el("resetRecipeBtn").click();
+      assert.equal(await drafts.count(), i + 1, "Reset keeps the unapplied text");
+    }
+    await restore(partial);
+    await restore(valid);
+    assert.equal(await counter(), "1/1", "a valid unapplied recipe is not applied");
+    assert.deepEqual(requests, [], "restoring never validates or applies");
+
+    // Opt-in tab drafts: text typed before restoring a stored draft is kept
+    // exactly, including empty and whitespace-only text. Stored drafts are
+    // cleared afterwards so the default (off) is unchanged.
+    for (const raw of ["", "  \n ", "  {\n"]) {
+      await editor.fill('{"old":');
+      await el("enableTabDraft").click();
+      await page.reload();
+      await history();
+      assert.equal(await drafts.count(), 0, "a reload with a stored draft adds no draft by itself");
+      await editor.fill(raw);
+      await el("restoreTabDraft").click();
+      assert.equal(await editor.inputValue(), '{"old":');
+      await restore(raw);
+      await el("clearTabDraft").click();
+      assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    }
+    // With tab drafts on, clearing the synced JSON and pressing Reset keeps
+    // the empty text as a draft, as do whitespace and partial text.
+    for (const raw of ["", "  \n", '{"draft":']) {
+      await page.reload();
+      await history();
+      await el("enableTabDraft").click();
+      const before = await drafts.count();
+      await editor.fill(raw);
+      await el("resetRecipeBtn").click();
+      assert.equal(await drafts.count(), before + 1, `Reset keeps ${JSON.stringify(raw)}`);
+      await restore(raw);
+      await el("clearTabDraft").click();
+      assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    }
+    // Tab drafts on: clear the editor, change exposure, restore the empty
+    // draft, reload, and restore the stored tab draft; it is still empty.
+    await page.reload();
+    await history();
+    await el("enableTabDraft").click();
+    await editor.fill("");
+    await page.locator('[data-tab="adjust"]').click();
+    await el("ctrlExposure").fill("0.5");
+    await page.waitForFunction(() => document.querySelector("#recipeJsonArea").value.includes('"exposure"'));
+    await history();
+    await restore("");
+    assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem("pixelpatch_studio_tab_draft"))), "");
+    await page.reload();
+    await history();
+    await el("restoreTabDraft").click();
+    assert.equal(await editor.inputValue(), "", "the stored tab draft is still the empty text");
+    await el("clearTabDraft").click();
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0);
+    // Without tab drafts, an emptied editor is kept too; an unchanged one is not.
+    await page.reload();
+    await history();
+    await editor.fill("");
+    await el("resetRecipeBtn").click();
+    assert.equal(await drafts.count(), 1, "Reset keeps an emptied editor");
+    await restore("");
+    await page.reload();
+    await history();
+    await el("resetRecipeBtn").click();
+    assert.equal(await drafts.count(), 0, "Reset on unchanged synced JSON adds no draft");
+    await page.reload();
+    await history();
+    assert.ok(await el("enableTabDraft").isVisible(), "tab drafts stay off");
+    assert.equal(await drafts.count(), 0, "an untouched empty editor adds no draft on load");
+
+    // With an image: adjustments, presets, undo, redo and a new image each keep the edit.
+    const source = path.join(dir, "source.png");
+    const replacement = path.join(dir, "replacement.png");
+    execFileSync(binary, ["sample", "--width", "96", "--height", "64", "-o", source]);
+    execFileSync(binary, ["sample", "--width", "80", "--height", "48", "-o", replacement]);
+    const inputs = [source, replacement].map(file => fs.readFileSync(file));
+    await el("fileInput").setInputFiles(source);
+    await page.waitForSelector("#exportBtn:enabled");
+    const startDrafts = await drafts.count();
+    const unfinished = '{"version":1,"operations":[{"op":"crop","x":123,';
+    const edits = [];
+    const edit = async (text, action, label) => {
+      await history();
+      await editor.fill(text);
+      const before = await drafts.count();
+      await action();
+      await history();
+      assert.equal(await drafts.count(), before + 1, `${label} keeps the edit`);
+      assert.notEqual(await editor.inputValue(), text, `${label} replaced the editor`);
+      edits.push(text);
+    };
+    await edit(unfinished, async () => {
+      await page.locator('[data-tab="adjust"]').click();
+      await el("ctrlGrayscale").check();
+      await page.waitForFunction(() => document.querySelector("#historyCounter").textContent === "2/2");
+    }, "an adjustment");
+    // Moving a slider repeatedly adds no further drafts.
+    await page.locator('[data-tab="adjust"]').click();
+    const slider = el("ctrlBrightness");
+    for (const value of ["0.05", "0.1", "0.15"]) {
+      await slider.fill(value);
+      await page.waitForFunction(v => JSON.parse(document.querySelector("#recipeJsonArea").value).operations
+        .some(op => op.op === "brightness" && op.delta === Number(v)), value);
+    }
+    await history();
+    assert.equal(await drafts.count(), startDrafts + 1, "slider moves and automatic syncs add no drafts");
+    await edit("  \n\t", async () => el("undoBtn").click(), "undo");
+    await edit('{"version":1,"operations":[]}', async () => el("redoBtn").click(), "redo");
+    await edit('{"version":1,"name":"pending",', async () => {
+      await page.locator('[data-tab="presets"]').click();
+      await page.locator(".preset-item").first().click();
+      await page.waitForFunction(() => document.querySelector(".preset-item.active"));
+    }, "a preset");
+    // A compatible new image does not touch the editor, so the edit stays in place.
+    const kept = '{"version":1,"name":"before new image",';
+    await history();
+    await editor.fill(kept);
+    const beforeImage = await drafts.count();
+    await el("fileInput").setInputFiles(replacement);
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent.startsWith("80×48"));
+    await history();
+    assert.equal(await editor.inputValue(), kept, "a new image keeps the edit in the editor");
+    assert.equal(await drafts.count(), beforeImage);
+    edits.push(kept);
+    // The next overwrite after the new image still keeps it.
+    await page.locator('[data-tab="adjust"]').click();
+    await el("ctrlGrayscale").check();
+    await page.waitForFunction(() => document.querySelector("#ctrlGrayscale").checked);
+    await history();
+    assert.equal(await drafts.count(), beforeImage + 1);
+    // Restoring, then editing again, keeps both the restored text and the new edit.
+    await restore(edits[0]);
+    await editor.fill(edits[0] + "继续");
+    await page.locator('[data-tab="adjust"]').click();
+    await el("ctrlGrayscale").uncheck();
+    await page.waitForFunction(() => !document.querySelector("#ctrlGrayscale").checked);
+    await history();
+    for (const text of [...edits, edits[0] + "继续"]) await restore(text);
+    // A successful Apply does not add a draft for the applied text.
+    const applied = JSON.stringify({version: 1, strip_metadata: true, operations: [{op: "crop", x: 8, y: 4, width: 40, height: 24}]});
+    await editor.fill(applied);
+    const beforeApply = await drafts.count();
+    await el("applyJsonBtn").click();
+    await page.waitForFunction(() => document.querySelector("#metricDims").textContent.endsWith("40×24"));
+    await page.locator('[data-tab="adjust"]').click();
+    await el("ctrlGrayscale").check();
+    // Recipes with a pixel crop sync to the editor after processing finishes.
+    await page.waitForFunction(() => JSON.parse(document.querySelector("#recipeJsonArea").value).operations
+      .some(op => op.op === "grayscale"));
+    await history();
+    assert.equal(await drafts.count(), beforeApply, "applied text is not kept as a draft");
+    // Bilingual labels and the activity note.
+    assert.match(await drafts.first().innerText(), zh ? /^恢复草稿 1$/ : /^Restore draft 1$/);
+    assert.match(await el("activityLog").innerText(), zh ? /未应用的 JSON 已保留为「恢复草稿 \d+」/ : /Kept your unapplied JSON as Restore draft \d+/);
+    // Exported bytes match the CLI for the committed recipe; drafts were never stored or applied.
+    const recipeFile = path.join(dir, "recipe.json");
+    fs.writeFileSync(recipeFile, await editor.inputValue());
+    const cliFile = path.join(dir, "cli.png");
+    execFileSync(binary, ["apply", "-i", replacement, "-o", cliFile, "-r", recipeFile]);
+    await el("exportFormat").selectOption("png");
+    // Wait for the preview of the committed recipe before comparing bytes.
+    const expected = fs.readFileSync(cliFile);
+    await page.waitForFunction(b64 => document.querySelector("#afterImg").src === "data:image/png;base64," + b64
+      && !document.querySelector("#exportBtn").disabled, expected.toString("base64"), {timeout: 10000});
+    const download = page.waitForEvent("download");
+    await el("exportBtn").click();
+    assert.deepEqual(fs.readFileSync(await (await download).path()), expected, "export matches the CLI");
+    assert.equal(await page.evaluate(() => sessionStorage.length), 0, "tab storage stays off");
+    assert.ok(await el("enableTabDraft").isVisible());
+    assert.ok(requests.every(body => !edits.includes(body)), "drafts are never validated or applied automatically");
+    [source, replacement].forEach((file, i) => assert.deepEqual(fs.readFileSync(file), inputs[i], "inputs stay unchanged"));
+    console.log("Editor drafts before sync", locale, theme, width, "passed;", await drafts.count(), "drafts");
+  }, [
+    ["checkEditorDraftsBeforeSync page.close", () => page.close()],
+    ["checkEditorDraftsBeforeSync removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
+  ]);
+}
+
 async function checkTabDraft(browser, url, locale, theme, width) {
   const context = await browser.newContext({locale, viewport: {width, height: 844}});
   const page = await context.newPage();
@@ -6569,6 +6779,7 @@ async function main() {
       await checkTabDraft(browser, url, locale, "dark", 320);
       await checkTabDraftFailures(browser, url, locale);
       await checkSourceChange(browser, url, binary, locale);
+      await checkEditorDraftsBeforeSync(browser, url, binary, locale, locale === "zh-CN" ? "dark" : "light", 365);
       await checkCrop(browser, url, binary, locale);
     }
   }, [

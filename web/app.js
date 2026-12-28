@@ -700,7 +700,8 @@
     setQueueBusy(batch);
     setQueueBusy(standalone);
     syncControlsFromRecipe();
-    syncJson();
+    // On load, only keep text when the earlier opt-in paths asked for it.
+    syncJson(!!state.recoveryRecipe || tabDraft.enabled);
     if (tabDraft.pending !== null) els.tabDraftStatus.scrollIntoView({ block: "nearest" });
     // Without a saved choice, keep following the system setting live.
     if (systemDark.addEventListener) {
@@ -1266,6 +1267,8 @@
       cancelProcess();
       // A file replaces the editor independently of opt-in tab storage.
       if (file && !tabDraft.enabled) saveDraft();
+      // Text applied from the editor is now the recipe, not an unsaved edit.
+      if (!file) state.editorText = draft;
       commitRecipe(recipe, file ? message("Loaded: {0}", file.name) : message("Applied Custom JSON"));
       if (preview) displayPreview(preview, null);
       showToast(file ? message("Loaded recipe {0}", file.name) : message("Validated & applied JSON recipe"));
@@ -2094,11 +2097,15 @@
       : tabDraft.enabled ? "Saving the current text for reloads in this tab." : "Tab drafts are off."));
   }
 
+  // Keep hand-edited editor text before Studio replaces it. Unchanged synced
+  // text and existing drafts are skipped, so slider moves and repeated syncs
+  // do not add entries. Whitespace is kept exactly. Drafts stay in page memory.
   function saveDraft() {
     const text = composing.get(els.recipeJsonArea) ?? els.recipeJsonArea.value;
-    if (text === state.editorText || state.savedDrafts.includes(text)) return;
+    if (text === state.editorText || state.savedDrafts.includes(text)) return false;
     state.savedDrafts.push(text);
     renderDrafts();
+    return true;
   }
 
   function renderDrafts() {
@@ -2129,8 +2136,12 @@
       : message("Recipe loaded into the editor. Apply it to update the preview."));
   }
 
-  function syncJson() {
-    if (state.recoveryRecipe || tabDraft.enabled) saveDraft();
+  // An emptied editor is kept like any other edit. At load, callers pass
+  // preserve=false, and saveDraft skips text equal to the last synced JSON.
+  function syncJson(preserve = true) {
+    if (preserve && saveDraft()) {
+      logActivity(message("Kept your unapplied JSON as Restore draft {0}", state.savedDrafts.length));
+    }
     state.editorText = els.recipeJsonArea.value = JSON.stringify(state.recipe, null, 2);
     saveTabDraft();
   }

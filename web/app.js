@@ -2819,7 +2819,7 @@
         const filename = `${state.sourceName}-export-pack-sheet.png`;
         downloadBase64(data.contact_sheet_base64, "image/png", filename, button,
           () => currentPack(pack) && pack.data === data,
-          ok => { if (ok) showDownloadRequest(filename, data, button); else showToast(message("Download failed. Try again.")); });
+          ok => { if (ok) showDownloadRequest(filename, data, button); else showToast(message("Download failed. Try again.")); }, data);
       });
     }
     applyAuditPill(els.packAuditStatus, audit.overall_status);
@@ -2860,7 +2860,7 @@
         if (tile.isConnected && currentPack(pack)) {
           downloadBase64(v.image_base64, v.mime_type, v.summary.filename, button,
             () => currentPack(pack),
-            ok => { if (ok) showDownloadRequest(v.summary.filename, data, button); else showToast(message("Download failed. Try again.")); });
+            ok => { if (ok) showDownloadRequest(v.summary.filename, data, button); else showToast(message("Download failed. Try again.")); }, v);
         }
       });
       els.packVariantList.appendChild(tile);
@@ -4043,13 +4043,16 @@
     requestDownloadHref(url, filename, trigger, () => URL.revokeObjectURL(url));
   }
 
-  function decodeBase64Async(b64, mime, filename, trigger, valid, complete) {
+  const base64InFlight = new WeakMap();
+
+  function decodeBase64Async(b64, mime, filename, trigger, valid, complete, identity) {
     if (trigger.hasAttribute("aria-busy")) return;
     trigger.setAttribute("aria-busy", "true");
     trigger.setAttribute("aria-disabled", "true");
     let offset = 0;
     const chunks = [];
     const finish = ok => {
+      if (identity) base64InFlight.delete(identity);
       trigger.removeAttribute("aria-busy");
       trigger.removeAttribute("aria-disabled");
       complete(ok);
@@ -4077,9 +4080,11 @@
   }
 
   function downloadBase64(b64, mime, filename, trigger, valid = () => trigger?.isConnected !== false,
-    complete = () => {}) {
+    complete = () => {}, identity = null) {
+    if (identity && base64InFlight.has(identity)) return;
     if (b64.length > 2 * 1024 * 1024) {
-      decodeBase64Async(b64, mime, filename, trigger, valid, complete);
+      if (identity) base64InFlight.set(identity, true);
+      decodeBase64Async(b64, mime, filename, trigger, valid, complete, identity);
       return;
     }
     if (!valid()) return;

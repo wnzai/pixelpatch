@@ -381,6 +381,70 @@ async function checkComposition(browser, url, localOnly = false) {
   }
 }
 
+async function checkKeepColor(browser, url) {
+  const bytes = Buffer.from(await (await fetch(url + "/api/sample")).arrayBuffer());
+  for (const [locale, theme, keep, mono] of [
+    ["zh-CN", "dark", "别转成黑白，请保持彩色", "不要锐化，转成黑白"],
+    ["en-US", "light", "Don't make it black and white, keep it in color", "Don’t sharpen, make it monochrome"],
+  ]) {
+    const page = await browser.newPage({locale, viewport: {width: 320, height: 844}});
+    const el = id => page.locator("#" + id);
+    const requests = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/suggest")) requests.push(path);
+    });
+    try {
+      await page.goto(url + "?theme=" + theme);
+      await el("aiSettingsBtn").click();
+      await el("localRulesOnly").check();
+      await el("closeAiDrawerBtn").click();
+      await el("fileInput").setInputFiles({name: "sample.png", mimeType: "image/png", buffer: bytes});
+      await page.waitForSelector("#exportBtn:enabled");
+      for (const [index, prompt] of [keep, mono].entries()) {
+        await el("intentInput").fill(prompt);
+        await el("intentInput").press("Enter");
+        await el("suggestionBox").waitFor();
+        const preserve = prompt === keep;
+        assert.match(await el("suggestionRationale").innerText(),
+          preserve ? /保留色彩|kept color/ : /灰度|monochrome/);
+        assert.equal(await el("suggestionTags").locator(".tag").count(), preserve ? 0 : 2);
+        await el("applySuggestionBtn").click();
+        await page.waitForFunction(step => document.querySelector("#historyCounter").textContent === step &&
+          ["APPLIED", "已应用"].includes(document.querySelector("#applyStateBadge").textContent),
+          (index + 2) + "/" + (index + 2));
+        const preview = await el("afterImg").getAttribute("src");
+        const expected = Buffer.from(preview.split(",")[1], "base64");
+        const pixels = await page.evaluate(async () => {
+          const read = async id => {
+            const image = document.getElementById(id);
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.naturalWidth;
+            canvas.height = image.naturalHeight;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(image, 0, 0);
+            return ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+          };
+          const before = await read("beforeImg");
+          const after = await read("afterImg");
+          return {
+            unchanged: before.length === after.length && before.every((v, i) => v === after[i]),
+            color: after.some((v, i) => i % 4 === 0 && (v !== after[i + 1] || v !== after[i + 2])),
+          };
+        });
+        assert.deepEqual(pixels, {unchanged: preserve, color: preserve});
+        const downloaded = page.waitForEvent("download");
+        await el("exportBtn").click();
+        assert.deepEqual(fs.readFileSync(await (await downloaded).path()), expected);
+      }
+      assert.deepEqual(requests, ["/api/suggest/local", "/api/suggest/local"]);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function checkLocalSuggestion(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
   const el = id => page.locator("#" + id);
@@ -5253,6 +5317,7 @@ async function main() {
     await checkComposition(browser, url);
     await checkComposition(browser, url, true);
     await checkLocalSuggestion(browser, url);
+    await checkKeepColor(browser, url);
     await checkSuggestionMode(browser, url);
     await checkSuggestionValidity(browser, url);
     await checkRecipeFiles(browser, url, binary);

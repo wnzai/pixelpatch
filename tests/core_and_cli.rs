@@ -1410,6 +1410,166 @@ async fn suggest_local_only_skips_environment_for_one_invocation() {
 }
 
 #[test]
+fn cli_color_intent_matches_applied_pixels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = generate_sample_png_bytes(163, 109).unwrap();
+    let source = tmp.path().join("source.png");
+    std::fs::write(&source, &input).unwrap();
+    let original = decode_rgba(&input).unwrap().0;
+    assert!(original.pixels().any(|p| p[0] != p[1] || p[1] != p[2]));
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(tmp.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        output.stdout
+    };
+    for (prompt, target, keep) in [
+        ("别转成黑白，请保持彩色", "keep.png", true),
+        (
+            "Don't make it black and white, keep it in color",
+            "color.png",
+            true,
+        ),
+        ("不要锐化，转成黑白", "mono.png", false),
+    ] {
+        let suggestion = run(&["suggest", prompt, "--local-only", "--json"]);
+        assert_eq!(
+            String::from_utf8(suggestion).unwrap().trim_end(),
+            serde_json::to_string_pretty(&suggest_recipe_offline(prompt)).unwrap()
+        );
+        run(&[
+            "apply",
+            "-i",
+            "source.png",
+            "-o",
+            target,
+            "--format",
+            "png",
+            "--prompt",
+            prompt,
+        ]);
+        let output = std::fs::read(tmp.path().join(target)).unwrap();
+        let pixels = decode_rgba(&output).unwrap().0;
+        if keep {
+            assert_eq!(pixels, original);
+        } else {
+            assert!(pixels.pixels().all(|p| p[0] == p[1] && p[1] == p[2]));
+        }
+    }
+    assert_eq!(std::fs::read(source).unwrap(), input);
+}
+
+#[test]
+fn offline_grayscale_respects_scoped_negation_and_color_retention() {
+    for prompt in [
+        "别转成黑白，请保持彩色",
+        "不要把照片转为灰度",
+        "请保留原图的色彩",
+        "不要去色",
+        "Don't make it black and white, keep it in color",
+        "Don’t turn the photo into greyscale",
+        "Do not convert it to grayscale",
+        "Avoid making it monochrome",
+        "No B&W",
+        "Keep it in colour",
+        "Preserve the original colors",
+    ] {
+        let suggestion = suggest_recipe_offline(prompt);
+        assert!(
+            suggestion
+                .matched_intents
+                .iter()
+                .any(|m| m == "no_grayscale"),
+            "{prompt}"
+        );
+        assert!(suggestion.recipe.operations.is_empty(), "{prompt}");
+    }
+    for prompt in [
+        "不要锐化，转成黑白",
+        "不要保持彩色，转为灰阶",
+        "Don’t sharpen, make it monochrome",
+        "Do not sharpen and convert to grey scale",
+        "Black & white",
+        "BW",
+        "mono",
+    ] {
+        let ops = suggest_recipe_offline(prompt).recipe.operations;
+        assert!(
+            ops.iter().any(|op| matches!(op, Operation::Grayscale {})),
+            "{prompt}"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Operation::Contrast { .. })),
+            "{prompt}"
+        );
+        assert!(
+            !ops.iter().any(|op| matches!(op, Operation::Sharpen { .. })),
+            "{prompt}"
+        );
+    }
+    for prompt in [
+        "monopoly",
+        "monotone",
+        "bw123",
+        "monochromed",
+        "grayscale123",
+    ] {
+        assert!(
+            !suggest_recipe_offline(prompt)
+                .matched_intents
+                .iter()
+                .any(|m| m == "grayscale"),
+            "{prompt}"
+        );
+    }
+    let lift = suggest_recipe_offline("别转成黑白，提亮");
+    assert!(
+        matches!(lift.recipe.operations.as_slice(), [Operation::Exposure { stops }, Operation::Brightness { delta }] if *stops > 0.0 && *delta > 0.0)
+    );
+    let contrast = suggest_recipe_offline("Keep it in colour, boost contrast");
+    assert!(
+        matches!(contrast.recipe.operations.as_slice(), [Operation::Contrast { amount }] if *amount > 0.0)
+    );
+}
+
+#[test]
+fn color_document_scan_preserves_cleanup_without_monochrome_contrast() {
+    for (plain, color) in [
+        ("文档扫描", "文档扫描，保持彩色"),
+        ("document scan", "document scan, retain original colours"),
+    ] {
+        let default = suggest_recipe_offline(plain);
+        assert!(default.rationale.contains("monochrome"));
+        assert!(
+            default
+                .recipe
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::Grayscale {}))
+        );
+        let preserved = suggest_recipe_offline(color);
+        assert!(preserved.rationale.contains("preserving color"));
+        assert!(!preserved.rationale.contains("monochrome"));
+        assert_eq!(
+            preserved.recipe.description.as_deref(),
+            Some(preserved.rationale.as_str())
+        );
+        assert!(matches!(
+            preserved.recipe.operations.as_slice(),
+            [
+                Operation::AutoLevel { .. },
+                Operation::Exposure { .. },
+                Operation::Sharpen { .. }
+            ]
+        ));
+    }
+}
+
+#[test]
 fn intent_parser_platform_defaults_units_negations_conflicts_and_dedup_rationale() {
     // 1. Platform default sizes (Known Issue 3) & user overrides
     let xhs = suggest_recipe_offline("小红书封面 3:4");

@@ -381,7 +381,7 @@
       .filter(el => el?.isConnected && el !== document.body && el !== document.documentElement)
       .map(el => el.getBoundingClientRect())
       .filter(rect => rect.width && rect.height && x < rect.right + gap && x + box.width > rect.left - gap);
-    const essential = visibleRects([toast.trigger, document.activeElement]);
+    const essential = visibleRects([toast.trigger, document.activeElement, ...downloadTips]);
     const isPack = toast.owner === state.pack?.data;
     const protectedAreas = isPack ? [...essential, ...visibleRects([
       els.dropStage.querySelector(".stage-toolbar"),
@@ -819,6 +819,12 @@
   }
 
   function bindEvents() {
+    for (const tip of downloadTips) {
+      tip.querySelector("button").addEventListener("click", () => {
+        dismissedDownloadHelp = true;
+        renderDownloadHelp();
+      });
+    }
     els.studioLanguageBtn.addEventListener("click", () => {
       language = language === "en" ? "zh-CN" : "en";
       renderLanguage();
@@ -2734,6 +2740,7 @@
       }, info.parentElement);
     button.setAttribute("aria-describedby", info.id);
     button.disabled = bundle.plan.invalid || bundle.plan.oversized;
+    renderDownloadHelp();
     info.classList.toggle("batch-warning", button.disabled || bundle.error);
     if (bundle.plan.oversized) {
       info.textContent = t("Export pack ZIP exceeds 64 MiB. Download each variant, audit JSON and any contact sheet separately.");
@@ -3791,6 +3798,7 @@
     const { oversized, invalid } = batch.bundlePlan;
     button.textContent = t("Download complete batch ZIP");
     button.disabled = oversized || invalid;
+    renderDownloadHelp();
     info.classList.toggle("batch-warning", button.disabled || batch.bundleError);
     if (oversized) {
       info.textContent = t("Complete ZIP exceeds 64 MiB. Use image ZIPs or individual downloads and download the report and any contact sheet separately.");
@@ -3904,6 +3912,34 @@
     showDownloadRequest(filename, owner, trigger);
   }
 
+  // Page-local guidance only. A link click tells us nothing about the browser's
+  // download policy or whether it saved a file.
+  const downloadTips = document.querySelectorAll(".download-help");
+  const recentDownloads = [];
+  let dismissedDownloadHelp = false;
+
+  function renderDownloadHelp() {
+    const show = recentDownloads.length === 4 && !dismissedDownloadHelp;
+    for (const tip of downloadTips) {
+      const zip = tip.parentElement.querySelector("#downloadPackBundleBtn, #downloadBatchBundleBtn");
+      const visible = show && !!zip && (tip.parentElement === els.packResults || !!batch.result);
+      tip.classList.toggle("hidden", !visible);
+      const status = tip.querySelector("span");
+      let text = visible ? t("Check your browser downloads. If a file is missing, wait a moment and click its original button again.") : "";
+      if (visible && !zip.disabled) text += " " + t("For multiple files, prefer one complete ZIP.");
+      if (status.textContent !== text) status.textContent = text;
+    }
+  }
+
+  function recordDownloadRequest() {
+    const now = performance.now();
+    const windowMs = 2000;
+    if (now - recentDownloads.at(-1) > windowMs) dismissedDownloadHelp = false;
+    recentDownloads.push(now);
+    while (recentDownloads.length > 4 || now - recentDownloads[0] > windowMs) recentDownloads.shift();
+    renderDownloadHelp();
+  }
+
   function requestDownload(blob, filename) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -3912,6 +3948,7 @@
     document.body.appendChild(a);
     try {
       a.click();
+      recordDownloadRequest();
     } finally {
       a.remove();
       URL.revokeObjectURL(url);

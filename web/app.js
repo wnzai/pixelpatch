@@ -2580,6 +2580,11 @@
         const markers = raw.match(/\((.*)\)/);
         return markers ? t("Embedded metadata detected ({0})", markers[1]) : t(raw);
       }
+      case "extension_mismatch": {
+        // The name may contain digits or punctuation, so match the fixed sentence around it.
+        const parts = raw.match(/^File content is (\w+) but the name ends in \.([^.]+)\. Rename it to (.+) \(if that name is taken, choose another unused name ending in \.(\w+); do not replace the existing file\), or convert it to (\w+) to keep the \.[^.]+ name\.$/s);
+        return parts ? t("File content is {0} but the name ends in .{1}. Rename it to {2} (if that name is taken, choose another unused name ending in .{3}; do not replace the existing file), or convert it to {4} to keep the .{1} name.", ...parts.slice(1)) : raw;
+      }
       case "low_contrast": return t("Very low tonal contrast (luminance SD {0} < {1})", ...values);
       case "underexposed": return t("Mean luminance is very dark ({0})", ...values);
       case "overexposed": return t("Mean luminance is very bright ({0})", ...values);

@@ -4686,6 +4686,79 @@ async function checkMetadataSuggestions(browser, url) {
   }
 }
 
+async function checkExtensionMismatch(browser, url) {
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, acceptDownloads: true});
+  const el = id => page.locator("#" + id);
+  try {
+    await page.goto(url + "?theme=dark");
+    await page.locator('[data-surface="batch"]').click();
+    const png = await (await page.request.get(url + "/api/sample")).body();
+    // Encode the JPEG on the server; browser canvas encoders differ in embedded metadata.
+    const encoded = await page.request.post(url + "/api/export", {multipart: {
+      image: {name: "sample.png", mimeType: "image/png", buffer: png},
+      recipe: JSON.stringify({version: 1, strip_metadata: true, operations: []}), format: "jpeg"}});
+    assert.equal(encoded.status(), 200);
+    const jpeg = await encoded.body();
+    assert.equal(jpeg.readUInt16BE(0), 0xffd8);
+    const file = (name, buffer) => ({name, buffer, mimeType: "application/octet-stream"});
+    const run = async files => {
+      await el("auditFilesInput").setInputFiles(files);
+      const response = page.waitForResponse("**/api/audit");
+      await el("runStandaloneAuditBtn").click();
+      const data = await (await response).json();
+      await el("standaloneAuditResults").waitFor();
+      return data;
+    };
+    const rows = el("standaloneAuditList").locator(".variant-tile");
+    const data = await run([file("right.PNG", png), file("wrong.jpg", png), file("photo 2.png", jpeg),
+      file("plain", jpeg), file("broken.jpg", Buffer.from("broken"))]);
+    assert.deepEqual(data.items.map(item => [item.filename, item.status, item.findings.map(f => f.code)]), [
+      ["right.PNG", "pass", []],
+      ["wrong.jpg", "warn", ["extension_mismatch"]],
+      ["photo 2.png", "warn", ["extension_mismatch"]],
+      ["plain", "pass", []],
+      ["broken.jpg", "fail", ["processing_failed"]],
+    ]);
+    const english = [
+      /extension_mismatch\s*File content is PNG but the name ends in \.jpg\. Rename it to wrong\.png \(if that name is taken, choose another unused name ending in \.png; do not replace the existing file\), or convert it to JPEG to keep the \.jpg name\./,
+      /extension_mismatch\s*File content is JPEG but the name ends in \.png\. Rename it to photo 2\.jpg \(if that name is taken, choose another unused name ending in \.jpg; do not replace the existing file\), or convert it to PNG to keep the \.png name\./,
+    ];
+    const chinese = [
+      /后缀与格式不符\s*文件实际是 PNG 格式，但文件名后缀为 \.jpg。请改名为 wrong\.png（若该名称已被占用，请另选一个未使用的 \.png 文件名，不要替换已有文件），或转换为 JPEG 格式以保留 \.jpg 后缀。/,
+      /后缀与格式不符\s*文件实际是 JPEG 格式，但文件名后缀为 \.png。请改名为 photo 2\.jpg（若该名称已被占用，请另选一个未使用的 \.jpg 文件名，不要替换已有文件），或转换为 PNG 格式以保留 \.png 后缀。/,
+    ];
+    // English, switch to Chinese, then back to English.
+    for (const [lang, patterns, other] of [["en", english, chinese], ["zh-CN", chinese, english], ["en", english, chinese]]) {
+      if (await page.evaluate(() => document.documentElement.lang) !== lang) await el("studioLanguageBtn").click();
+      assert.equal(await page.evaluate(() => document.documentElement.lang), lang);
+      for (const [i, pattern] of patterns.entries()) {
+        const text = await rows.nth(i + 1).innerText();
+        assert.match(text, pattern);
+        assert.doesNotMatch(text, other[i]);
+      }
+      for (const i of [0, 3, 4]) assert.doesNotMatch(await rows.nth(i).innerText(), /extension_mismatch|后缀与格式不符/);
+    }
+    // The downloaded report carries the same finding for the user-visible name.
+    const download = page.waitForEvent("download");
+    await el("downloadStandaloneAuditBtn").click();
+    const report = JSON.parse(fs.readFileSync(await (await download).path(), "utf8"));
+    assert.equal(report.items[1].filename, "wrong.jpg");
+    assert.equal(report.items[1].findings[0].code, "extension_mismatch");
+    // When the suggested name already exists, the advice says to pick another unused name.
+    const collision = await run([file("cover.jpg", png), file("cover.png", jpeg)]);
+    assert.deepEqual(collision.items.map(item => [item.filename, item.findings.map(f => f.code)]),
+      [["cover.jpg", ["extension_mismatch"]], ["cover.png", ["extension_mismatch"]]]);
+    assert.match(await rows.nth(0).innerText(), /Rename it to cover\.png \(if that name is taken, choose another unused name ending in \.png; do not replace the existing file\)/);
+    await el("studioLanguageBtn").click();
+    assert.match(await rows.nth(0).innerText(), /请改名为 cover\.png（若该名称已被占用，请另选一个未使用的 \.png 文件名，不要替换已有文件）/);
+    await el("studioLanguageBtn").click();
+    // After the suggested renames the same bytes pass.
+    const fixed = await run([file("wrong.png", png), file("photo 2.jpg", jpeg)]);
+    assert.deepEqual(fixed.items.map(item => [item.status, item.findings.length]), [["pass", 0], ["pass", 0]]);
+    console.log("Standalone audit extension mismatch, bilingual guidance, report and renamed retry passed");
+  } finally { await page.close(); }
+}
+
 async function checkStandaloneMetadata(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}});
   const el = id => page.locator("#" + id);
@@ -5937,6 +6010,7 @@ async function main() {
     await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);
     await checkStandaloneMetadata(browser, url);
+    await checkExtensionMismatch(browser, url);
     await checkExifOrientationRecovery(browser, url, binary);
     await checkMetadataSuggestions(browser, url);
     await checkBatchRetry(browser, url);

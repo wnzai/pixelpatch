@@ -923,6 +923,80 @@ pub fn audit_encoded_bytes(
     audit_decoded_bytes(id_s, label_s, filename_s, bytes, &img, fmt, policy)
 }
 
+/// Canonical extension for a decoded format among the explicitly supported
+/// image types. `jpg` and `jpeg` are the same type.
+fn supported_extension_format(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("png"),
+        "jpg" | "jpeg" => Some("jpeg"),
+        "webp" => Some("webp"),
+        "bmp" => Some("bmp"),
+        "gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+fn preferred_extension(format: &str) -> Option<&'static str> {
+    match format {
+        "png" => Some("png"),
+        "jpeg" => Some("jpg"),
+        "webp" => Some("webp"),
+        "bmp" => Some("bmp"),
+        "gif" => Some("gif"),
+        _ => None,
+    }
+}
+
+/// Warns when a user-named file decodes as a different supported format than
+/// its extension claims. Names without an extension, with an unknown
+/// extension, or with an undecodable body are never reported. Nothing is
+/// renamed or rewritten.
+pub fn extension_mismatch_finding(filename: &str, format: &str) -> Option<AuditFinding> {
+    let name = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
+    let (stem, ext) = name.rsplit_once('.')?;
+    if stem.is_empty() {
+        return None;
+    }
+    let claimed = supported_extension_format(ext)?;
+    let fix = preferred_extension(format)?;
+    if claimed == format {
+        return None;
+    }
+    let real = format.to_ascii_uppercase();
+    Some(AuditFinding {
+        code: "extension_mismatch".into(),
+        severity: AuditSeverity::Warn,
+        message: format!(
+            "File content is {real} but the name ends in .{ext}. Rename it to {stem}.{fix} (if that name is taken, choose another unused name ending in .{fix}; do not replace the existing file), or convert it to {} to keep the .{ext} name.",
+            claimed.to_ascii_uppercase()
+        ),
+        detail: Some("PixelPatch did not rename or modify this file.".into()),
+    })
+}
+
+/// Audits a file the user named, such as a CLI input or an uploaded file with
+/// its browser-provided name. Pass `None` when no real name is known so the
+/// extension check is skipped instead of judging a placeholder.
+pub fn audit_named_file(
+    id: impl Into<String>,
+    label: impl Into<String>,
+    filename: impl Into<String>,
+    user_name: Option<&str>,
+    bytes: &[u8],
+    policy: &AuditPolicy,
+) -> ItemAudit {
+    let mut item = audit_encoded_bytes(id, label, filename, bytes, policy);
+    if item.findings.iter().any(|f| f.code == "processing_failed") {
+        return item;
+    }
+    if let Some(finding) = user_name.and_then(|name| extension_mismatch_finding(name, &item.format))
+    {
+        item.status = item.status.max(finding.severity);
+        item.findings.push(finding);
+    }
+    item
+}
+
 pub(crate) fn audit_existing_source(
     item: &mut ItemAudit,
     img: &RgbaImage,
@@ -1099,10 +1173,11 @@ pub fn audit_path_with_report(
 
         match std::fs::read(&path) {
             Ok(bytes) => {
-                items.push(audit_encoded_bytes(
+                items.push(audit_named_file(
                     display_id.clone(),
                     fname.clone(),
                     display_id,
+                    Some(&fname),
                     &bytes,
                     policy,
                 ));

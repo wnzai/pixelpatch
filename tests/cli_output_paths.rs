@@ -1776,6 +1776,85 @@ fn recursive_batch_distinguishes_written_and_skipped_identical_covers() {
 }
 
 #[test]
+fn export_pack_gate_withholds_all_variants_and_auxiliaries() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::write(
+        root.join("src/a.png"),
+        generate_sample_png_bytes(1200, 800).unwrap(),
+    )
+    .unwrap();
+    let base = "export-pack -i src/a.png -o pack -t web-responsive --audit-report pack/audit.json --contact-sheet pack/sheet.png";
+    let gate = format!("{base} --gate-before-publish");
+    reject(root, &gate, &["--fail-on"]);
+    reject(
+        root,
+        &format!("{gate} --fail-on invalid"),
+        &["warn", "fail"],
+    );
+    let before = snapshot(root);
+    let fail = "--min-width 600 --fail-on fail";
+    let result = run(root, &format!("{gate} {fail} --json"));
+    assert_eq!(result.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["error"], "quality_gate");
+    assert_eq!(json["published"], false);
+    assert_eq!(json["not_published"], 3);
+    assert_eq!(json["total_output_bytes"], 0);
+    assert!(json["contact_sheet_path"].is_null());
+    assert_eq!(json["audit"]["failed"], 1);
+    let items = json["audit"]["items"].as_array().unwrap();
+    assert_eq!(items[2]["width"], 480);
+    assert!(
+        items[2]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "min_width_unmet")
+    );
+    assert_eq!(snapshot(root), before);
+
+    let warning = "--max-upscale 1.1";
+    let passed = succeed(root, &format!("{gate} {warning} --fail-on fail --json"));
+    let json: serde_json::Value = serde_json::from_str(&passed).unwrap();
+    assert_eq!(json["audit"]["overall_status"], "warn");
+    assert!(json.get("published").is_none());
+    assert_eq!(
+        json["audit"],
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(root.join("pack/audit.json")).unwrap()
+        )
+        .unwrap()
+    );
+    let existing = snapshot(root);
+    reject(root, &format!("{gate} {fail}"), &["already exists"]);
+    let result = run(
+        root,
+        &format!("{gate} {warning} --fail-on warn --overwrite"),
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains("not published") && text.contains("upscale_risk"));
+    assert!(
+        !text.contains("wrote")
+            && !text.contains("Audit report :")
+            && !text.contains("Contact sheet:")
+    );
+    assert_eq!(snapshot(root), existing);
+    succeed(
+        root,
+        &format!("{gate} {warning} --fail-on fail --overwrite"),
+    );
+    assert_eq!(snapshot(root), existing);
+    let default = run(root, &format!("{base} {fail} --overwrite --json"));
+    assert_eq!(default.status.code(), Some(1));
+    let json: serde_json::Value = serde_json::from_slice(&default.stdout).unwrap();
+    assert!(json.get("published").is_none());
+    assert_eq!(json["audit"]["failed"], 1);
+    assert_ne!(snapshot(root), existing);
+}
+
+#[test]
 fn prepublication_gate_preserves_outputs_and_keeps_the_real_audit() {
     let tmp = fixture();
     let root = tmp.path();

@@ -329,7 +329,7 @@ impl OutputPlan {
             }
             if !overwrite && !resume && !matches!(kind, Destination::VerifiedAuxiliary) {
                 return Err(PixelPatchError::BatchConflict(format!(
-                    "{label} already exists: `{}` (pass --overwrite to replace)",
+                    "{label} already exists: `{}`; choose a new output path. Only after confirming intentional replacement, pass --overwrite to replace the existing file",
                     path.display()
                 )));
             }
@@ -406,9 +406,11 @@ fn staging_name(dir: &Path) -> bool {
         })
 }
 
+const RETRY_GUIDANCE: &str = "Wait for all writers to exit. Retry only failed items if all writers exited normally, no transaction remains and you verified the originals and targets. Otherwise stop and preserve all files and directories. Consider manual recovery only after confirming an interruption and verifying trusted backups.";
+
 fn ambiguous(dir: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!(
-        "ambiguous PixelPatch transaction at `{}`; wait for writers, preserve the directory and inspect its contents. A matching name or hard link cannot identify a backup. If confirmed as a user folder, rename it to a normal folder. For a confirmed interrupted transaction, verify original images against old/ or a known backup, restore as needed and move the entire directory outside the input tree before retrying",
+        "ambiguous PixelPatch transaction at `{}`. {RETRY_GUIDANCE} A matching name or hard link cannot identify a backup. old/ may be absent or empty.",
         dir.display()
     ))
 }
@@ -547,7 +549,7 @@ fn check_staging_children(parent: &Path, processing: bool) -> Result<()> {
             && may_have_published(&dir)?
         {
             return Err(PixelPatchError::BatchConflict(format!(
-                "unsafe source: active or partially published transaction in `{}`; wait for active writers, preserve the recovery directory, restore original images from old/ or a known backup, then move the recovery directory outside the input tree before retrying",
+                "unsafe source: active or partially published transaction in `{}`. {RETRY_GUIDANCE} old/ may be absent or empty.",
                 dir.display()
             )));
         }
@@ -586,7 +588,7 @@ impl SourceGuard {
         }
         let lock = lock_directory(&parent, exclusive).map_err(|e| {
             PixelPatchError::BatchConflict(format!(
-                "cannot lock image directory `{}` ({e}); wait for active writers before retrying",
+                "cannot lock image directory `{}` ({e}). {RETRY_GUIDANCE} Run apply --overwrite jobs for the same source directory one at a time.",
                 parent.display()
             ))
         })?;

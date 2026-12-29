@@ -3132,3 +3132,142 @@ fn in_place_sibling_names_only_the_pair_that_maps_there() {
     );
     assert!(!error.contains("b.png"), "{error}");
 }
+
+fn scanned_recipe_collision(root: &Path, args: &str, output: &str, recipe: &str, image: &str) {
+    let before = snapshot(root);
+    let result = run(root, args);
+    assert_eq!(result.status.code(), Some(1), "{args:?}");
+    assert!(result.stdout.is_empty(), "{args:?}");
+    let error = String::from_utf8(result.stderr).unwrap();
+    #[cfg(windows)]
+    let error = error.replace('\\', "/");
+    assert!(
+        error.contains(&format!(
+            "multiple files would overwrite `{output}` (image): the input scan includes the \
+             recipe `{recipe}`"
+        )),
+        "{args:?} {error}"
+    );
+    assert!(
+        error.contains(&format!("so it and input `{image}` both map")),
+        "{args:?} {error}"
+    );
+    for advice in [
+        "outside the scanned input directory with a .json name",
+        "update -r to that path",
+        "new empty output directory",
+        "Changing only -o or only splitting directories keeps the recipe in the scan",
+    ] {
+        assert!(error.contains(advice), "{args:?} {error}");
+    }
+    for wrong in ["inputs `", "run with --recursive", "rename one copy"] {
+        assert!(!error.contains(wrong), "{args:?} {error}");
+    }
+    assert_eq!(snapshot(root), before, "{args:?}");
+}
+
+fn recipe_bytes() -> Vec<u8> {
+    fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/clean-product.json"
+    ))
+    .unwrap()
+}
+
+#[test]
+fn a_scanned_recipe_is_named_as_the_recipe_in_both_orders_and_places() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    let recipe = recipe_bytes();
+    let photo = real_jpeg();
+    fs::write(root.join("in/a.png"), &recipe).unwrap();
+    // `a.jpg` scans before the recipe `a.png`, `a.webp` after it.
+    for photo_name in ["a.jpg", "a.webp"] {
+        fs::write(root.join("in").join(photo_name), &photo).unwrap();
+        let image = format!("in/{photo_name}");
+        for (out, flags) in [
+            ("in", "--overwrite"),
+            ("fixed", ""),
+            ("fixed", "--overwrite"),
+        ] {
+            scanned_recipe_collision(
+                root,
+                &format!("batch -i in -o {out} --format png -r in/a.png {flags}"),
+                &format!("{out}/a.png"),
+                "in/a.png",
+                &image,
+            );
+        }
+        fs::remove_file(root.join("in").join(photo_name)).unwrap();
+    }
+
+    // The suggested recovery in an independent copy writes the photo with the recipe.
+    fs::write(root.join("in/a.jpg"), &photo).unwrap();
+    fs::create_dir_all(root.join("copy/in")).unwrap();
+    fs::copy(root.join("in/a.jpg"), root.join("copy/in/a.jpg")).unwrap();
+    fs::copy(root.join("in/a.png"), root.join("copy/recipe.json")).unwrap();
+    let out = succeed(
+        root,
+        "batch -i copy/in -o copy/out --format png -r copy/recipe.json",
+    );
+    assert!(out.contains("1 written"), "{out}");
+    succeed(
+        root,
+        "batch -i copy/in -o copy/ref --format png --preset clean-product",
+    );
+    assert_eq!(
+        fs::read(root.join("copy/out/a.png")).unwrap(),
+        fs::read(root.join("copy/ref/a.png")).unwrap()
+    );
+    assert_eq!(fs::read(root.join("in/a.png")).unwrap(), recipe);
+    assert_eq!(fs::read(root.join("in/a.jpg")).unwrap(), photo);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn a_scanned_recipe_given_through_a_case_alias_shows_both_spellings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.png"), recipe_bytes()).unwrap();
+    fs::write(root.join("in/a.jpg"), real_jpeg()).unwrap();
+    for out in ["in", "fixed"] {
+        let before = snapshot(root);
+        let result = run(
+            root,
+            &format!("batch -i in -o {out} --format png -r in/A.PNG --overwrite"),
+        );
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8(result.stderr).unwrap();
+        #[cfg(windows)]
+        let error = error.replace('\\', "/");
+        assert!(
+            error
+                .contains("the input scan includes the recipe `in/a.png` (given as -r `in/A.PNG`)"),
+            "{error}"
+        );
+        assert!(error.contains("input `in/a.jpg` both map"), "{error}");
+        assert!(!error.contains("inputs `"), "{error}");
+        assert_eq!(snapshot(root), before);
+    }
+}
+
+#[test]
+fn ordinary_pairs_and_output_recipes_keep_their_diagnostics() {
+    // Two images, with a recipe outside the scan: still the two-image advice.
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::write(root.join("src/a.jpg"), real_jpeg()).unwrap();
+    fs::write(root.join("recipe.json"), recipe_bytes()).unwrap();
+    for out in ["src", "out"] {
+        image_collision(
+            root,
+            &format!("batch -i src -o {out} --format png -r recipe.json --overwrite"),
+            ["src/a.jpg", "src/a.png"],
+            &format!("`{out}/a.png`"),
+        );
+    }
+    let result = run(root, "batch -i src -o out --format png -r recipe.json");
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("input scan includes"));
+}

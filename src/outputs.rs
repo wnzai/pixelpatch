@@ -127,8 +127,8 @@ pub struct OutputPlan {
     // Planned image output for each image input, as spelled by the caller.
     // A recipe or other non-image input never appears here.
     image_jobs: HashMap<PathBuf, PathBuf>,
-    // Inputs read as a recipe, keyed like `inputs`.
-    recipes: HashSet<PathBuf>,
+    // Inputs read as a recipe, keyed like `inputs`, with the `-r` spelling.
+    recipes: HashMap<PathBuf, PathBuf>,
     directories: HashMap<PathBuf, PathBuf>,
     checked_overwrites: HashSet<PathBuf>,
     batch_destinations: HashSet<PathBuf>,
@@ -170,7 +170,7 @@ impl OutputPlan {
         self.input(path)?;
         let resolved = fs::canonicalize(path)
             .map_err(|e| PixelPatchError::path_io("resolve input", path, e))?;
-        self.recipes.insert(key(&resolved));
+        self.recipes.insert(key(&resolved), path.to_owned());
         Ok(())
     }
 
@@ -187,6 +187,32 @@ impl OutputPlan {
             .get(other)
             .and_then(|planned| fs::canonicalize(planned).ok())
             .is_some_and(|planned| key(&planned) == key_here)
+    }
+
+    // The recipe, when one of the two scanned inputs is also read as `-r`.
+    fn scanned_recipe<'a>(&'a self, inputs: [&'a Path; 2]) -> Option<(&'a Path, &'a Path)> {
+        inputs.into_iter().find_map(|input| {
+            let resolved = fs::canonicalize(input).ok()?;
+            self.recipes
+                .get(&key(&resolved))
+                .map(|recipe| (input, recipe.as_path()))
+        })
+    }
+
+    fn duplicate_image(
+        &self,
+        first: &Path,
+        second: &Path,
+        earlier: &Path,
+        path: &Path,
+    ) -> PixelPatchError {
+        match self.scanned_recipe([first, second]) {
+            Some((scanned, recipe)) => {
+                let other = if scanned == first { second } else { first };
+                scanned_recipe_collision(scanned, recipe, other, path)
+            }
+            None => duplicate_image(first, second, earlier, path),
+        }
     }
 
     /// Only a matching image job can replace its own input. A hard link
@@ -371,7 +397,7 @@ impl OutputPlan {
             if let Some(input) = input
                 && let Some(first) = self.image_inputs.get(&key)
             {
-                return Err(duplicate_image(first, input, other, path));
+                return Err(self.duplicate_image(first, input, other, path));
             }
             return Err(duplicate(path, other, label));
         }
@@ -407,10 +433,10 @@ impl OutputPlan {
                     && input != other
                     && self.maps_here(other, &key)
                 {
-                    return Err(duplicate_image(other, input, other, path));
+                    return Err(self.duplicate_image(other, input, other, path));
                 }
                 if let Some(input) = input
-                    && self.recipes.contains(&key)
+                    && self.recipes.contains_key(&key)
                 {
                     return Err(overwrites_recipe(input, path, other));
                 }
@@ -503,6 +529,32 @@ fn duplicate_image(first: &Path, second: &Path, earlier: &Path, path: &Path) -> 
          --overwrite cannot keep both and is not recommended here",
         diagnostic_path(first),
         diagnostic_path(second)
+    ))
+}
+
+// The recipe sits in the scanned input directory under an image name, so the
+// scan lists it as an image too. Splitting directories or changing only -o
+// keeps it in the scan, so point at the recipe itself.
+fn scanned_recipe_collision(
+    scanned: &Path,
+    recipe: &Path,
+    other: &Path,
+    path: &Path,
+) -> PixelPatchError {
+    let recipe_note = if diagnostic_path(scanned) == diagnostic_path(recipe) {
+        String::new()
+    } else {
+        format!(" (given as -r `{}`)", diagnostic_path(recipe))
+    };
+    PixelPatchError::BatchConflict(format!(
+        "multiple files would overwrite `{}` (image): the input scan includes the recipe \
+         `{}`{recipe_note}, so it and input `{}` both map to this output. Nothing was written. \
+         In an independent copy, move the recipe outside the scanned input directory with a \
+         .json name, update -r to that path, and retry with a new empty output directory. \
+         Changing only -o or only splitting directories keeps the recipe in the scan",
+        diagnostic_path(path),
+        diagnostic_path(scanned),
+        diagnostic_path(other)
     ))
 }
 

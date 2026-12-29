@@ -334,13 +334,17 @@ def check_relative_install(shell, work, probe, installer, release):
             terminal = {**env, "PATH": json.loads(path)}
             result = run(shell + ["-Command", """
                 $ErrorActionPreference = 'Stop'
+                # Native doctor output includes a Unicode dash. Decode and relay it as UTF-8.
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
                 if ((Get-Command pixelpatch).Source -ine $env:PP_TARGET) { throw 'Wrong target' }
                 pixelpatch --version
                 if ($LASTEXITCODE) { throw 'Version failed' }
                 pixelpatch doctor
                 if ($LASTEXITCODE) { throw 'Doctor failed' }
             """], terminal, elsewhere)
-            require(f"pixelpatch {RESUME_RELEASE[1:]}" in result and sha(binary.read_bytes()) == release[2], result)
+            require(f"pixelpatch {RESUME_RELEASE[1:]}" in result
+                    and f"PixelPatch doctor — {RESUME_RELEASE}" in result
+                    and sha(binary.read_bytes()) == release[2], result)
             print(f"{shell[0]} fresh elsewhere, absolute PATH once: {result.strip()}")
     finally:
         run(shell + ["-Command", """

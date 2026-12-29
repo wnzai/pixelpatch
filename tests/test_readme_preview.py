@@ -1,5 +1,6 @@
 """Check the pinned preview guides without running shell examples or using Git."""
 
+import shlex
 import unittest
 from unittest.mock import patch
 
@@ -30,6 +31,17 @@ class PreviewRevision(unittest.TestCase):
 
     def test_verified_revision(self):
         self.assertEqual(self.check({}), [])
+
+    def test_verification_retry_keeps_nested_albums(self):
+        for guide in self.guides:
+            with self.subTest(guide=guide):
+                lines = check_assets.read_text(guide).splitlines()
+                retries = [shlex.split(line) for line in lines
+                           if " batch " in line and "--audit-report fresh-report.json" in line]
+                self.assertEqual(len(retries), 1)
+                self.assertIn("--recursive", retries[0])
+                self.assertIn("--verify-existing", retries[0])
+                self.assertNotIn("--overwrite", retries[0])
 
     def test_reject_old_checkout_instructions(self):
         for guide, anchor in zip(self.guides, ("In the pinned preview above", "在上方固定预览中")):

@@ -1353,6 +1353,11 @@ fn verify_existing_matches_bytes_and_rejects_changed_inputs_and_recipes() {
     assert_eq!(result.status.code(), Some(1));
     let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(data["verified_existing"], 1);
+    assert_eq!(data["verification_abort"]["errors"], 1);
+    assert_eq!(data["verification_abort"]["rolled_back"], 0);
+    assert_eq!(data["items"][0]["verification_status"], "error");
+    assert_eq!(data["items"][1]["verification_status"], "verified");
+    assert!(!String::from_utf8_lossy(&result.stderr).contains("[ROLLBACK]"));
     assert_eq!(data["failed"], 1);
     assert_eq!(data["audit"]["overall_status"], "fail");
     assert!(
@@ -1543,6 +1548,10 @@ fn verify_existing_unreadable_output_keeps_the_missing_image_unpublished() {
         let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
         assert_eq!(data["succeeded"], 0);
         assert_eq!(data["verified_existing"], 0);
+        assert_eq!(data["verification_abort"]["errors"], 1);
+        assert_eq!(data["verification_abort"]["rolled_back"], 1);
+        assert_eq!(data["items"][0]["verification_status"], "rolled_back");
+        assert_eq!(data["items"][1]["verification_status"], "error");
         let error = data["items"][1]["error"].as_str().unwrap();
         assert!(
             error.contains("read existing output `out/b.png`"),
@@ -2025,6 +2034,14 @@ fn prepublication_gate_distinguishes_processing_verification_and_residual_failur
     let json: serde_json::Value = serde_json::from_slice(&under_gate.stdout).unwrap();
     assert_eq!(json["verified_existing"], 1);
     assert_eq!(json["not_published"], 1);
+    assert!(json.get("verification_abort").is_none());
+    assert!(
+        json["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item.get("verification_status").is_none())
+    );
     assert_eq!(snapshot(root), before);
     fs::write(root.join("out/a.png"), b"mismatch").unwrap();
     let before = snapshot(root);
@@ -2063,6 +2080,197 @@ fn prepublication_gate_distinguishes_processing_verification_and_residual_failur
 }
 
 #[test]
+fn issues_only_keeps_causes_and_quality_findings_without_changing_delivery() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --issues-only";
+    let strict = format!("{base} --verify-existing");
+    let before = snapshot(root);
+    let invalid = run(root, &format!("{strict} --json"));
+    assert_eq!(invalid.status.code(), Some(2));
+    assert_eq!(snapshot(root), before);
+
+    let gated = run(
+        root,
+        &format!("{base} --contrast -0.99 --fail-on warn --gate-before-publish"),
+    );
+    assert_eq!(gated.status.code(), Some(1));
+    let text = String::from_utf8(gated.stdout).unwrap();
+    assert!(
+        text.contains("low_contrast") && text.contains("[not published]"),
+        "{text}"
+    );
+    assert!(!text.contains("[rolled back]"));
+    assert_eq!(snapshot(root), before);
+
+    let text = succeed(
+        root,
+        &format!("{base} --min-width 80 --audit-report report.json"),
+    );
+    assert!(
+        text.contains("[FAIL] [written] b.png") && text.contains("min_width_unmet"),
+        "{text}"
+    );
+    assert!(!text.contains("a.png"), "{text}");
+    let audit: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("report.json")).unwrap()).unwrap();
+    assert_eq!(audit["items"].as_array().unwrap().len(), 2);
+    assert!(root.join("out/a.png").exists() && root.join("out/b.png").exists());
+
+    fs::remove_file(root.join("out/a.png")).unwrap();
+    fs::write(root.join("src/c.png"), b"broken").unwrap();
+    fs::write(root.join("src/d.png"), b"broken").unwrap();
+    let before = snapshot(root);
+    let result = run(root, &format!("{strict} --min-width 80"));
+    assert_eq!(result.status.code(), Some(1));
+    let text = String::from_utf8(result.stdout).unwrap();
+    let errors = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        text.contains("2 direct error(s), 1 rolled back, 1 verified"),
+        "{text}"
+    );
+    assert!(!text.contains("a.png") && !errors.contains("a.png"));
+    assert!(text.contains("[FAIL] [verified] b.png") && text.contains("min_width_unmet"));
+    for name in ["c.png", "d.png"] {
+        assert!(text.contains(&format!("{name} [cause]")) && errors.contains(name));
+    }
+    assert!(!errors.contains("See [rolled back]"));
+    assert!(errors.contains("Keep --verify-existing"));
+    assert_eq!(snapshot(root), before);
+    let last = errors.lines().last().unwrap();
+    assert!(last.contains("c.png") && last.contains("d.png"), "{last}");
+
+    for name in ["e.png", "f.png", "g.png"] {
+        fs::write(root.join("src").join(name), b"broken").unwrap();
+    }
+    let result = run(root, &strict);
+    assert_eq!(result.status.code(), Some(1));
+    let errors = String::from_utf8(result.stderr).unwrap();
+    let last = errors.lines().last().unwrap();
+    assert!(
+        last.contains("e.png") && last.ends_with("(+2 more)"),
+        "{last}"
+    );
+    assert!(!last.contains("f.png") && errors.contains("f.png") && errors.contains("g.png"));
+}
+
+#[test]
+fn verified_abort_identifies_causes_before_many_discarded_outputs() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --verify-existing";
+    succeed(root, base);
+    fs::rename(root.join("src/b.png"), root.join("src/y.png")).unwrap();
+    fs::rename(root.join("out/b.png"), root.join("out/y.png")).unwrap();
+    let good = fs::read(root.join("out/y.png")).unwrap();
+    let mut changed = good.clone();
+    changed[0] ^= 1;
+    fs::write(root.join("out/y.png"), changed).unwrap();
+    for i in 0..24 {
+        fs::copy(
+            root.join("src/a.png"),
+            root.join(format!("src/m{i:02}.png")),
+        )
+        .unwrap();
+    }
+    let before = snapshot(root);
+    let command = format!("{base} --contact-sheet sheet.png --audit-report report.json");
+    let result = run(root, &command);
+    assert_eq!(result.status.code(), Some(1));
+    let text = String::from_utf8(result.stdout).unwrap();
+    let errors = String::from_utf8(result.stderr).unwrap().replace('\\', "/");
+    assert!(
+        errors.trim_start().starts_with("[FAIL] src/y.png"),
+        "{errors}"
+    );
+    assert_eq!(errors.matches("output bytes differ").count(), 1);
+    assert_eq!(errors.matches("Not published because").count(), 1);
+    assert!(
+        errors.contains("1 direct error(s), 24 rolled back"),
+        "{errors}"
+    );
+    assert!(text.starts_with("Batch not published: 1 direct error(s), 24 rolled back, 1 verified"));
+    assert!(
+        errors
+            .trim_end()
+            .ends_with("first cause: src/y.png -> out/y.png")
+    );
+    assert_eq!(text.matches("[rolled back]").count(), 24);
+    assert!(text.contains("[verified] a.png"));
+    assert!(text.contains("[not published] y.png [cause]"));
+    for i in 0..24 {
+        assert!(text.contains(&format!("[not published] m{i:02}.png [rolled back]")));
+    }
+    assert_eq!(snapshot(root), before);
+
+    // Add another independent failure after the mismatch. Quality flags
+    // cannot replace verification diagnostics or publish auxiliary files.
+    fs::write(root.join("src/z.png"), b"broken").unwrap();
+    let before = snapshot(root);
+    let strict = format!("{command} --min-width 4000 --fail-on fail --gate-before-publish");
+    let result = run(root, &strict);
+    assert_eq!(result.status.code(), Some(1));
+    let errors = String::from_utf8(result.stderr).unwrap().replace('\\', "/");
+    assert!(
+        errors.contains("2 direct error(s), 24 rolled back"),
+        "{errors}"
+    );
+    assert!(errors.contains("src/y.png") && errors.contains("src/z.png"));
+    assert_eq!(errors.matches("not a recognized image").count(), 1);
+    assert_eq!(errors.matches("Not published because").count(), 1);
+    let result = run(root, &format!("{strict} --json"));
+    assert_eq!(result.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(String::from_utf8_lossy(&result.stderr).contains("2 direct error(s), 24 rolled back"));
+    assert_eq!(data["items"].as_array().unwrap().len(), 27);
+    assert_eq!(data["failed"], 26);
+    assert_eq!(data["succeeded"], 0);
+    assert_eq!(data["verified_existing"], 1);
+    assert_eq!(
+        data["verification_abort"],
+        serde_json::json!({"errors":2,"rolled_back":24})
+    );
+    assert!(data.get("error").is_none() && data.get("not_published").is_none());
+    for item in data["items"].as_array().unwrap() {
+        let path = Path::new(item["input"].as_str().unwrap());
+        match path.file_name().unwrap().to_str().unwrap() {
+            "a.png" => assert_eq!(item["verification_status"], "verified"),
+            "y.png" | "z.png" => assert_eq!(item["verification_status"], "error"),
+            _ => {
+                assert_eq!(item["verification_status"], "rolled_back");
+                assert_eq!(
+                    item["error"],
+                    "Not published because the verified batch failed"
+                );
+            }
+        }
+    }
+    assert_eq!(snapshot(root), before);
+
+    fs::remove_file(root.join("src/z.png")).unwrap();
+    fs::write(root.join("out/y.png"), good).unwrap();
+    let retry: serde_json::Value =
+        serde_json::from_str(&succeed(root, &format!("{base} --json"))).unwrap();
+    assert_eq!(retry["succeeded"], 24);
+    assert_eq!(retry["verified_existing"], 2);
+    let complete = snapshot(root);
+    let matched: serde_json::Value =
+        serde_json::from_str(&succeed(root, &format!("{base} --json"))).unwrap();
+    assert_eq!(matched["verified_existing"], 26);
+    for data in [retry, matched] {
+        assert!(data.get("verification_abort").is_none());
+        assert!(
+            data["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item.get("verification_status").is_none())
+        );
+    }
+    assert_eq!(snapshot(root), complete);
+}
+
+#[test]
 fn batch_delivery_status_is_independent_of_quality_and_strict_rollback() {
     let dir = fixture();
     let root = dir.path();
@@ -2081,7 +2289,11 @@ fn batch_delivery_status_is_independent_of_quality_and_strict_rollback() {
     let aborted = run(root, base);
     assert_eq!(aborted.status.code(), Some(1));
     let text = String::from_utf8(aborted.stdout).unwrap();
-    assert!(text.contains("[FAIL] [not published] a.png"), "{text}");
+    assert!(text.contains("[ROLLBACK] [not published] a.png"), "{text}");
+    assert!(
+        text.contains("Quality of verified outputs [balanced]: 1 pass, 0 warn, 0 fail"),
+        "{text}"
+    );
     assert!(text.contains("[PASS] [verified] b.png"), "{text}");
     assert!(text.contains("[FAIL] [not published] c.png"), "{text}");
     assert!(!text.contains("[written]"));

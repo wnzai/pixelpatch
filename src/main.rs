@@ -4,10 +4,12 @@ use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 
 use pixelpatch::audit::{
-    AuditPolicy, AuditSummary, FailOnThreshold, audit_path_with_report, builtin_audit_profiles,
-    find_audit_profile,
+    AuditPolicy, AuditSeverity, AuditSummary, FailOnThreshold, audit_path_with_report,
+    builtin_audit_profiles, find_audit_profile,
 };
-use pixelpatch::batch::{BatchOptions, BatchSummary, ResumeMode, run_batch_with_gate, scan_images};
+use pixelpatch::batch::{
+    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_gate, scan_images,
+};
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
@@ -362,6 +364,11 @@ struct BatchArgs {
     /// Optional output PNG path to write a visual contact sheet of repaired images.
     #[arg(long)]
     contact_sheet: Option<PathBuf>,
+
+    /// List only errors and audit findings in the terminal. Omit passing and
+    /// rolled-back rows without changing processing, files, or audit reports.
+    #[arg(long, conflicts_with = "json")]
+    issues_only: bool,
 
     /// Print full machine-readable JSON summary.
     #[arg(long)]
@@ -861,7 +868,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 }
             }
             if let Some(audit) = &summary.audit {
-                print_audit_human(audit, Some(&summary));
+                print_audit_human(audit, Some(&summary), args.issues_only);
             }
         }
         bail!(
@@ -872,11 +879,18 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
-        println!(
-            "Batch complete: {} in {:.2} ms",
-            summary.counts_line(),
-            summary.total_duration_ms
-        );
+        if let Some(abort) = summary.verification_abort {
+            println!(
+                "Batch not published: {} direct error(s), {} rolled back, {} verified",
+                abort.errors, abort.rolled_back, summary.skipped
+            );
+        } else {
+            println!(
+                "Batch complete: {} in {:.2} ms",
+                summary.counts_line(),
+                summary.total_duration_ms
+            );
+        }
         println!("  {}", summary.bytes_line());
         if let Some(count) = summary.verified_existing {
             println!("  Verified {count} existing output(s) byte for byte");
@@ -895,18 +909,33 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 );
             }
         }
+        // Put all actionable errors together at the end of long terminal runs.
+        // Keep per-file delivery status on stdout even when stderr is redirected.
+        if let Some(audit) = &summary.audit {
+            print_audit_human(audit, Some(&summary), args.issues_only);
+        }
         for item in &summary.items {
             if let Some(report) = &item.report {
                 for warning in &report.warnings {
                     eprintln!("note: {}: {warning}", item.input);
                 }
             }
+            // The audit already labels each discarded path.
+            if item.verification_status == Some(VerificationStatus::RolledBack) {
+                continue;
+            }
             if let Some(err) = &item.error {
                 eprintln!("  [FAIL] {} -> {err}", item.input);
             }
         }
-        if let Some(audit) = &summary.audit {
-            print_audit_human(audit, Some(&summary));
+        if let Some(abort) = summary.verification_abort
+            && abort.rolled_back > 0
+            && !args.issues_only
+        {
+            eprintln!(
+                "  [ROLLBACK] Not published because the verified batch failed: {} file(s). See [rolled back] paths in the audit.",
+                abort.rolled_back
+            );
         }
         if let Some(report_path) = &args.audit.audit_report
             && !(args.verify_existing && summary.failed > 0)
@@ -916,10 +945,41 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     }
 
     if summary.failed > 0 {
-        if args.verify_existing {
+        if let Some(abort) = summary.verification_abort {
+            if !args.json {
+                eprintln!(
+                    "  Retry: resolve all direct errors first. Keep --verify-existing even in a new output directory to avoid partial publication on processing errors."
+                );
+            }
+            // Log viewers often show only the last line. Keep small sets of
+            // causes together and bound the summary for very large albums.
+            const LIMIT: usize = 3;
+            let mut causes = summary
+                .items
+                .iter()
+                .filter(|item| item.verification_status == Some(VerificationStatus::Error));
+            let detail = if abort.errors == 1 {
+                let first = causes
+                    .next()
+                    .expect("verification abort has a direct error");
+                format!("first cause: {} -> {}", first.input, first.output)
+            } else {
+                let paths = causes
+                    .take(LIMIT)
+                    .map(|item| item.input.as_str())
+                    .collect::<Vec<_>>();
+                let more = abort.errors.saturating_sub(LIMIT);
+                let suffix = if more == 0 {
+                    String::new()
+                } else {
+                    format!(" (+{more} more)")
+                };
+                format!("causes: {}{suffix}", paths.join(", "))
+            };
             bail!(
-                "verified batch failed for {} file(s); no outputs published",
-                summary.failed
+                "verified batch failed: {} direct error(s), {} rolled back; no outputs published; {detail}",
+                abort.errors,
+                abort.rolled_back
             );
         }
         if !args.json {
@@ -1030,7 +1090,7 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
                 summary.template_id
             );
             if let Some(audit) = &summary.audit {
-                print_audit_human(audit, None);
+                print_audit_human(audit, None, false);
             }
         }
         bail!(
@@ -1062,7 +1122,7 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
             println!("  Contact sheet: {sheet}");
         }
         if let Some(audit) = &summary.audit {
-            print_audit_human(audit, None);
+            print_audit_human(audit, None, false);
         }
         if let Some(report_path) = &args.audit.audit_report {
             println!("  Audit report : {}", report_path.display());
@@ -1133,7 +1193,7 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
             args.input.display(),
             summary.total_items
         );
-        print_audit_human(&summary, None);
+        print_audit_human(&summary, None, false);
         if let Some(report_path) = &args.report {
             println!("  Audit report : {}", report_path.display());
         }
@@ -1186,16 +1246,44 @@ fn resolve_audit_flags(
     Ok((profile.id, policy, fail_on))
 }
 
-fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>) {
-    println!(
-        "  Quality Audit [{}]: {} ({} pass, {} warn, {} fail)",
-        audit.policy_id,
-        audit.overall_status.as_str().to_uppercase(),
-        audit.passed,
-        audit.warned,
-        audit.failed
-    );
+fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>, issues_only: bool) {
+    // A verification abort replaces staged audit records with synthetic
+    // failures for JSON compatibility. Count only retained quality results here.
+    if let Some(batch) = batch.filter(|b| b.verification_abort.is_some()) {
+        let quality_failures = audit
+            .items
+            .iter()
+            .zip(&batch.items)
+            .filter(|(audit, result)| {
+                result.verification_status == Some(VerificationStatus::Verified)
+                    && audit.status == AuditSeverity::Fail
+            })
+            .count();
+        println!(
+            "  Quality of verified outputs [{}]: {} pass, {} warn, {} fail",
+            audit.policy_id, audit.passed, audit.warned, quality_failures
+        );
+    } else {
+        println!(
+            "  Quality Audit [{}]: {} ({} pass, {} warn, {} fail)",
+            audit.policy_id,
+            audit.overall_status.as_str().to_uppercase(),
+            audit.passed,
+            audit.warned,
+            audit.failed
+        );
+    }
     for (index, item) in audit.items.iter().enumerate() {
+        let status = batch.and_then(|batch| batch.items[index].verification_status);
+        if status == Some(VerificationStatus::RolledBack) {
+            if !issues_only {
+                println!("    [ROLLBACK] [not published] {} [rolled back]", item.id);
+            }
+            continue;
+        }
+        if issues_only && item.status == AuditSeverity::Pass {
+            continue;
+        }
         // Batch and audit items share scan order. Delivery is independent of
         // quality, including when a gate fails after the file was written.
         let (label, reported_error) = if let Some(batch) = batch {
@@ -1209,7 +1297,15 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>) {
                 (_, _, false) if result.error.is_none() => "not published",
                 _ => "not written",
             };
-            (format!("[{delivery}] {}", item.id), result.error.is_some())
+            let reason = if status == Some(VerificationStatus::Error) {
+                " [cause]"
+            } else {
+                ""
+            };
+            (
+                format!("[{delivery}] {}{reason}", item.id),
+                result.error.is_some(),
+            )
         } else {
             (item.filename.clone(), false)
         };

@@ -327,12 +327,13 @@ struct BatchArgs {
     #[command(flatten)]
     audit: AuditFlags,
 
-    /// Add delivery to each published --audit-report item and the matching --json audit.
-    /// written = image published this run, kept_unverified = existing output kept
-    /// without verification, verified = existing bytes matched a fresh render
-    /// under --verify-existing, processing_failed = no image written due to a processing error.
-    /// Quality findings are independent. Missing delivery means unknown, including
-    /// older reports and unpublished diagnostics.
+    /// Add per-item delivery and top-level delivery_counts to a published
+    /// --audit-report and the matching --json audit. written = image published this run,
+    /// kept_unverified = existing output kept without verification, including unreadable
+    /// files, verified = bytes matched a fresh render under --verify-existing,
+    /// not_written = processing failed without writing an image. Item status and
+    /// overall_status describe quality only. Missing delivery fields mean unknown,
+    /// including older reports and unpublished diagnostics.
     #[arg(long, requires = "audit_report")]
     include_delivery: bool,
 
@@ -987,15 +988,23 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                         "batch results and audit items are out of sync".into(),
                     )
                 })?;
+            let mut counts = std::collections::BTreeMap::from([
+                ("written", 0usize),
+                ("kept_unverified", 0),
+                ("verified", 0),
+                ("not_written", 0),
+            ]);
             for (row, item) in rows.iter_mut().zip(items) {
-                let status = match (item.ok, item.skipped, resume) {
+                let outcome = match (item.ok, item.skipped, resume) {
                     (true, _, _) => "written",
                     (_, true, ResumeMode::VerifyExisting) => "verified",
                     (_, true, ResumeMode::Skip) => "kept_unverified",
-                    _ => "processing_failed",
+                    _ => "not_written",
                 };
-                row["delivery"] = status.into();
+                row["delivery"] = outcome.into();
+                *counts.entry(outcome).or_default() += 1;
             }
+            report["delivery_counts"] = serde_json::to_value(counts)?;
             let encoded = serde_json::to_vec_pretty(&report)?;
             if args.json {
                 published_audit = Some(report);

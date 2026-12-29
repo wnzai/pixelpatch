@@ -5,7 +5,7 @@ use std::process::{Command, Output};
 
 use pixelpatch::audit::AuditSummary;
 use pixelpatch::fixture::generate_sample_png_bytes;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use walkdir::WalkDir;
 
@@ -68,6 +68,16 @@ fn published(root: &Path, report: &str, extra: &str, code: i32) -> Value {
         summary["items"].as_array().unwrap().len(),
         audit["items"].as_array().unwrap().len()
     );
+    let counts = &audit["delivery_counts"];
+    let rows = audit["items"].as_array().unwrap();
+    assert_eq!(counts.as_object().unwrap().len(), 4);
+    let mut total = 0;
+    for state in ["written", "kept_unverified", "verified", "not_written"] {
+        let count = rows.iter().filter(|row| row["delivery"] == state).count();
+        assert_eq!(counts[state], count, "{report}: {state}");
+        total += count;
+    }
+    assert_eq!(audit["total_items"], total);
     summary
 }
 
@@ -86,7 +96,11 @@ fn delivery_requires_a_batch_report_and_explains_missing_fields() {
         "written",
         "kept_unverified",
         "verified",
-        "processing_failed",
+        "not_written",
+        "delivery_counts",
+        "unreadable",
+        "status",
+        "quality only",
         "unknown",
     ] {
         assert!(text.contains(term), "{text}");
@@ -110,6 +124,7 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
         serde_json::from_slice::<Value>(&legacy).unwrap()
     );
     assert!(summary["audit"]["items"][0].get("delivery").is_none());
+    assert!(summary["audit"].get("delivery_counts").is_none());
     let image = fs::read(root.join("out/photo.png")).unwrap();
     fs::remove_file(root.join("out/photo.png")).unwrap();
 
@@ -132,6 +147,11 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
                 .unwrap(),
             expected
         );
+        audit
+            .as_object_mut()
+            .unwrap()
+            .remove("delivery_counts")
+            .unwrap();
         assert_eq!(audit, serde_json::from_slice::<Value>(&legacy).unwrap());
         assert_eq!(fs::read(root.join("out/photo.png")).unwrap(), image);
         assert_eq!(summary["items"][0]["ok"], expected == "written");
@@ -142,6 +162,33 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("terminal.json")).unwrap()).unwrap();
     assert_eq!(report["items"][0]["delivery"], "kept_unverified");
+    assert_eq!(report["delivery_counts"]["kept_unverified"], 1);
+}
+
+#[test]
+fn delivery_counts_distinguish_three_runs_with_the_same_quality() {
+    let dir = album(&["a.png", "b.png"]);
+    let root = dir.path();
+    let mut quality = None;
+    for (report, flags, expected) in [
+        ("new.json", "", [2, 0, 0]),
+        ("kept.json", "", [0, 2, 0]),
+        ("verified.json", "--verify-existing", [0, 0, 2]),
+    ] {
+        let result = published(root, report, flags, 0);
+        let mut audit = result["audit"].clone();
+        let [written, kept, verified] = expected;
+        assert_eq!(
+            audit
+                .as_object_mut()
+                .unwrap()
+                .remove("delivery_counts")
+                .unwrap(),
+            json!({"written": written, "kept_unverified": kept, "verified": verified, "not_written": 0})
+        );
+        audit.as_object_mut().unwrap().remove("items");
+        assert_eq!(quality.get_or_insert_with(|| audit.clone()), &audit);
+    }
 }
 
 #[test]
@@ -161,7 +208,7 @@ fn delivery_tracks_scan_order_despite_same_names_and_independent_quality() {
         ("a/cover.png", "kept_unverified"),
         ("b/cover.png", "kept_unverified"),
         ("c/cover.png", "written"),
-        ("d/cover.png", "processing_failed"),
+        ("d/cover.png", "not_written"),
     ]) {
         assert_eq!(item["id"].as_str().unwrap().replace('\\', "/"), id);
         assert_eq!(item["delivery"], outcome);
@@ -170,6 +217,10 @@ fn delivery_tracks_scan_order_despite_same_names_and_independent_quality() {
     for index in [1, 3] {
         assert_eq!(items[index]["findings"][0]["code"], "processing_failed");
     }
+    assert_eq!(
+        summary["audit"]["delivery_counts"],
+        json!({"written": 1, "kept_unverified": 2, "verified": 0, "not_written": 1})
+    );
     assert_eq!(summary["failed"], 1);
     assert_eq!(summary["skipped"], 2);
     assert_eq!(summary["succeeded"], 1);
@@ -198,6 +249,7 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
     assert_eq!(data["published"], false);
     assert_eq!(data["not_published"], 2);
     assert_eq!(data["succeeded"], 0);
+    assert!(data["audit"].get("delivery_counts").is_none());
     assert!(
         data["audit"]["items"]
             .as_array()
@@ -233,6 +285,7 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
     let data: Value = serde_json::from_slice(&kept.stdout).unwrap();
     assert_eq!(data["not_published"], 0);
     assert_eq!(data["skipped"], 2);
+    assert!(data["audit"].get("delivery_counts").is_none());
     assert!(
         data["audit"]["items"]
             .as_array()
@@ -266,6 +319,7 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
     assert_eq!(data["items"][1]["verification_status"], "error");
     assert_eq!(data["items"][2]["verification_status"], "verified");
     assert_eq!(data["succeeded"], 0);
+    assert!(data["audit"].get("delivery_counts").is_none());
     assert!(
         data["audit"]["items"]
             .as_array()

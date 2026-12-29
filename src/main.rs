@@ -1000,7 +1000,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 summary.total_duration_ms
             );
         }
-        println!("  {}", summary.bytes_line());
+        if diagnostics.is_none() || summary.succeeded > 0 {
+            println!("  {}", summary.bytes_line());
+        }
         if let Some(count) = summary.verified_existing {
             println!("  Verified {count} existing output(s) byte for byte");
         }

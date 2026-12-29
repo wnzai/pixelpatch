@@ -302,6 +302,55 @@ try {
             f"Direct commands failed: {output}")
 
 
+def check_relative_install(shell, work, probe, installer, release):
+    """Only called after the hosted Windows guard. Restore the disposable user's PATH."""
+    env = os.environ.copy()
+    env["PSMODULEPATH"] = str(Path(shell[0]).parent / "Modules")
+    parent = work / "relative install"
+    elsewhere = work / "elsewhere"
+    parent.mkdir(exist_ok=True)
+    elsewhere.mkdir(exist_ok=True)
+    binary = parent / "regular" / EXE
+    original = run(shell + ["-Command", "[Environment]::GetEnvironmentVariable('Path','User') | ConvertTo-Json"], env, work)
+    env["PP_ORIGINAL"] = json.loads(original) or ""
+    env["PP_TARGET"] = str(binary)
+    try:
+        # Include historical relative entries and an empty entry.
+        run(shell + ["-Command", r"""
+            [Environment]::SetEnvironmentVariable('Path', '.\legacy;;.\prior', 'User')
+        """], env, work)
+        for case in ("relative-explicit", "relative-default"):
+            log = run(shell + ["-File", str(probe), installer, r".\regular", str(release[0]),
+                               RESUME_RELEASE, case], env, parent)
+            require(f"Installed to {binary.resolve()}" in log, log)
+            if case == "relative-explicit":
+                require("User PATH was not changed" in log, log)
+                continue
+            require(log.count("Added ") == 1 and f"Added {binary.resolve().parent} to" in log, log)
+            path = run(shell + ["-Command", """
+                ([Environment]::GetEnvironmentVariable('Path','Machine') + ';' +
+                    [Environment]::GetEnvironmentVariable('Path','User')) | ConvertTo-Json
+            """], env, work)
+            terminal = {**env, "PATH": json.loads(path)}
+            result = run(shell + ["-Command", """
+                $ErrorActionPreference = 'Stop'
+                if ((Get-Command pixelpatch).Source -ine $env:PP_TARGET) { throw 'Wrong target' }
+                pixelpatch --version
+                if ($LASTEXITCODE) { throw 'Version failed' }
+                pixelpatch doctor
+                if ($LASTEXITCODE) { throw 'Doctor failed' }
+            """], terminal, elsewhere)
+            require(f"pixelpatch {RESUME_RELEASE[1:]}" in result and sha(binary.read_bytes()) == release[2], result)
+            print(f"{shell[0]} fresh elsewhere, absolute PATH once: {result.strip()}")
+    finally:
+        run(shell + ["-Command", """
+            [Environment]::SetEnvironmentVariable('Path', $env:PP_ORIGINAL, 'User')
+            if ([Environment]::GetEnvironmentVariable('Path','User') -cne $env:PP_ORIGINAL) {
+                throw 'User PATH restoration failed'
+            }
+        """], env, work)
+
+
 def windows_resolution(work, originals, baseline, earlier, release):
     """Isolate command precedence in child processes and check every PATH scope."""
     installer = str(ROOT / "install.ps1")
@@ -326,10 +375,18 @@ function Invoke-WebRequest($Uri, $OutFile) {
 if ($Case -eq 'function') {
     function pixelpatch { throw 'Installer ran an unrelated command' }
 }
-if ($Case -eq 'semicolon-default') {
+if ($Case -in 'semicolon-default', 'relative-default') {
     & $Installer -InstallDir $Destination -Version $Tag
 } else {
     & $Installer -InstallDir $Destination -Version $Tag -NoModifyPath
+}
+if ($Case -eq 'relative-default') {
+    $dir = (Get-Item -LiteralPath $Destination).FullName
+    $expected = "$user;$dir"
+    if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $expected) { throw 'Wrong persisted directory' }
+    & $Installer -InstallDir $dir -Version $Tag
+    & $Installer -InstallDir $Destination -Version $Tag
+    $user = $expected
 }
 if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
     $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
@@ -347,6 +404,8 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
     prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
     for host in ("pwsh", "powershell.exe"):
         shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
+        if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+            check_relative_install(shell, work, probe, installer, release)
         for label, entries, expected in cases:
             env = os.environ.copy()
             # A runner launched under pwsh can leave Windows PowerShell 5.1
@@ -435,7 +494,7 @@ def windows_defaults(work, originals, baseline, old, new):
     def verify(tag, expected):
         current = paths()
         require(current["machine"] == before["machine"], "Machine PATH changed")
-        require(current["user"].split(";") == entries + [str(destination)],
+        require([item for item in current["user"].split(";") if item] == entries + [str(destination)],
                 "User PATH did not preserve its entries and append the default directory once")
         terminal = env.copy()
         terminal["PATH"] = os.pathsep.join([current["machine"], current["user"]])

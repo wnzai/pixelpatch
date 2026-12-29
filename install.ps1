@@ -59,20 +59,21 @@ try {
 
     # A relative InstallDir can inherit a separator from its parent directory.
     $Installed = Get-Item -LiteralPath $Dest
-    $HasPathSeparator = $Installed.DirectoryName.Contains(";")
+    $AbsoluteDir = $Installed.DirectoryName
+    $HasPathSeparator = $AbsoluteDir.Contains(";")
     if (-not $NoModifyPath -and -not $HasPathSeparator) {
         $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if (-not $UserPath) { $UserPath = "" }
-        $Entries = $UserPath -split ";" | Where-Object { $_ -ne "" }
-        if ($Entries -notcontains $InstallDir) {
-            $NewPath = ($Entries + $InstallDir) -join ";"
+        $Entries = $UserPath -split ";"
+        if ($Entries -notcontains $AbsoluteDir) {
+            $NewPath = if ($UserPath -and -not $UserPath.EndsWith(";")) { "$UserPath;$AbsoluteDir" } else { "$UserPath$AbsoluteDir" }
             [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
-            Write-Host "Added $InstallDir to your User PATH (open a new terminal to load the change)."
+            Write-Host "Added $AbsoluteDir to your User PATH (open a new terminal to load the change)."
         }
     }
 
-    Write-Host "Installed to $Dest"
-    & $Dest --version
+    Write-Host "Installed to $($Installed.FullName)"
+    & $Installed.FullName --version
     Write-Host ""
     # Inspect PowerShell's actual choice without running a competing command.
     $Current = Get-Command pixelpatch -ErrorAction SilentlyContinue
@@ -94,7 +95,7 @@ try {
         }
         # Escape apostrophes for literal, copyable PowerShell arguments.
         $QuotedExe = $Installed.FullName.Replace("'", "''")
-        $QuotedDir = $Installed.DirectoryName.Replace("'", "''")
+        $QuotedDir = $AbsoluteDir.Replace("'", "''")
         Write-Host "Use the installed executable directly:"
         Write-Host "  & '$QuotedExe' --version"
         Write-Host "  & '$QuotedExe' doctor"

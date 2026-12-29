@@ -103,7 +103,7 @@ command -v pixelpatch
 pixelpatch --version
 ```
 
-On **Windows (PowerShell)**, the installer appends a missing directory to User PATH unless you pass `-NoModifyPath`. It checks the installer session. A new terminal can pick up the change, but an earlier copy, alias or function can still take precedence. Check with `Get-Command pixelpatch -All`. To use the default installation directly and optionally put its directory first for this session only:
+On **Windows (PowerShell)**, the installer appends a missing directory to User PATH unless you pass `-NoModifyPath`. For a relative `-InstallDir` such as `.\regular`, it records the absolute directory so the command works from other folders. Existing entries retain their order, including any old relative entries. It checks the installer session. A new terminal can pick up the change, but an earlier copy, alias or function can still take precedence. Check with `Get-Command pixelpatch -All`. To use the default installation directly and optionally put its directory first for this session only:
 
 ```powershell
 $bin = Join-Path $env:LOCALAPPDATA 'Programs\PixelPatch\bin'

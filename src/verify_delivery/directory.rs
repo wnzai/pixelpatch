@@ -65,12 +65,27 @@ impl Check {
         });
     }
 
-    pub(super) fn print(&self) {
-        let outcome = if self.clean() { "passed" } else { "failed" };
+    pub(super) fn print_summary(&self, passed: bool, unconfirmed: usize) {
+        let outcome = if passed { "passed" } else { "failed" };
         println!(
-            "Directory check {outcome}. Extra files: {}. Unchecked entries: {}.",
+            "Verification {outcome}. Unconfirmed listed items: {unconfirmed}. Extra files: {}. Unchecked entries: {}.",
             self.extra_files, self.unchecked
         );
+        if self.extra_files > 0 {
+            println!("Review extra files before delivery and confirm which belong in this folder.");
+        }
+        if self.unchecked > 0 {
+            println!(
+                "Complete the directory check before delivery by resolving access or path safety issues."
+            );
+        }
+    }
+
+    pub(super) fn print_issues(&self) {
+        if self.clean() {
+            return;
+        }
+        println!("Directory findings:");
         for issue in &self.issues {
             let status = match issue.status {
                 IssueKind::ExtraFile => "extra_file",

@@ -438,14 +438,16 @@ fn print_issues(checked: &Verification) {
             }
         }
     }
-    if checked.counts.matched == checked.total_items {
-        println!("All listed files match the trusted report byte for byte.");
-    } else {
-        let remaining = checked.total_items - checked.counts.matched;
-        if remaining == 1 {
-            println!("1 listed item remains unconfirmed.");
+    if checked.directory_check.is_none() {
+        if checked.counts.matched == checked.total_items {
+            println!("All listed files match the trusted report byte for byte.");
         } else {
-            println!("{remaining} listed items remain unconfirmed.");
+            let remaining = checked.total_items - checked.counts.matched;
+            if remaining == 1 {
+                println!("1 listed item remains unconfirmed.");
+            } else {
+                println!("{remaining} listed items remain unconfirmed.");
+            }
         }
     }
     let warnings = checked
@@ -506,6 +508,12 @@ pub(super) fn command(
             serde_json::to_string_pretty(&checked).expect("serializable verification")
         );
     } else {
+        if let Some(directory) = &checked.directory_check {
+            directory.print_summary(
+                checked.all_matched,
+                checked.total_items - checked.counts.matched,
+            );
+        }
         if issues_only {
             print_issues(&checked);
         } else {
@@ -529,7 +537,7 @@ pub(super) fn command(
             checked.overall_status.as_str()
         );
         if let Some(directory) = &checked.directory_check {
-            directory.print();
+            directory.print_issues();
         }
     }
     i32::from(!checked.all_matched)

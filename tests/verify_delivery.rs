@@ -1036,6 +1036,70 @@ fn strict_json(root: &Path, code: i32) -> Value {
 }
 
 #[test]
+fn strict_first_line_reports_the_combined_result_in_both_terminal_modes() {
+    let dir = album();
+    let root = dir.path();
+    let received = root.join("received");
+    for folder in ["a", "b"] {
+        fs::remove_file(received.join(folder).join("photo.png")).unwrap();
+    }
+    let listed = received.join("a/photo.jpg");
+    let old = received.join("older album");
+    fs::create_dir(&old).unwrap();
+    let extra = old.join("original.jpg");
+    let check = |unconfirmed: usize, extras: usize, unchecked: usize| {
+        let failed = unconfirmed + extras + unchecked > 0;
+        let outcome = if failed { "failed" } else { "passed" };
+        let headline = format!(
+            "Verification {outcome}. Unconfirmed listed items: {unconfirmed}. Extra files: {extras}. Unchecked entries: {unchecked}."
+        );
+        for mode in [&[][..], &["--issues-only"][..]] {
+            let text = strict(root, mode, i32::from(failed));
+            assert_eq!(text.lines().next(), Some(headline.as_str()), "{text}");
+            for label in [
+                "Unconfirmed listed items:",
+                "Extra files:",
+                "Unchecked entries:",
+            ] {
+                assert_eq!(text.matches(label).count(), 1, "{text}");
+            }
+            assert!(
+                !text.contains("All listed files match") && !text.contains("remain unconfirmed")
+            );
+            assert!(text.contains("Report quality") && text.contains("2 listed"));
+            assert_eq!(text.contains("[missing] \"a/photo.jpg\""), unconfirmed != 0);
+            assert_eq!(
+                text.contains("[extra_file] \"older album/original.jpg\""),
+                extras != 0
+            );
+            assert_eq!(text.contains("[match]"), mode.is_empty());
+            if failed && unconfirmed == 0 {
+                assert!(!text.contains("Ask the sender"), "{text}");
+                assert!(text.contains("before delivery"), "{text}");
+                assert!(!text.contains("delete") && !text.contains("overwrite"));
+            }
+            assert_eq!(text.contains("Review extra files"), extras > 0);
+            assert_eq!(text.contains("Complete the directory check"), unchecked > 0);
+        }
+    };
+    check(0, 0, 0);
+    fs::write(&extra, b"left over").unwrap();
+    check(0, 1, 0);
+    fs::rename(&listed, root.join("saved.jpg")).unwrap();
+    check(1, 1, 0);
+    fs::remove_file(&extra).unwrap();
+    check(1, 0, 0);
+    fs::rename(root.join("saved.jpg"), listed).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("absent", received.join("link")).unwrap();
+        check(0, 0, 1);
+        fs::write(&extra, b"old").unwrap();
+        check(0, 1, 1);
+    }
+}
+
+#[test]
 fn reject_extra_scans_all_files_and_preserves_the_original_verification() {
     let dir = album();
     let root = dir.path();
@@ -1096,7 +1160,7 @@ fn reject_extra_scans_all_files_and_preserves_the_original_verification() {
         result
     );
     let compact = strict(root, &["--issues-only"], 1);
-    assert!(compact.contains("All listed files match"));
+    assert!(compact.starts_with("Verification failed. Unconfirmed listed items: 0."));
     assert!(!compact.contains("a/photo.jpg"));
     for mode in [&[][..], &["--issues-only"][..]] {
         let text = strict(root, mode, 1);

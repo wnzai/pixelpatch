@@ -696,11 +696,20 @@ def check_relative_install(shell, work, probe, installer, release):
         """], env, work)
 
 
+def check_windows_diagnosis(log, label, expected):
+    # A collision retry and an absent CLI both have an empty search path.
+    # Functions take precedence even though they have no executable file.
+    shadowed = expected is not None or label == "function"
+    reason = ("Current session: another command takes precedence:" if shadowed
+              else "Current session: pixelpatch was not found on PATH.")
+    require(any(line.startswith(reason) for line in log.splitlines())
+            and "User PATH was not changed (-NoModifyPath)." in log.splitlines(),
+            f"Wrong diagnosis: {label} (expected {reason})\n{log}")
+
+
 def windows_resolution(work, originals, baseline, earlier, release):
     """Isolate command precedence in child processes and check every PATH scope."""
     installer = str(ROOT / "install.ps1")
-    target = work / "Pat's new bin $tools & files"
-    binary = target / EXE
     old = earlier / EXE
     old_hash = sha(old.read_bytes())
     probe = work / "resolution.ps1"
@@ -716,6 +725,55 @@ $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
 function Invoke-WebRequest($Uri, $OutFile) {
     $source = if ($Uri.EndsWith('.sha256')) { "$Archive.sha256" } else { $Archive }
     Copy-Item -LiteralPath $source -Destination $OutFile
+}
+if ($Case -eq 'directory') {
+    foreach ($kind in 'directory', 'junction') {
+        $blocked = Join-Path $Destination "$kind blocked bin"
+        $target = Join-Path $blocked 'pixelpatch.exe'
+        New-Item -ItemType Directory -Path $blocked -Force | Out-Null
+        $contents = if ($kind -eq 'junction') { Join-Path $Destination 'linked contents' } else { $target }
+        New-Item -ItemType Directory -Path $contents -Force | Out-Null
+        if ($kind -eq 'junction') {
+            New-Item -ItemType Junction -Path $target -Target $contents | Out-Null
+        }
+        $inner = Join-Path $contents 'pixelpatch.exe'
+        $marker = Join-Path $contents 'other.txt'
+        Set-Content -LiteralPath $inner -Value 'user executable' -Encoding ascii
+        Set-Content -LiteralPath $marker -Value 'user data' -Encoding ascii
+        $before = Get-FileHash -LiteralPath $inner, $marker
+        foreach ($source in 'pinned', 'custom', 'default') {
+            $options = @{ InstallDir = $blocked }
+            if ($source -eq 'pinned') { $options.Version = $Tag }
+            if ($source -eq 'custom') { $options.Repo = 'example/repo' }
+            if ($env:PIXELPATCH_TEST_HOSTED_DEFAULTS -ne 'true') { $options.NoModifyPath = $true }
+            $reason = ''
+            # Retain messages already emitted even when the installer throws.
+            $output = [System.Text.StringBuilder]::new()
+            try {
+                & $Installer @options 6>&1 | ForEach-Object { [void]$output.AppendLine([string]$_) }
+            } catch {
+                $reason = $_.Exception.Message
+            }
+            if (!$reason.Contains($target) -or !$reason.Contains('is a directory') -or
+                !$reason.Contains('-InstallDir') -or !$reason.Contains('same command') -or
+                $reason.Contains('https://') -ne ($source -eq 'default') -or
+                "$output" -match 'Installed to|Added .*PATH') {
+                throw "Unexpected collision result: $reason $output"
+            }
+            Write-Output "Protected $kind ($source): $reason"
+        }
+        if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
+            $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
+        if ($kind -eq 'junction' -and !((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Junction replaced'
+        }
+        if (@(Get-ChildItem -LiteralPath $contents -Force).Count -ne 2 -or
+            @(Get-ChildItem -LiteralPath $blocked -Force).Count -ne 1) { throw 'Unexpected residue' }
+        foreach ($file in $before) {
+            if ((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash) { throw 'User file changed' }
+        }
+        Write-Output "Protected $kind, nested files and all PATH scopes"
+    }
 }
 if ($Case -eq 'function') {
     function pixelpatch { throw 'Installer ran an unrelated command' }
@@ -739,18 +797,25 @@ $command = Get-Command pixelpatch -ErrorAction SilentlyContinue
 if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 'Lookup: missing' }
 """)
     system = str(Path(os.environ["SystemRoot"]) / "System32")
-    cases = [("shadowed", [earlier, target], old), ("first", [target, earlier], binary),
-             ("absent", [], None), ("function", [target], None)]
-    # Only the disposable hosted runner may exercise the unflagged installer.
-    if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
-        require_hosted_windows()
-        cases.extend([("semicolon-default", [], None), ("semicolon-explicit", [earlier], old)])
-    exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
-    prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
     for host in ("pwsh", "powershell.exe"):
+        # Each shell needs a fresh junction and its own protected contents.
+        # Never remove an existing reparse point to reset the next fixture.
+        sandbox = work / f"resolution-{host}"
+        sandbox.mkdir()
+        target = sandbox / "Pat's new bin $tools & files"
+        binary = target / EXE
+        cases = [("directory", [], None), ("shadowed", [earlier, target], old),
+                 ("first", [target, earlier], binary),
+                 ("absent", [], None), ("function", [target], None)]
+        # Only the disposable hosted runner may exercise the unflagged installer.
+        if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+            require_hosted_windows()
+            cases.extend([("semicolon-default", [], None), ("semicolon-explicit", [earlier], old)])
+        exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
+        prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
         shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
         if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
-            check_relative_install(shell, work, probe, installer, release)
+            check_relative_install(shell, sandbox, probe, installer, release)
         for label, entries, expected in cases:
             env = os.environ.copy()
             # A runner launched under pwsh can leave Windows PowerShell 5.1
@@ -760,11 +825,16 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
             folder, cwd = target, work
             if label.startswith("semicolon-"):
                 # The relative case has no separator in the argument itself.
-                folder = work / "Pat's tools; $tools & files" / "bin"
+                folder = sandbox / "Pat's tools; $tools & files" / "bin"
                 folder.parent.mkdir(exist_ok=True)
                 if label == "semicolon-default":
                     cwd = folder.parent
             argument = ".\\bin" if cwd != work else str(folder)
+            if label == "directory":
+                # Seed a real older file in the alternate bin before retrying.
+                folder.mkdir(exist_ok=True)
+                shutil.copyfile(old, binary)
+                require(sha(binary.read_bytes()) == old_hash, "Failed to seed the old CLI")
             log = run(shell + ["-File", str(probe), installer, argument, str(release[0]),
                                RESUME_RELEASE, label], env, cwd)
             print(f"Isolated Windows PATH {host} {label}:\n{log.strip()}")
@@ -791,8 +861,7 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
                 continue
             require("  pixelpatch doctor" not in log and "  pixelpatch serve" not in log,
                     "Bare next steps select a different command or no command")
-            reason = "not found on PATH" if label == "absent" else "another command takes precedence"
-            require(reason in log and "User PATH was not changed" in log, f"Wrong diagnosis: {label}")
+            check_windows_diagnosis(log, label, expected)
             if label == "shadowed":
                 require(str(old) in log, "Missing the actual command path")
             for command in [exe + " --version", exe + " doctor", exe + " serve --port 7860", prepend]:

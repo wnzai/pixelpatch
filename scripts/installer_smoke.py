@@ -275,6 +275,8 @@ def windows_resolution(work, originals, baseline, earlier, release):
     # for each shell. The unmocked upgrade and default tests still use HTTPS.
     probe.write_text("""param($Installer, $Destination, $Archive, $Tag, $Case)
 $ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 cannot render Expand-Archive progress in a redirected console.
+$ProgressPreference = 'SilentlyContinue'
 $process = $env:Path
 $user = [Environment]::GetEnvironmentVariable('Path', 'User')
 $machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')

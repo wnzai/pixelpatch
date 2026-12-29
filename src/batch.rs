@@ -373,7 +373,8 @@ pub fn run_batch_with_gate(
                 error: None,
             });
 
-            let output = std::fs::read(&output_path)
+            let output = std::fs::File::open(&output_path)
+                .and_then(read_for_resume)
                 .map_err(|err| PixelPatchError::path_io("read existing output", &output_path, err))
                 .and_then(|bytes| {
                     let (img, fmt) = decode_rgba(&bytes).map_err(|err| {
@@ -610,6 +611,21 @@ pub fn run_batch_with_gate(
     })
 }
 
+// Only ordinary resume audits decode the old output. Keep an unrecognized
+// prefix for the normal decoder diagnostic, without buffering its payload.
+// A recognized signature alone says nothing about validity or metadata: pass
+// the entire file on to the existing decoder and audit, reusing the prefix.
+fn read_for_resume(mut file: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(crate::ops::IMAGE_PROBE_BYTES);
+    file.by_ref()
+        .take(crate::ops::IMAGE_PROBE_BYTES as u64)
+        .read_to_end(&mut bytes)?;
+    if crate::ops::probe_image(&bytes).is_ok() {
+        file.read_to_end(&mut bytes)?;
+    }
+    Ok(bytes)
+}
+
 fn verify_existing(path: &Path, expected: &[u8]) -> Result<()> {
     let read_error = |err| PixelPatchError::path_io("read existing output", path, err);
     let file = std::fs::File::open(path).map_err(read_error)?;
@@ -714,6 +730,63 @@ pub fn scan_images(root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_probe_bounds_rejected_reads_and_preserves_recognized_streams() {
+        struct Fault;
+        impl Read for Fault {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "unreadable tail",
+                ))
+            }
+        }
+
+        // A one-byte short read must not terminate probing. The reader fails
+        // if even one byte beyond the complete prefix is requested.
+        for brand in [b"heic", b"avif", b"none"] {
+            let mut prefix = [0; 64];
+            prefix[..4].copy_from_slice(&128u32.to_be_bytes());
+            prefix[4..8].copy_from_slice(b"ftyp");
+            prefix[60..64].copy_from_slice(brand);
+            let reader = prefix[..1].chain(&prefix[1..]).chain(Fault);
+            let bytes = read_for_resume(reader).unwrap();
+            assert_eq!(bytes, prefix);
+            assert_eq!(
+                decode_rgba(&bytes).unwrap_err().to_string(),
+                decode_rgba(&[prefix, [0; 64]].concat())
+                    .unwrap_err()
+                    .to_string()
+            );
+        }
+
+        // Recognized signatures, even for a disabled codec or a malformed
+        // body, must still see any read error in the remaining bytes.
+        for magic in [
+            b"BM".as_slice(),
+            b"II*\0",
+            b"GIF89a",
+            b"RIFF1234WEBP",
+            b"\x89PNG\r\n\x1a\n",
+            b"\xff\xd8\xff",
+        ] {
+            let mut bytes = vec![0; 8193];
+            bytes[..magic.len()].copy_from_slice(magic);
+            let short = bytes[..1].chain(&bytes[1..]);
+            assert_eq!(read_for_resume(short).unwrap(), bytes);
+            let broken = bytes.as_slice().chain(Fault);
+            assert_eq!(
+                read_for_resume(broken).unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
+        assert!(read_for_resume(io::empty()).unwrap().is_empty());
+        assert_eq!(
+            read_for_resume(Fault).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
 
     #[test]
     fn verification_checks_the_stream_even_if_the_reported_size_matches() {

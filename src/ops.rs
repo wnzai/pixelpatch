@@ -115,8 +115,11 @@ pub fn decode_rgba(bytes: &[u8]) -> Result<(RgbaImage, Option<ImageFormat>)> {
     Ok((image.into_rgba8(), format))
 }
 
-/// Decode and apply orientation while retaining the decoder's pixel format.
-pub fn decode_image(bytes: &[u8]) -> Result<(DynamicImage, Option<ImageFormat>)> {
+// image 0.25.9 guesses from at most 16 bytes. Our ISO-BMFF check below
+// scans farther, including compatible brands ending at byte 64.
+pub(crate) const IMAGE_PROBE_BYTES: usize = 64;
+
+pub(crate) fn probe_image(bytes: &[u8]) -> Result<image::ImageReader<Cursor<&[u8]>>> {
     if bytes.is_empty() {
         return Err(PixelPatchError::InvalidParameter {
             name: "input",
@@ -132,13 +135,19 @@ pub fn decode_image(bytes: &[u8]) -> Result<(DynamicImage, Option<ImageFormat>)>
     let reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(PixelPatchError::from)?;
-    let guessed = reader.format();
-    if guessed.is_none() {
+    if reader.format().is_none() {
         return Err(PixelPatchError::InvalidParameter {
             name: "input",
             reason: "not a recognized image (supported inputs: PNG, JPEG, WebP, BMP, GIF)".into(),
         });
     }
+    Ok(reader)
+}
+
+/// Decode and apply orientation while retaining the decoder's pixel format.
+pub fn decode_image(bytes: &[u8]) -> Result<(DynamicImage, Option<ImageFormat>)> {
+    let reader = probe_image(bytes)?;
+    let guessed = reader.format();
     let mut decoder = reader.into_decoder()?;
     check_decode_dimensions(decoder.dimensions())?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -176,7 +185,7 @@ pub fn sniff_unsupported_container(bytes: &[u8]) -> Option<&'static str> {
         return None;
     }
     let box_len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    let end = box_len.clamp(12, bytes.len().min(64));
+    let end = box_len.clamp(12, bytes.len().min(IMAGE_PROBE_BYTES));
     let mut brands = vec![&bytes[8..12]];
     let mut i = 16;
     while i + 4 <= end {

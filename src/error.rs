@@ -10,7 +10,7 @@ pub enum PixelPatchError {
     #[error("I/O error: {0}")]
     Io(std::io::Error),
 
-    #[error("failed to {action} `{path}`: {cause}")]
+    #[error("failed to {action} `{path}`: {cause}{}", path_hint(.cause))]
     PathIo {
         action: &'static str,
         path: String,
@@ -82,5 +82,39 @@ impl PixelPatchError {
             path: path.display().to_string(),
             cause,
         }
+    }
+}
+
+// InvalidFilename also covers invalid characters on some platforms.
+fn path_hint(cause: &std::io::Error) -> &'static str {
+    #[cfg(unix)]
+    let too_long = cause.raw_os_error() == Some(rustix::io::Errno::NAMETOOLONG.raw_os_error());
+    #[cfg(windows)]
+    let too_long = cause.raw_os_error()
+        == Some(windows_sys::Win32::Foundation::ERROR_FILENAME_EXCED_RANGE as i32);
+    #[cfg(not(any(unix, windows)))]
+    let too_long = false;
+    if too_long {
+        ". Try a shorter path or filename. For deeply nested inputs, retry from a separate copy with shorter folder names."
+    } else {
+        ""
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+#[test]
+fn only_name_too_long_suggests_shortening_paths() {
+    #[cfg(unix)]
+    let code = rustix::io::Errno::NAMETOOLONG.raw_os_error();
+    #[cfg(windows)]
+    let code = windows_sys::Win32::Foundation::ERROR_FILENAME_EXCED_RANGE as i32;
+    let cause = std::io::Error::from_raw_os_error(code);
+    assert!(path_hint(&cause).contains("shorter"));
+    for kind in [
+        std::io::ErrorKind::PermissionDenied,
+        std::io::ErrorKind::StorageFull,
+        std::io::ErrorKind::InvalidInput,
+    ] {
+        assert_eq!(path_hint(&kind.into()), "");
     }
 }

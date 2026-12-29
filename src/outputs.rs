@@ -437,7 +437,7 @@ const PREFIX: &str = ".pixelpatch-";
 const MARKER: &str = "pixelpatch-transaction-v1";
 const PREPARING: &[u8] = b"preparing";
 
-fn create_marker(dir: &Path) -> Result<fs::File> {
+fn create_marker(dir: &Path) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(windows)]
@@ -470,6 +470,17 @@ fn ambiguous(dir: &Path) -> PixelPatchError {
         "ambiguous PixelPatch transaction at `{}`. {RETRY_GUIDANCE} A matching name or hard link cannot identify a backup. old/ may be absent or empty.",
         dir.display()
     ))
+}
+
+// The private directory disappears on failure. Identify the user's output.
+fn initialize_staging(dir: &Path, output: &Path) -> Result<fs::File> {
+    let marker = create_marker(dir)
+        .map_err(|e| PixelPatchError::path_io("create staging marker for", output, e))?;
+    for part in ["new", "old"] {
+        fs::create_dir(dir.join(part))
+            .map_err(|e| PixelPatchError::path_io("create staging directory for", output, e))?;
+    }
+    Ok(marker)
 }
 
 fn publishing_marker(dir: &Path) -> Result<Option<bool>> {
@@ -832,9 +843,7 @@ impl OutputPlan {
                     .rand_bytes(6)
                     .tempdir_in(&dir)
                     .map_err(|e| PixelPatchError::path_io("stage", &path, e))?;
-                let marker = create_marker(temp.path())?;
-                fs::create_dir(temp.path().join("new"))?;
-                fs::create_dir(temp.path().join("old"))?;
+                let marker = initialize_staging(temp.path(), &path)?;
                 tx.staging.insert(
                     dir.clone(),
                     Staging {
@@ -1012,6 +1021,40 @@ impl Drop for Transaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_setup_names_the_output_and_preserves_the_cause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let output = tmp.path().join("相册 report.json");
+        fs::write(&output, b"previous").unwrap();
+        for part in [MARKER, "new", "old"] {
+            {
+                let scratch = tempfile::tempdir_in(tmp.path()).unwrap();
+                fs::write(scratch.path().join(part), b"collision").unwrap();
+                let error = initialize_staging(scratch.path(), &output).unwrap_err();
+                let message = error.to_string();
+                assert!(message.contains(if part == MARKER {
+                    "create staging marker for"
+                } else {
+                    "create staging directory for"
+                }));
+                assert!(message.contains(&output.display().to_string()));
+                assert!(!message.contains(&scratch.path().display().to_string()));
+                assert!(!message.contains("shorter"));
+                assert!(matches!(error, PixelPatchError::PathIo { cause, .. }
+                    if cause.kind() == ErrorKind::AlreadyExists));
+            }
+            assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+            assert_eq!(fs::read(&output).unwrap(), b"previous");
+        }
+        let mut plan = OutputPlan::default();
+        plan.output(&output, "report", true).unwrap();
+        let mut tx = plan.prepare().unwrap();
+        tx.stage(&output, b"updated").unwrap();
+        tx.commit().unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"updated");
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
 
     #[cfg(unix)]
     #[test]

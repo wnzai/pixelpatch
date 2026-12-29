@@ -665,13 +665,13 @@ fn matches_encoded(mut file: impl Read, size: u64, mut expected: &[u8]) -> io::R
 
 impl BatchSummary {
     /// One-line human summary, e.g.
-    /// `5 written · 7 skipped (already exist, pass --overwrite) · 0 failed`.
+    /// `5 written · 7 skipped (kept, not compared with this recipe) · 0 failed`.
     pub fn counts_line(&self) -> String {
         let mut line = format!("{} written", self.succeeded);
         if self.skipped > 0 {
             line.push_str(&format!(" · {} skipped", self.skipped));
             if self.verified_existing.is_none() {
-                line.push_str(" (already exist, pass --overwrite)");
+                line.push_str(" (kept, not compared with this recipe)");
             }
         }
         line.push_str(&format!(" · {} failed", self.failed));

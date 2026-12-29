@@ -7954,12 +7954,22 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert.equal(requests.length, beforeOffline);
     await page.context().setOffline(false);
 
-    // Empty state on "Not generated" when all items generated (even though all failed audit).
+    // New selection resets the batch filter to All so unrelated tasks never inherit a stale filter.
     await notGenBtn.tap();
     await select([cover, cover]);
     await run();
+    assert.equal(await page.locator('[data-batch-filter="all"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 2);
+    assert.ok(await el("batchFilterNote").isHidden());
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
+
+    // Empty state on "Not generated" when all items generated (even though all failed audit).
+    await notGenBtn.tap();
     assert.equal(await el("batchItemList").innerText(), "Every image in this batch was generated.");
     assert.match(await el("batchFilterNote").innerText(), /^Showing 0 of 2\./);
+    // A filter tap explains the empty list beside the list, never twice.
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
+    assert.equal(await el("batchResults").locator("[data-show-all]:visible").count(), 1);
     // The action keeps one line while the note wraps beside it at 320px.
     const action = el("batchFilterNote").locator("[data-show-all]");
     assert.deepEqual(await action.evaluate(node => {
@@ -7970,25 +7980,161 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     }), {lines: 1, fits: true});
     await el("studioLanguageBtn").tap();
     assert.equal(await el("batchItemList").innerText(), "本批图片全部已生成。");
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
     await page.locator('[data-batch-filter="attention"]').tap();
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
     assert.equal(await el("batchItemList").locator(".variant-tile").count(), 2);
     assert.equal(await el("batchItemList").locator("button").count(), 2);
 
-    // Continuation batch preserves original #25 / #26 positions under "Not generated" and "All".
+    // Continuation batch resets filter to All and preserves original #25 / #26 positions.
     await notGenBtn.tap();
     await select([...Array(24).fill(cover), cover, bad]);
     await run();
+    await notGenBtn.tap();
     await el("batchQueueInfo").locator(".queue-advance").tap();
     const cont = await run();
     assert.equal(cont.succeeded, 1);
     assert.equal(cont.failed, 1);
+    assert.equal(await page.locator('[data-batch-filter="all"]').getAttribute("aria-pressed"), "true");
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 2);
+    assert.match(await el("batchItemList").innerText(), /#25 封面\.png.*审计未通过.*下载 #25/s);
+    assert.match(await el("batchItemList").innerText(), /#26 第36张\.png.*未生成.*处理失败/s);
+    await notGenBtn.tap();
     assert.equal(await el("batchItemList").locator(".variant-tile").count(), 1);
     assert.match(await el("batchItemList").innerText(), /^#26 第36张\.png/s);
     assert.match(await el("batchFilterNote").innerText(), /^显示 1\/2 项/);
-    await page.locator('[data-batch-filter="all"]').tap();
-    assert.match(await el("batchItemList").innerText(), /#25 封面\.png.*审计未通过.*下载 #25/s);
-    assert.match(await el("batchItemList").innerText(), /#26 第36张\.png.*未生成.*处理失败/s);
-    console.log("Batch outcome badges, not-generated filter, offline ZIP, empty state and continuation passed");
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
+
+    // Continuation batch where all files pass starts directly on All (no 0/2 empty list).
+    await select([cover, bad, ...Array(22).fill(cover), cover, cover]);
+    await run();
+    await notGenBtn.tap();
+    await el("batchQueueInfo").locator(".queue-advance").tap();
+    const contPass = await run();
+    assert.equal(contPass.succeeded, 2);
+    assert.equal(contPass.failed, 0);
+    assert.equal(await page.locator('[data-batch-filter="all"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 2);
+    assert.match(await el("batchItemList").innerText(), /#25 封面\.png.*#26 封面\.png/s);
+
+    // Same-batch offline disconnect recovery preserves active filter and original positions.
+    await select([cover, bad]);
+    const sameMixed = await run();
+    await notGenBtn.tap();
+    await page.context().setOffline(true);
+    try {
+      for (let i = 0; i < 2; i++) {
+        const failedReq = page.waitForEvent("requestfailed", r => r.url().endsWith("/api/batch"));
+        await el("runWebBatchBtn").tap();
+        await failedReq;
+        await el("batchResults").waitFor();
+        assert.equal(await notGenBtn.getAttribute("aria-pressed"), "true");
+        assert.equal(await el("batchItemList").locator(".variant-tile").count(), 1);
+        assert.match(await el("batchItemList").innerText(), /^#2 第36张\.png/s);
+      }
+      const offlineZip = page.waitForEvent("download");
+      await el("downloadBatchZipBtn").tap();
+      const offlineNames = JSON.parse(execFileSync("python3", ["-c", `
+import json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    print(json.dumps(z.namelist()))
+`, await (await offlineZip).path()]));
+      assert.equal(offlineNames.length, 1);
+      assert.equal(Number(offlineNames[0].split("-")[0]), 1);
+    } finally {
+      await page.context().setOffline(false);
+    }
+
+    // Recoverable crop failure: (a) single-item retry resets filter to All; (b) same-batch rerun keeps filter with reachable top Show all.
+    await page.setViewportSize({width: 320, height: 632});
+    await el("fileInput").setInputFiles(cover);
+    await el("exportBtn").waitFor();
+    await page.waitForSelector("#exportBtn:enabled");
+    const smallB64 = await page.evaluate(async () => {
+      const resp = await fetch("/api/sample");
+      const fd = new FormData();
+      fd.append("image", await resp.blob(), "small.png");
+      fd.append("recipe", JSON.stringify({version: 1, name: "s", operations: [{op: "resize", width: 120, height: 90, fit: "exact"}], strip_metadata: true}));
+      const r = await fetch("/api/process", {method: "POST", body: fd});
+      return (await r.json()).image_base64;
+    });
+    const smallImg = {name: "小图.png", mimeType: "image/png", buffer: Buffer.from(smallB64, "base64")};
+    const applyOps = async ops => {
+      await page.locator('[data-surface="single"]').tap();
+      await page.locator('[data-tab="history"]').tap();
+      await el("recipeJsonArea").fill(JSON.stringify({version: 1, name: "r", operations: ops, strip_metadata: true}));
+      const proc = page.waitForResponse("**/api/process");
+      await el("applyJsonBtn").tap();
+      await proc;
+      await page.locator('[data-surface="batch"]').tap();
+    };
+
+    // (a) Single-item retry after selecting Not generated shows #2 immediately when retry succeeds.
+    await applyOps([{op: "crop", x: 0, y: 0, width: 200, height: 200}]);
+    await select([cover, smallImg]);
+    const cropRun = await run();
+    assert.equal(cropRun.succeeded, 1);
+    assert.equal(cropRun.failed, 1);
+    await notGenBtn.tap();
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 1);
+    await el("batchQueueInfo").locator(".queue-failures").tap();
+    await el("batchQueueInfo").locator(".queue-retry").first().tap();
+    await applyOps([{op: "resize", width: 100, height: 80, fit: "exact"}]);
+    const retryOk = await run();
+    assert.equal(retryOk.succeeded, 1);
+    assert.equal(await page.locator('[data-batch-filter="all"]').getAttribute("aria-pressed"), "true");
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 1);
+    assert.match(await el("batchItemList").innerText(), /^#2 小图\.png.*下载 #2/s);
+
+    // (b) Same-batch in-place rerun preserves Not generated filter and surfaces reachable Show all at top of results.
+    await applyOps([{op: "crop", x: 0, y: 0, width: 200, height: 200}]);
+    await select([cover, smallImg]);
+    await run();
+    await notGenBtn.tap();
+    await applyOps([{op: "resize", width: 100, height: 80, fit: "exact"}]);
+    const inPlaceOk = await run();
+    assert.equal(inPlaceOk.succeeded, 2);
+    assert.equal(await notGenBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 0);
+    assert.ok(await el("batchEmptyFilterNotice").isVisible());
+    assert.match(await el("batchEmptyFilterNotice").innerText(), /^「未生成」筛选在 2 项结果中没有匹配。ZIP 和下载不受筛选影响。\s*显示全部$/);
+    // One notice and one action: the list note stays hidden while the top notice explains the run.
+    assert.ok(await el("batchFilterNote").isHidden());
+    assert.equal(await el("batchResults").locator("[data-show-all]:visible").count(), 1);
+    const topAction = el("batchEmptyFilterNotice").locator("[data-show-all]");
+    assert.deepEqual(await topAction.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+    }), 1);
+    const topPos = await el("batchEmptyFilterNotice").evaluate(node => {
+      const r = node.getBoundingClientRect();
+      return {top: Math.round(r.top), bottom: Math.round(r.bottom), vh: innerHeight, overflow: document.documentElement.scrollWidth - innerWidth};
+    });
+    assert.equal(topPos.overflow, 0);
+    assert.ok(topPos.top >= 0 && topPos.bottom <= topPos.vh, `expected top notice in viewport, got ${JSON.stringify(topPos)}`);
+    // Switching language redraws the same notice in place without moving it below the list or adding a second action.
+    await el("studioLanguageBtn").tap();
+    assert.match(await el("batchEmptyFilterNotice").innerText(), /^Not generated matches none of the 2 results\. ZIPs and downloads are not filtered\.\s*Show all$/);
+    await el("studioLanguageBtn").tap();
+    assert.ok(await el("batchFilterNote").isHidden());
+    // Offline keyboard Show all from top notice restores all cards and focuses All filter.
+    await page.context().setOffline(true);
+    const beforeTopShowAll = requests.length;
+    const topShowAll = el("batchEmptyFilterNotice").locator("[data-show-all]");
+    await topShowAll.focus();
+    await topShowAll.press("Enter");
+    assert.equal(requests.length, beforeTopShowAll);
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.batchFilter), "all");
+    assert.ok(await el("batchEmptyFilterNotice").isHidden());
+    assert.ok(await el("batchFilterNote").isHidden());
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 2);
+    assert.match(await el("batchItemList").innerText(), /#1 封面\.png.*#2 小图\.png/s);
+    await page.context().setOffline(false);
+    console.log("Batch outcome badges, not-generated filter, offline ZIP, empty state, retry reset and top Show all passed");
   } finally {
     await page.close();
   }

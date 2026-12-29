@@ -10,7 +10,7 @@ use pixelpatch::audit::{
     builtin_audit_profiles, find_audit_profile,
 };
 use pixelpatch::batch::{
-    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_image_encoder,
+    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_observing_errors,
     scan_images,
 };
 use pixelpatch::contact_sheet::{
@@ -24,7 +24,7 @@ use pixelpatch::intent::{AiEndpointConfig, suggest_recipe, suggest_recipe_offlin
 use pixelpatch::metrics::compute_image_stats;
 use pixelpatch::ops::{
     EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
-    render_file,
+    render_file_with_step,
 };
 use pixelpatch::outputs::{OutputPlan, SourceGuard};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
@@ -810,6 +810,50 @@ fn check_input_extension(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+fn crop_hint(error: &pixelpatch::error::PixelPatchError, step: usize) -> Option<String> {
+    use pixelpatch::error::PixelPatchError;
+    let &PixelPatchError::InvalidCrop {
+        x,
+        y,
+        width,
+        height,
+        img_width,
+        img_height,
+    } = error
+    else {
+        return None;
+    };
+    let mut hint = format!("Crop step {step} ({img_width}x{img_height}): ");
+    let right = (u64::from(x) + u64::from(width)).saturating_sub(u64::from(img_width));
+    let bottom = (u64::from(y) + u64::from(height)).saturating_sub(u64::from(img_height));
+    let mut edges = Vec::new();
+    if right > 0 {
+        edges.push(format!("right by {right} px"));
+    }
+    if bottom > 0 {
+        edges.push(format!("bottom by {bottom} px"));
+    }
+    if !edges.is_empty() {
+        hint.push_str(&format!("exceeds {}. ", edges.join(", ")));
+    }
+    if x >= img_width || y >= img_height {
+        hint.push_str(&format!("Start outside image. Choose x < {img_width} and y < {img_height} before sizing the crop."));
+    } else {
+        hint.push_str(&format!(
+            "At ({x}, {y}) for this image only: width 1..={}, height 1..={} px.",
+            img_width - x,
+            img_height - y
+        ));
+    }
+    Some(hint)
+}
+
+fn print_crop_retry() {
+    eprintln!(
+        "  Retry: Adjust the recipe for all inputs and rerun the entire batch in a new empty output directory to avoid mixing old results. Keep verification and quality gates (including --verify-existing if used). Use fresh --audit-report and --contact-sheet paths if requested. Recheck quality."
+    );
+}
+
 async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
         bail!("input file does not exist: {}", args.input.display());
@@ -852,13 +896,15 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let processed = render_file(
+    let mut step = 0;
+    let processed = render_file_with_step(
         &args.input,
         &args.output,
         &recipe,
         fmt_override,
         args.quality,
         target_max_bytes,
+        &mut step,
     )
     .map_err(|err| match err {
         pixelpatch::error::PixelPatchError::PathIo { .. } => anyhow::Error::new(err),
@@ -866,6 +912,11 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
             anyhow::Error::new(err).context(format!("invalid output {}", args.output.display()))
         }
         other => {
+            if !args.json
+                && let Some(hint) = crop_hint(&other, step)
+            {
+                eprintln!("{hint}");
+            }
             anyhow::Error::new(other).context(format!("failed to process {}", args.input.display()))
         }
     })?;
@@ -1072,7 +1123,8 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         ResumeMode::Skip
     };
     let mut published_audit = None;
-    let delivery = run_batch_with_image_encoder(
+    let mut crop_hints = std::collections::BTreeMap::new();
+    let delivery = run_batch_observing_errors(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -1162,6 +1214,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
             Ok(encoded)
         },
+        |index, step, error| {
+            if !args.json
+                && let Some(hint) = crop_hint(error, step)
+            {
+                crop_hints.insert(index, hint);
+            }
+        },
     )?;
     let summary = delivery.summary;
     let issues = (!args.json
@@ -1197,9 +1256,12 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                     summary.skipped, summary.failed
                 );
             }
-            for item in &summary.items {
+            for (index, item) in summary.items.iter().enumerate() {
                 if let Some(err) = &item.error {
                     eprintln!("  [FAIL] {} -> {err}", item.input);
+                    if let Some(hint) = crop_hints.get(&index) {
+                        eprintln!("    {hint}");
+                    }
                 }
             }
             if let Some(audit) = &summary.audit {
@@ -1209,8 +1271,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 eprintln!("{note}");
             }
         }
+        if !crop_hints.is_empty() {
+            print_crop_retry();
+        }
         if let Some(issues) = &issues {
-            issues.print_recovery(summary.failed, false, false);
+            issues.print_recovery(summary.failed - crop_hints.len(), false, false);
         }
         if let Some(diagnostics) = &diagnostics {
             bail!(
@@ -1294,7 +1359,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         if let Some(audit) = &summary.audit {
             print_audit_human(audit, Some(&summary), args.issues_only);
         }
-        for item in &summary.items {
+        for (index, item) in summary.items.iter().enumerate() {
             if let Some(report) = &item.report {
                 for warning in &report.warnings {
                     eprintln!("note: {}: {warning}", item.input);
@@ -1306,6 +1371,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
             if let Some(err) = &item.error {
                 eprintln!("  [FAIL] {} -> {err}", item.input);
+                if let Some(hint) = crop_hints.get(&index) {
+                    eprintln!("    {hint}");
+                }
             }
         }
         if let Some(abort) = summary.verification_abort
@@ -1320,8 +1388,15 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         if let Some(note) = &kept_note {
             eprintln!("{note}");
         }
+        if !crop_hints.is_empty() {
+            print_crop_retry();
+        }
         if let Some(issues) = &issues {
-            issues.print_recovery(summary.failed, report_path.is_some(), sheet_written);
+            issues.print_recovery(
+                summary.failed - crop_hints.len(),
+                report_path.is_some(),
+                sheet_written,
+            );
         }
         if let Some(report_path) = report_path {
             println!("  Audit report : {}", report_path.display());
@@ -1330,7 +1405,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
 
     if summary.failed > 0 {
         if let Some(abort) = summary.verification_abort {
-            if !args.json {
+            if !args.json && crop_hints.is_empty() {
                 eprintln!(
                     "  Retry: resolve all direct errors first. Keep --verify-existing even in a new output directory to avoid partial publication on processing errors."
                 );

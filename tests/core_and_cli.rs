@@ -4459,3 +4459,143 @@ fn cli_audit_warns_on_extension_mismatch_without_touching_files() {
     assert!(out.status.success());
     assert!(item_codes(&out).is_empty());
 }
+
+#[test]
+fn crop_guidance_uses_oriented_step_dimensions_and_only_direct_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photos = root.join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    for orientation in [6, 8] {
+        let path = photos.join(format!("{orientation}.jpg"));
+        image::RgbImage::new(120, 79).save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(path, jpeg_with_orientation(&bytes, orientation)).unwrap();
+    }
+    image::RgbImage::new(100, 150)
+        .save(photos.join("ok.png"))
+        .unwrap();
+    std::fs::write(photos.join("broken.png"), b"bad").unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for mode in [vec![], vec!["--issues-only", "--verify-existing"]] {
+        let mut args = vec![
+            "batch",
+            "-i",
+            "photos",
+            "-o",
+            if mode.is_empty() { "normal" } else { "strict" },
+            "--crop",
+            "20,30,60,91",
+        ];
+        args.extend(mode);
+        let err = run(&args);
+        assert_eq!(
+            err.matches("right by 1 px, bottom by 1 px").count(),
+            2,
+            "{err}"
+        );
+        assert_eq!(err.matches("new empty output directory").count(), 1);
+        assert_eq!(err.matches("width 1..=59, height 1..=90").count(), 2);
+        assert!(err.contains("broken.png"));
+    }
+    for (spec, expected) in [
+        ("79,0,1,1", "outside"),
+        ("0,0,0,2", "greater than zero"),
+        ("1,1,4294967295,4294967295", "right by 4294967217 px"),
+    ] {
+        let err = run(&[
+            "apply",
+            "-i",
+            "photos/6.jpg",
+            "-o",
+            "result.png",
+            "--crop",
+            spec,
+        ]);
+        assert!(err.contains(expected), "{err}");
+        assert!(!root.join("result.png").exists());
+    }
+    std::fs::write(
+        root.join("steps.json"),
+        r#"{"version":1,"name":"steps","strip_metadata":true,"operations":[
+            {"op":"crop","x":0,"y":0,"width":30,"height":40},
+            {"op":"crop","x":1,"y":2,"width":30,"height":40}
+        ]}"#,
+    )
+    .unwrap();
+    let err = run(&[
+        "apply",
+        "-i",
+        "photos/8.jpg",
+        "-o",
+        "result.png",
+        "--recipe",
+        "steps.json",
+    ]);
+    assert!(
+        err.contains("30x40 image") && err.contains("width 1..=29, height 1..=38"),
+        "{err}"
+    );
+    assert!(err.contains("Crop step 2 (30x40)"));
+    std::fs::write(
+        root.join("resize.json"),
+        r#"{"version":1,"name":"resize","operations":[
+            {"op":"resize","width":40},
+            {"op":"crop","x":20,"y":30,"width":59,"height":89}
+        ]}"#,
+    )
+    .unwrap();
+    let err = run(&[
+        "apply",
+        "-i",
+        "photos/8.jpg",
+        "-o",
+        "result.png",
+        "--recipe",
+        "resize.json",
+    ]);
+    assert!(
+        err.contains("Crop step 2 (40x61)") && err.contains("width 1..=20, height 1..=31"),
+        "{err}"
+    );
+    let err = run(&[
+        "batch",
+        "-i",
+        "photos",
+        "-o",
+        "json",
+        "--crop",
+        "20,30,60,91",
+        "--json",
+    ]);
+    assert!(!err.contains("Crop step"));
+    std::fs::create_dir(root.join("valid")).unwrap();
+    std::fs::copy(photos.join("6.jpg"), root.join("valid/6.jpg")).unwrap();
+    let err = run(&[
+        "batch",
+        "-i",
+        "valid",
+        "-o",
+        "gated",
+        "--crop",
+        "20,30,59,89",
+        "--audit-profile",
+        "strict",
+        "--fail-on",
+        "fail",
+        "--gate-before-publish",
+    ]);
+    assert!(err.contains("quality audit gate triggered"), "{err}");
+    assert!(!err.contains("Crop step"));
+    assert!(!root.join("gated/6.jpg").exists());
+    let err = run(&["batch", "-i", "photos", "-o", "other", "--crop", "0,0,1,1"]);
+    assert!(!err.contains("new empty output directory"));
+}

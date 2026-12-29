@@ -446,13 +446,23 @@ pub fn process_bytes(
     recipe: &Recipe,
     options: EncodeOptions,
 ) -> Result<ProcessedImage> {
+    process_bytes_with_step(input_bytes, recipe, options, &mut 0)
+}
+
+/// Record the one-based operation index for CLI diagnostics on failure.
+pub(crate) fn process_bytes_with_step(
+    input_bytes: &[u8],
+    recipe: &Recipe,
+    options: EncodeOptions,
+    step: &mut usize,
+) -> Result<ProcessedImage> {
     recipe.validate()?;
     let started = Instant::now();
     let (before_img, detected_fmt) = decode_rgba(input_bytes)?;
     let animated = is_animated_image(input_bytes, detected_fmt);
     let before_stats = compute_image_stats(&before_img, input_bytes.len());
 
-    let applied = apply_recipe_with_scale(&before_img, recipe)?;
+    let applied = apply_recipe_with_scale(&before_img, recipe, step)?;
     let after_img = applied.image;
     let timings = applied.timings;
     let (mut scale_x, mut scale_y) = applied.scale;
@@ -592,6 +602,27 @@ pub fn render_file(
     jpeg_quality: u8,
     target_max_bytes: Option<usize>,
 ) -> Result<ProcessedImage> {
+    render_file_with_step(
+        input_path,
+        output_path,
+        recipe,
+        format_override,
+        jpeg_quality,
+        target_max_bytes,
+        &mut 0,
+    )
+}
+
+/// Record the one-based operation index for CLI diagnostics on failure.
+pub fn render_file_with_step(
+    input_path: &Path,
+    output_path: &Path,
+    recipe: &Recipe,
+    format_override: Option<OutputFormat>,
+    jpeg_quality: u8,
+    target_max_bytes: Option<usize>,
+    step: &mut usize,
+) -> Result<ProcessedImage> {
     let bytes =
         std::fs::read(input_path).map_err(|e| PixelPatchError::path_io("read", input_path, e))?;
     let format = match format_override {
@@ -617,7 +648,7 @@ pub fn render_file(
         },
     };
 
-    process_bytes(
+    process_bytes_with_step(
         &bytes,
         recipe,
         EncodeOptions {
@@ -625,6 +656,7 @@ pub fn render_file(
             jpeg_quality,
             target_max_bytes,
         },
+        step,
     )
 }
 
@@ -636,11 +668,15 @@ struct AppliedRecipe {
 }
 
 pub fn apply_recipe(source: &RgbaImage, recipe: &Recipe) -> Result<(RgbaImage, Vec<StepTiming>)> {
-    let applied = apply_recipe_with_scale(source, recipe)?;
+    let applied = apply_recipe_with_scale(source, recipe, &mut 0)?;
     Ok((applied.image, applied.timings))
 }
 
-fn apply_recipe_with_scale(source: &RgbaImage, recipe: &Recipe) -> Result<AppliedRecipe> {
+fn apply_recipe_with_scale(
+    source: &RgbaImage,
+    recipe: &Recipe,
+    step: &mut usize,
+) -> Result<AppliedRecipe> {
     recipe.validate()?;
     let mut current = source.clone();
     let mut timings = Vec::with_capacity(recipe.operations.len());
@@ -648,7 +684,8 @@ fn apply_recipe_with_scale(source: &RgbaImage, recipe: &Recipe) -> Result<Applie
     let mut scale_y = 1.0_f64;
     let mut flattened_alpha = false;
 
-    for op in &recipe.operations {
+    for (index, op) in recipe.operations.iter().enumerate() {
+        *step = index + 1;
         if matches!(
             *op,
             Operation::PadSquare {

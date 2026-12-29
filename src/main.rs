@@ -46,13 +46,14 @@ enum Commands {
     Apply(ApplyArgs),
     /// Process all supported images in a directory using one deterministic recipe.
     Batch(BatchArgs),
-    /// Check only the listed files offline against a trusted batch delivery report.
+    /// Check files offline against a trusted batch delivery report.
     ///
     /// Compares encoded bytes in read-only mode. A match does not prove quality,
-    /// recipe or origin. Extra files are ignored. Exit 0 means only that all listed
-    /// bytes matched, even if the report contains quality warnings or failures.
-    /// Exit 1 means at least one could not be confirmed. Exit 2 means an invalid
-    /// report or root. Use output_relative_path, never the input id. Linked files,
+    /// recipe or origin. By default extra files are ignored. Exit 0 requires all
+    /// listed bytes to match and any requested directory check to pass. Reported
+    /// quality does not affect this. Exit 1 means unconfirmed bytes or a failed
+    /// directory check. Exit 2 means an invalid report or root.
+    /// Use output_relative_path, never the input id. Linked files,
     /// special files and path traversal are rejected. Missing evidence and not_written
     /// cannot pass. Matching kept_unverified files may predate the current recipe.
     VerifyDelivery {
@@ -62,6 +63,13 @@ enum Commands {
         /// Received output directory. Use the same directory layout as the sender.
         #[arg(long)]
         root: PathBuf,
+        /// Also check the whole root recursively, including hidden files, non-images
+        /// and attachments (even the report itself). Keep the report outside the root.
+        /// Empty directories are allowed. Extra files are never read or hashed.
+        /// Unlisted files, links, special entries or incomplete scans cause exit 1.
+        /// Combines with --issues-only or --json. Use a stable tree during the check.
+        #[arg(long)]
+        reject_extra: bool,
         /// Group unconfirmed items by action and hide byte matches in the terminal.
         /// Verification, counts and exit codes are unchanged.
         #[arg(long, conflicts_with = "json")]
@@ -537,7 +545,14 @@ async fn run() -> anyhow::Result<()> {
             root,
             json,
             issues_only,
-        } => std::process::exit(verify_delivery::command(&report, &root, json, issues_only)),
+            reject_extra,
+        } => std::process::exit(verify_delivery::command(
+            &report,
+            &root,
+            json,
+            issues_only,
+            reject_extra,
+        )),
         Commands::ExportPack(args) => cmd_export_pack(args).await,
         Commands::ContactSheet(args) => cmd_contact_sheet(args),
         Commands::Audit(args) => cmd_audit(args),

@@ -361,3 +361,6 @@ pub fn build_contact_sheet(
     }
     sheet.finish()
 }
+
+mod batch_png;
+pub(crate) use batch_png::BatchSheet;

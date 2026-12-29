@@ -311,3 +311,53 @@ fn rollback_gate_and_json_keep_their_output() {
     assert!(root.join("j.json").is_file());
     assert_eq!(digests(&root.join("out")), before);
 }
+
+#[test]
+fn verified_sheet_discards_completed_bands_on_late_failure_then_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for i in 0..9 {
+        color_png(&root.join(format!("src/{i}.png")), i);
+    }
+    assert!(
+        batch(root, &["--contact-sheet", "first.png"])
+            .status
+            .success()
+    );
+    let original = digests(&root.join("out"));
+    let last = root.join("out/8.jpg");
+    let saved = fs::read(&last).unwrap();
+    fs::write(&last, b"damaged").unwrap();
+    let damaged = digests(&root.join("out"));
+    let args = [
+        "--verify-existing",
+        "--contact-sheet",
+        "retry.png",
+        "--audit-report",
+        "retry.json",
+    ];
+    let failed = batch(root, &args);
+    assert_eq!(failed.status.code(), Some(1), "{:?}", text(&failed));
+    assert!(!root.join("retry.png").exists() && !root.join("retry.json").exists());
+    assert_eq!(digests(&root.join("out")), damaged);
+    fs::write(last, saved).unwrap();
+    let mut gated = args.to_vec();
+    gated.extend([
+        "--min-width",
+        "1000",
+        "--fail-on",
+        "fail",
+        "--gate-before-publish",
+    ]);
+    let withheld = batch(root, &gated);
+    assert_eq!(withheld.status.code(), Some(1), "{:?}", text(&withheld));
+    assert!(!root.join("retry.png").exists() && !root.join("retry.json").exists());
+    assert_eq!(digests(&root.join("out")), original);
+    let recovered = batch(root, &args);
+    assert!(recovered.status.success(), "{:?}", text(&recovered));
+    assert_eq!(digests(&root.join("out")), original);
+    assert_eq!(
+        fs::read(root.join("first.png")).unwrap(),
+        fs::read(root.join("retry.png")).unwrap()
+    );
+}

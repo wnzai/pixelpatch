@@ -4485,13 +4485,17 @@ fn crop_guidance_uses_oriented_step_dimensions_and_only_direct_failures() {
         assert_eq!(output.status.code(), Some(1));
         String::from_utf8(output.stderr).unwrap()
     };
-    for mode in [vec![], vec!["--issues-only", "--verify-existing"]] {
+    for (directory, mode) in [
+        ("normal", vec![]),
+        ("strict", vec!["--issues-only", "--verify-existing"]),
+        ("gate", vec!["--fail-on", "fail", "--gate-before-publish"]),
+    ] {
         let mut args = vec![
             "batch",
             "-i",
             "photos",
             "-o",
-            if mode.is_empty() { "normal" } else { "strict" },
+            directory,
             "--crop",
             "20,30,60,91",
         ];
@@ -4505,6 +4509,50 @@ fn crop_guidance_uses_oriented_step_dimensions_and_only_direct_failures() {
         assert_eq!(err.matches("new empty output directory").count(), 1);
         assert_eq!(err.matches("width 1..=59, height 1..=90").count(), 2);
         assert!(err.contains("broken.png"));
+        assert_eq!(err.matches("Retry:").count(), 1, "{err}");
+        assert!(err.contains("resolve all direct errors first"), "{err}");
+        assert!(err.contains("other reported errors"), "{err}");
+        assert!(err.contains("--audit-report") && err.contains("--contact-sheet"));
+        if directory == "strict" {
+            assert!(err.contains("3 direct error(s), 1 rolled back"), "{err}");
+        }
+    }
+    std::fs::remove_file(photos.join("broken.png")).unwrap();
+    let only_crop = run(&[
+        "batch",
+        "-i",
+        "photos",
+        "-o",
+        "rollback",
+        "--crop",
+        "20,30,60,91",
+        "--verify-existing",
+    ]);
+    assert!(
+        only_crop.contains("2 direct error(s), 1 rolled back"),
+        "{only_crop}"
+    );
+    assert!(!only_crop.contains("other reported errors"));
+    assert_eq!(only_crop.matches("Retry:").count(), 1);
+    std::fs::write(photos.join("broken.png"), b"bad").unwrap();
+    let retry = run(&[
+        "batch",
+        "-i",
+        "photos",
+        "-o",
+        "retry",
+        "--crop",
+        "20,30,59,89",
+        "--verify-existing",
+    ]);
+    assert!(
+        retry.contains("1 direct error(s), 3 rolled back"),
+        "{retry}"
+    );
+    assert!(!retry.contains("Crop step"));
+    assert!(retry.contains("resolve all direct errors first"));
+    for name in ["ok.png", "6.jpg", "8.jpg"] {
+        assert!(!root.join("retry").join(name).exists());
     }
     for (spec, expected) in [
         ("79,0,1,1", "outside"),

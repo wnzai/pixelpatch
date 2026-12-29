@@ -848,9 +848,19 @@ fn crop_hint(error: &pixelpatch::error::PixelPatchError, step: usize) -> Option<
     Some(hint)
 }
 
-fn print_crop_retry() {
+fn print_crop_retry(summary: &BatchSummary, crop_count: usize) {
+    // Strict failure totals include discarded successes. Only direct errors
+    // need a fix before a clean retry.
+    let direct = summary
+        .verification_abort
+        .map_or(summary.failed, |abort| abort.errors);
+    let first = if direct > crop_count {
+        "Check the other reported errors and resolve all direct errors first. "
+    } else {
+        ""
+    };
     eprintln!(
-        "  Retry: Adjust the recipe for all inputs and rerun the entire batch in a new empty output directory to avoid mixing old results. Keep verification and quality gates (including --verify-existing if used). Use fresh --audit-report and --contact-sheet paths if requested. Recheck quality."
+        "  Retry: {first}Adjust the recipe for all inputs and rerun the entire batch in a new empty output directory to avoid mixing old results. Keep verification and quality gates (including --verify-existing if used). Use fresh --audit-report and --contact-sheet paths if requested. Recheck quality."
     );
 }
 
@@ -1052,13 +1062,8 @@ impl BatchAuditIssues {
         details.join(" · ")
     }
 
-    fn print_recovery(
-        &self,
-        processing_failures: usize,
-        report_written: bool,
-        sheet_written: bool,
-    ) {
-        if processing_failures > 0 || self.source_comparison_errors > 0 {
+    fn print_recovery(&self, needs_input_retry: bool, report_written: bool, sheet_written: bool) {
+        if needs_input_retry || self.source_comparison_errors > 0 {
             eprintln!("  Retry: Check the listed failed inputs and their reported errors.");
         }
         if self.unreadable_outputs > 0 {
@@ -1272,10 +1277,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
         }
         if !crop_hints.is_empty() {
-            print_crop_retry();
+            print_crop_retry(&summary, crop_hints.len());
         }
         if let Some(issues) = &issues {
-            issues.print_recovery(summary.failed - crop_hints.len(), false, false);
+            issues.print_recovery(summary.failed > 0 && crop_hints.is_empty(), false, false);
         }
         if let Some(diagnostics) = &diagnostics {
             bail!(
@@ -1389,11 +1394,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             eprintln!("{note}");
         }
         if !crop_hints.is_empty() {
-            print_crop_retry();
+            print_crop_retry(&summary, crop_hints.len());
         }
         if let Some(issues) = &issues {
             issues.print_recovery(
-                summary.failed - crop_hints.len(),
+                summary.failed > 0 && crop_hints.is_empty(),
                 report_path.is_some(),
                 sheet_written,
             );

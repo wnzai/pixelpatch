@@ -7,7 +7,9 @@ use pixelpatch::audit::{
     AuditPolicy, AuditSummary, FailOnThreshold, audit_path_with_report, builtin_audit_profiles,
     find_audit_profile,
 };
-use pixelpatch::batch::{BatchOptions, BatchSummary, ResumeMode, run_batch_with_gate, scan_images};
+use pixelpatch::batch::{
+    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_gate, scan_images,
+};
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
 };
@@ -872,11 +874,18 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
-        println!(
-            "Batch complete: {} in {:.2} ms",
-            summary.counts_line(),
-            summary.total_duration_ms
-        );
+        if let Some(abort) = summary.verification_abort {
+            println!(
+                "Batch not published: {} direct error(s), {} rolled back, {} verified",
+                abort.errors, abort.rolled_back, summary.skipped
+            );
+        } else {
+            println!(
+                "Batch complete: {} in {:.2} ms",
+                summary.counts_line(),
+                summary.total_duration_ms
+            );
+        }
         println!("  {}", summary.bytes_line());
         if let Some(count) = summary.verified_existing {
             println!("  Verified {count} existing output(s) byte for byte");
@@ -901,9 +910,22 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                     eprintln!("note: {}: {warning}", item.input);
                 }
             }
+            // List every cause once. The audit below carries the per-path
+            // rollback labels without repeating the same error hundreds of times.
+            if item.verification_status == Some(VerificationStatus::RolledBack) {
+                continue;
+            }
             if let Some(err) = &item.error {
                 eprintln!("  [FAIL] {} -> {err}", item.input);
             }
+        }
+        if let Some(abort) = summary.verification_abort
+            && abort.rolled_back > 0
+        {
+            eprintln!(
+                "  [ROLLBACK] Not published because the verified batch failed: {} file(s). See [rolled back] paths in the audit.",
+                abort.rolled_back
+            );
         }
         if let Some(audit) = &summary.audit {
             print_audit_human(audit, Some(&summary));
@@ -916,10 +938,19 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     }
 
     if summary.failed > 0 {
-        if args.verify_existing {
+        if let Some(abort) = summary.verification_abort {
+            // A long audit may have pushed the actionable paths off screen.
+            let first = summary
+                .items
+                .iter()
+                .find(|item| item.verification_status == Some(VerificationStatus::Error))
+                .expect("a verification abort has at least one direct error");
             bail!(
-                "verified batch failed for {} file(s); no outputs published",
-                summary.failed
+                "verified batch failed: {} direct error(s), {} rolled back; no outputs published; first cause: {} -> {}",
+                abort.errors,
+                abort.rolled_back,
+                first.input,
+                first.output
             );
         }
         if !args.json {
@@ -1209,7 +1240,15 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>) {
                 (_, _, false) if result.error.is_none() => "not published",
                 _ => "not written",
             };
-            (format!("[{delivery}] {}", item.id), result.error.is_some())
+            let reason = match result.verification_status {
+                Some(VerificationStatus::Error) => " [cause]",
+                Some(VerificationStatus::RolledBack) => " [rolled back]",
+                _ => "",
+            };
+            (
+                format!("[{delivery}] {}{reason}", item.id),
+                result.error.is_some(),
+            )
         } else {
             (item.filename.clone(), false)
         };

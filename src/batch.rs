@@ -30,6 +30,22 @@ pub struct BatchOptions {
     pub contact_sheet: Option<PathBuf>,
 }
 
+/// Delivery outcome on a verification abort, independent of audit severity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    Error,
+    RolledBack,
+    Verified,
+}
+
+/// Counts before staged images are folded into the legacy failed total.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct VerificationAbort {
+    pub errors: usize,
+    pub rolled_back: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BatchItemResult {
     pub input: String,
@@ -43,6 +59,8 @@ pub struct BatchItemResult {
     pub report: Option<ProcessReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_status: Option<VerificationStatus>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -55,6 +73,9 @@ pub struct BatchSummary {
     /// Number of existing outputs matched byte for byte in verification mode.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_existing: Option<usize>,
+    /// Only set when a verification or processing error cancels publication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification_abort: Option<VerificationAbort>,
     pub failed: usize,
     pub total_bytes_before: usize,
     pub total_bytes_after: usize,
@@ -343,6 +364,7 @@ pub fn run_batch_with_gate(
             // of passing on an empty run.
             skipped += 1;
             items.push(BatchItemResult {
+                verification_status: None,
                 input: input_path.display().to_string(),
                 output: output_path.display().to_string(),
                 ok: false,
@@ -445,6 +467,7 @@ pub fn run_batch_with_gate(
                     builder.add_image(&processed.image);
                 }
                 items.push(BatchItemResult {
+                    verification_status: None,
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
                     ok: !existing,
@@ -483,6 +506,7 @@ pub fn run_batch_with_gate(
                     msg.clone(),
                 ));
                 items.push(BatchItemResult {
+                    verification_status: None,
                     input: input_path.display().to_string(),
                     output: output_path.display().to_string(),
                     ok: false,
@@ -497,8 +521,21 @@ pub fn run_batch_with_gate(
     // A failed strict run publishes nothing. Reflect discarded work in the
     // summary so neither the CLI nor JSON claims a staged image was written.
     let abort = verify && failed > 0;
+    let verification_abort = abort.then_some(VerificationAbort {
+        errors: failed,
+        rolled_back: succeeded,
+    });
     if abort {
         for (item, audit) in items.iter_mut().zip(&mut audit_items) {
+            // Capture the real outcome before rollback makes both groups
+            // look identical to older readers (ok=false and an error).
+            item.verification_status = Some(if item.skipped {
+                VerificationStatus::Verified
+            } else if item.ok {
+                VerificationStatus::RolledBack
+            } else {
+                VerificationStatus::Error
+            });
             if item.ok {
                 let message = "Not published because the verified batch failed";
                 item.ok = false;
@@ -559,6 +596,7 @@ pub fn run_batch_with_gate(
             succeeded,
             skipped,
             verified_existing: verify.then_some(skipped),
+            verification_abort,
             failed,
             total_bytes_before: total_before,
             total_bytes_after: total_after,

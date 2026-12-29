@@ -221,6 +221,37 @@ fn damaged_old_output_and_unwritten_image_have_distinct_nonmatching_states() {
         assert_eq!(row["delivery"], delivery);
         assert_eq!(row["status"], status);
     }
+    let before = inventory(root);
+    let short = cli(
+        root,
+        &[
+            "verify-delivery",
+            "--report",
+            "mixed.json",
+            "--root",
+            "mixed",
+            "--issues-only",
+        ],
+        1,
+    );
+    let text = String::from_utf8(short.stdout).unwrap();
+    assert!(
+        text.contains("Ask the sender for usable verification evidence:")
+            && text.contains("[no_basis] \"bad.png\"")
+            && text.contains("delivery kept_unverified"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Ask the sender to produce the unwritten images:")
+            && text.contains("[not_written] \"<no output path>\" (input \"broken.png\""),
+        "{text}"
+    );
+    assert!(!text.contains("[match]") && !text.contains("new.png") && !text.contains("stale.png"));
+    assert!(
+        text.contains("2 kept_unverified") && text.contains("2 failed"),
+        "{text}"
+    );
+    assert_eq!(inventory(root), before);
 }
 
 #[test]
@@ -357,6 +388,13 @@ fn rejects_directory_and_hard_link_even_when_content_matches() {
     assert!(checked["items"][0]["actual_sha256"].is_null());
     fs::remove_file(&path).unwrap();
     fs::create_dir(&path).unwrap();
+    let text = compact(root, 1);
+    assert!(
+        text.contains("Check local access and path safety")
+            && text.contains("[unsafe_path]")
+            && !text.contains("resend"),
+        "{text}"
+    );
     assert_eq!(verify(root, 1)["items"][0]["status"], "unsafe_path");
     fs::remove_dir(&path).unwrap();
     fs::rename(&outside, &path).unwrap();
@@ -451,6 +489,14 @@ fn literal_backslashes_control_characters_and_large_trailing_bytes() {
     file.set_len(8 * 1024 * 1024).unwrap();
     drop(file);
     assert_eq!(verify(root, 1)["items"][0]["status"], "mismatch");
+    let short = compact(root, 1);
+    assert!(!short.contains('\u{1b}'));
+    let issues = short
+        .lines()
+        .filter(|line| line.starts_with('['))
+        .collect::<Vec<_>>();
+    assert_eq!(issues.len(), 1, "{short}");
+    assert!(issues[0].starts_with("[mismatch]") && issues[0].contains(&format!("{name:?}")));
 }
 
 #[cfg(windows)]
@@ -500,8 +546,18 @@ fn only_the_trusted_report_is_a_basis_and_scan_results_have_no_default_fallback(
     let help = cli(root, &["verify-delivery", "--help"], 0);
     let text = String::from_utf8(help.stdout).unwrap();
     for term in [
-        "trusted", "offline", "--report", "--root", "--json", "Exit 0", "Exit 1", "Exit 2",
-        "ignored", "quality",
+        "trusted",
+        "offline",
+        "--report",
+        "--root",
+        "--json",
+        "Exit 0",
+        "Exit 1",
+        "Exit 2",
+        "ignored",
+        "quality",
+        "--issues-only",
+        "byte matches",
     ] {
         assert!(text.contains(term), "{text}");
     }
@@ -529,6 +585,15 @@ fn denied_file_is_unreadable_and_does_not_hide_the_other_result() {
         ],
         if denied { 1 } else { 0 },
     );
+    if denied {
+        let text = compact(root, 1);
+        assert!(
+            text.contains("[unreadable]")
+                && text.contains("Check local access")
+                && !text.contains("resend"),
+            "{text}"
+        );
+    }
     fs::set_permissions(&p, original).unwrap();
     let checked: Value = serde_json::from_slice(&result.stdout).unwrap();
     if denied {
@@ -601,4 +666,250 @@ fn a_verified_batch_still_checks_the_received_bytes_and_ignores_extras() {
     assert_eq!(checked["items"][0]["delivery"], "verified");
     assert_eq!(checked["items"][0]["status"], "mismatch");
     assert_eq!(checked["items"][1]["status"], "match");
+}
+
+fn compact(root: &Path, code: i32) -> String {
+    let result = cli(
+        root,
+        &[
+            "verify-delivery",
+            "--root",
+            "received",
+            "--report",
+            "audit.json",
+            "--issues-only",
+        ],
+        code,
+    );
+    assert!(result.stderr.is_empty());
+    String::from_utf8(result.stdout).unwrap()
+}
+
+#[test]
+fn large_album_issues_only_keeps_every_unconfirmed_path_and_full_json() {
+    let dir = album();
+    let root = dir.path();
+    let mut data = report(root);
+    let mut entries = Vec::new();
+    // Two real JPEG outputs alternate across a 120-image manifest. Use stale
+    // PNGs as extra files, just as in the unmodified recipient fixture.
+    for n in 1..=120 {
+        let mut row = data["items"][n % 2].clone();
+        let name = format!("封面{n:03}.jpg");
+        let file = root.join("received").join(&name);
+        fs::copy(
+            root.join(if n % 2 == 0 {
+                "received/a/photo.jpg"
+            } else {
+                "received/b/photo.jpg"
+            }),
+            &file,
+        )
+        .unwrap();
+        row["id"] = json!(format!("封面{n:03}.png"));
+        row["filename"] = json!(name);
+        row["output_relative_path"] = json!(name);
+        entries.push(row);
+    }
+    data["items"] = Value::Array(entries);
+    data["total_items"] = json!(120);
+    data["failed"] = json!(120);
+    data["total_bytes"] = json!(data["total_bytes"].as_u64().unwrap() * 60);
+    data["delivery_counts"]["written"] = json!(119);
+    data["delivery_counts"]["kept_unverified"] = json!(1);
+    data["items"][75]["delivery"] = json!("kept_unverified");
+    store(root, &data);
+    // A hash match is independent of sender warnings, too. Keep one
+    // warning beside the failures without creating a resend row for it.
+    let mut warned = data.clone();
+    warned["items"][0]["status"] = json!("warn");
+    for finding in warned["items"][0]["findings"].as_array_mut().unwrap() {
+        finding["severity"] = json!("warn");
+    }
+    warned["warned"] = json!(1);
+    warned["failed"] = json!(119);
+    store(root, &warned);
+    let warning_text = compact(root, 0);
+    assert!(
+        warning_text.contains("1 warned, 119 failed") && !warning_text.contains("[match]"),
+        "{warning_text}"
+    );
+    store(root, &data);
+    let clean = inventory(root);
+    let text = compact(root, 0);
+    assert!(
+        !text.contains("[match]") && !text.contains("封面"),
+        "{text}"
+    );
+    assert!(
+        text.contains("120 listed, 120 matched") && text.contains("120 failed"),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 kept_unverified") && text.contains("current recipe"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Exit 0") && text.contains("listed") && text.contains("trusted report"),
+        "{text}"
+    );
+    assert_eq!(inventory(root), clean);
+    let original = fs::read(root.join("received/封面003.jpg")).unwrap();
+    fs::remove_file(root.join("received/封面003.jpg")).unwrap();
+    fs::write(root.join("received/封面062.jpg"), &original).unwrap();
+    fs::create_dir_all(root.join("received/extra")).unwrap();
+    fs::write(root.join("received/extra/unlisted.jpg"), b"extra").unwrap();
+    let before = inventory(root);
+    let long = cli(
+        root,
+        &[
+            "verify-delivery",
+            "--report",
+            "audit.json",
+            "--root",
+            "received",
+        ],
+        1,
+    );
+    let full = String::from_utf8(long.stdout).unwrap();
+    let short = compact(root, 1);
+    assert_eq!(full.matches("[match]").count(), 118);
+    assert_eq!(
+        full.lines().filter(|line| line.starts_with('[')).count(),
+        120
+    );
+    let affected = short
+        .lines()
+        .filter(|line| line.starts_with('['))
+        .collect::<Vec<_>>();
+    assert_eq!(affected.len(), 2, "{short}");
+    assert!(
+        affected[0].starts_with("[missing] \"封面003.jpg\""),
+        "{short}"
+    );
+    assert!(
+        affected[1].starts_with("[mismatch] \"封面062.jpg\""),
+        "{short}"
+    );
+    for line in affected {
+        assert!(full.lines().any(|original| original == line));
+    }
+    assert!(
+        short.contains("120 listed, 118 matched, 1 different, 1 missing"),
+        "{short}"
+    );
+    assert!(!short.contains("封面076.jpg") && !short.contains("extra/unlisted.jpg"));
+    let result = verify(root, 1);
+    assert_eq!(result["items"].as_array().unwrap().len(), 120);
+    assert_eq!(result["counts"]["matched"], 118);
+    assert_eq!(result["items"][75]["delivery"], "kept_unverified");
+    assert_eq!(result["items"][75]["status"], "match");
+    let bad = cli(
+        root,
+        &[
+            "verify-delivery",
+            "--root",
+            "received",
+            "--report",
+            "audit.json",
+            "--json",
+            "--issues-only",
+        ],
+        2,
+    );
+    assert!(bad.stdout.is_empty());
+    let err = String::from_utf8(bad.stderr).unwrap();
+    assert!(err.contains("--json") && err.contains("--issues-only"));
+    assert_eq!(inventory(root), before);
+}
+
+#[test]
+fn old_reports_get_sender_guidance_but_inconsistent_reports_do_not() {
+    let dir = album();
+    let root = dir.path();
+    let current = report(root);
+    for absent in [
+        vec!["delivery", "output_relative_path", "sha256"],
+        vec!["output_relative_path", "sha256"],
+        vec!["output_relative_path"],
+        vec!["sha256"],
+    ] {
+        let mut data = current.clone();
+        if absent.contains(&"delivery") {
+            data.as_object_mut().unwrap().remove("delivery_counts");
+        }
+        for item in data["items"].as_array_mut().unwrap() {
+            for key in &absent {
+                item.as_object_mut().unwrap().remove(*key);
+            }
+        }
+        store(root, &data);
+        let before = inventory(root);
+        for mode in ["--issues-only", "--json", ""] {
+            let mut args = vec![
+                "verify-delivery",
+                "--root",
+                "received",
+                "--report",
+                "audit.json",
+            ];
+            if !mode.is_empty() {
+                args.push(mode);
+            }
+            let result = cli(root, &args, 2);
+            let err = if mode == "--json" {
+                let value: Value = serde_json::from_slice(&result.stdout).unwrap();
+                assert_eq!(value["all_matched"], false);
+                value["error"].as_str().unwrap().to_owned()
+            } else {
+                assert!(result.stdout.is_empty());
+                String::from_utf8(result.stderr).unwrap()
+            };
+            assert!(
+                err.contains("Ask the sender")
+                    && err.contains("--include-delivery")
+                    && err.contains("--audit-report"),
+                "{err}"
+            );
+            assert!(
+                !err.contains("--overwrite")
+                    && !err.contains("at line")
+                    && !err.contains("missing field"),
+                "{err}"
+            );
+        }
+        assert_eq!(inventory(root), before);
+        data["total_items"] = json!(99);
+        store(root, &data);
+        assert!(
+            !verify(root, 2)["error"]
+                .as_str()
+                .unwrap()
+                .contains("Ask the sender")
+        );
+    }
+    let mut broken = current.clone();
+    broken["items"][0].as_object_mut().unwrap().remove("sha256");
+    store(root, &broken);
+    assert!(
+        !verify(root, 2)["error"]
+            .as_str()
+            .unwrap()
+            .contains("Ask the sender")
+    );
+    for raw in [
+        b"{invalid".as_slice(),
+        br#"{"items":[{}]}"#,
+        br#"{"items":[]}"#,
+    ] {
+        fs::write(root.join("audit.json"), raw).unwrap();
+        let data = verify(root, 2);
+        assert!(
+            !data["error"]
+                .as_str()
+                .unwrap()
+                .contains("--include-delivery"),
+            "{data}"
+        );
+    }
 }

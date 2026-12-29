@@ -40,7 +40,8 @@ struct Report {
     failed: usize,
     policy_id: String,
     policy: AuditPolicy,
-    delivery_counts: DeliveryCounts,
+    #[serde(default, deserialize_with = "present")]
+    delivery_counts: Option<DeliveryCounts>,
     items: Vec<Entry>,
 }
 
@@ -48,12 +49,20 @@ struct Report {
 struct Entry {
     #[serde(flatten)]
     audit: ItemAudit,
-    delivery: Delivery,
-    // Missing means an older schema. Explicit null is valid but cannot match.
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    output_relative_path: Option<String>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    sha256: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    delivery: Option<Delivery>,
+    #[serde(default, deserialize_with = "present")]
+    output_relative_path: Option<Option<String>>,
+    #[serde(default, deserialize_with = "present")]
+    sha256: Option<Option<String>>,
+}
+
+// Preserve the difference between an absent field (old schema) and explicit
+// null (a current report without evidence). Invalid values still fail parsing.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, Clone, Copy, PartialEq, Eq)]
@@ -175,6 +184,16 @@ impl Report {
         );
         self.policy.validate()?;
         ensure!(!self.policy_id.is_empty(), "empty policy_id");
+        // Only a consistent earlier schema merits a request for a new report.
+        // Mixed rows or damaged totals are ordinary validation errors.
+        let first = &self.items[0];
+        let has_delivery = self.delivery_counts.is_some();
+        let has_paths = first.output_relative_path.is_some();
+        let has_hashes = first.sha256.is_some();
+        ensure!(
+            has_delivery || (!has_paths && !has_hashes),
+            "missing delivery_counts"
+        );
         let mut ids = HashSet::new();
         let mut paths = HashSet::new();
         let mut counts = DeliveryCounts::default();
@@ -183,6 +202,12 @@ impl Report {
         for (index, row) in self.items.iter().enumerate() {
             let n = index + 1;
             let item = &row.audit;
+            ensure!(
+                row.delivery.is_some() == has_delivery
+                    && row.output_relative_path.is_some() == has_paths
+                    && row.sha256.is_some() == has_hashes,
+                "item {n}: inconsistent delivery fields"
+            );
             ensure!(
                 !item.id.is_empty() && ids.insert(&item.id),
                 "item {n}: empty or duplicate id"
@@ -205,7 +230,7 @@ impl Report {
             total_bytes = total_bytes
                 .checked_add(item.bytes)
                 .context("total_bytes overflow")?;
-            if let Some(path) = &row.output_relative_path {
+            if let Some(Some(path)) = &row.output_relative_path {
                 ensure!(valid_path(path), "item {n}: unsafe output_relative_path");
                 ensure!(
                     paths.insert(key(path)),
@@ -216,7 +241,7 @@ impl Report {
                     "item {n}: filename differs from output_relative_path"
                 );
             }
-            if let Some(hash) = &row.sha256 {
+            if let Some(Some(hash)) = &row.sha256 {
                 ensure!(
                     item.bytes > 0,
                     "item {n}: unexpected sha256 for an unprocessed image"
@@ -226,14 +251,19 @@ impl Report {
                     "item {n}: invalid sha256"
                 );
             }
-            match row.delivery {
+            let Some(delivery) = row.delivery else {
+                continue;
+            };
+            match delivery {
                 Delivery::Written => counts.written += 1,
                 Delivery::Verified => counts.verified += 1,
                 Delivery::KeptUnverified => counts.kept_unverified += 1,
                 Delivery::NotWritten => {
                     ensure!(
-                        row.output_relative_path.is_none()
-                            && row.sha256.is_none()
+                        row.output_relative_path
+                            .as_ref()
+                            .is_none_or(Option::is_none)
+                            && row.sha256.as_ref().is_none_or(Option::is_none)
                             && item.bytes == 0,
                         "item {n}: not_written cannot have output evidence"
                     );
@@ -241,10 +271,9 @@ impl Report {
                 }
             }
         }
-        ensure!(
-            counts == self.delivery_counts,
-            "inconsistent delivery_counts"
-        );
+        if let Some(declared) = &self.delivery_counts {
+            ensure!(&counts == declared, "inconsistent delivery_counts");
+        }
         ensure!(
             (passed, warned, failed) == (self.passed, self.warned, self.failed)
                 && total_bytes == self.total_bytes,
@@ -253,6 +282,10 @@ impl Report {
         ensure!(
             self.items.iter().map(|row| row.audit.status).max() == Some(self.overall_status),
             "inconsistent overall_status"
+        );
+        ensure!(
+            has_delivery && has_paths && has_hashes,
+            "This report lacks delivery details, output paths or SHA-256. Ask the sender for a new trusted report from a current version of PixelPatch using batch --include-delivery --audit-report NEW_REPORT.json."
         );
         Ok(())
     }
@@ -273,18 +306,22 @@ fn hash_file(mut file: std::fs::File) -> io::Result<String> {
 
 fn verify(report: &Path, root: &Path) -> Result<Verification> {
     let file = open::report(report).context("cannot open trusted report as a regular file")?;
-    let report: Report = serde_json::from_reader(BufReader::new(file)).context(
-        "invalid delivery report (requires batch --include-delivery with paths and sha256)",
-    )?;
+    let report: Report =
+        serde_json::from_reader(BufReader::new(file)).context("invalid delivery report")?;
     report.validate()?;
     let root =
         open::Root::new(root).context("cannot open received root as a non-link directory")?;
     let mut counts = Counts::default();
     let mut items = Vec::with_capacity(report.total_items);
     for row in report.items {
+        let delivery = row.delivery.context("missing delivery")?;
+        let path = row
+            .output_relative_path
+            .context("missing output_relative_path")?;
+        let expected_sha256 = row.sha256.context("missing sha256")?;
         let mut actual = None;
-        let status = match (&row.output_relative_path, &row.sha256) {
-            _ if row.delivery == Delivery::NotWritten => Status::NotWritten,
+        let status = match (&path, &expected_sha256) {
+            _ if delivery == Delivery::NotWritten => Status::NotWritten,
             (Some(path), Some(expected)) => match root
                 .image(path)
                 .and_then(|file| hash_file(file).map_err(|_| Status::Unreadable))
@@ -313,10 +350,10 @@ fn verify(report: &Path, root: &Path) -> Result<Verification> {
         }
         items.push(Checked {
             id: row.audit.id,
-            output_relative_path: row.output_relative_path,
-            delivery: row.delivery,
+            output_relative_path: path,
+            delivery,
             quality_status: row.audit.status,
-            expected_sha256: row.sha256,
+            expected_sha256,
             actual_sha256: actual,
             status,
         });
@@ -328,12 +365,87 @@ fn verify(report: &Path, root: &Path) -> Result<Verification> {
         counts,
         policy_id: report.policy_id,
         overall_status: report.overall_status,
-        delivery_counts: report.delivery_counts,
+        delivery_counts: report.delivery_counts.context("missing delivery_counts")?,
         items,
     })
 }
 
-pub(super) fn command(report: &Path, root: &Path, json: bool) -> i32 {
+fn print_item(item: &Checked) {
+    let path = item
+        .output_relative_path
+        .as_deref()
+        .unwrap_or("<no output path>");
+    println!(
+        "[{}] {path:?} (input {:?}, delivery {}, quality {})",
+        serde_json::json!(item.status).as_str().unwrap(),
+        item.id,
+        serde_json::json!(item.delivery).as_str().unwrap(),
+        item.quality_status.as_str()
+    );
+}
+
+fn print_issues(checked: &Verification) {
+    let groups: &[(&str, &[Status])] = &[
+        (
+            "Ask the sender to resend missing or different files",
+            &[Status::Missing, Status::Mismatch],
+        ),
+        (
+            "Check local access and path safety before retrying",
+            &[Status::Unreadable, Status::UnsafePath],
+        ),
+        (
+            "Ask the sender for usable verification evidence",
+            &[Status::NoBasis],
+        ),
+        (
+            "Ask the sender to produce the unwritten images",
+            &[Status::NotWritten],
+        ),
+    ];
+    for (action, statuses) in groups {
+        let mut rows = checked
+            .items
+            .iter()
+            .filter(|item| statuses.contains(&item.status))
+            .peekable();
+        if rows.peek().is_some() {
+            println!("{action}:");
+            for item in rows {
+                print_item(item);
+            }
+        }
+    }
+    if checked.all_matched {
+        println!("All listed files match the trusted report.");
+    }
+    let warnings = checked
+        .items
+        .iter()
+        .filter(|item| item.quality_status == AuditSeverity::Warn)
+        .count();
+    let failures = checked
+        .items
+        .iter()
+        .filter(|item| item.quality_status == AuditSeverity::Fail)
+        .count();
+    println!(
+        "Reported quality: {warnings} warned, {failures} failed. These counts are independent of the byte check."
+    );
+    let kept = checked.delivery_counts.kept_unverified;
+    if kept > 0 {
+        println!(
+            "Sender: {kept} kept_unverified. The sender kept these files without checking them against the current recipe."
+        );
+    } else {
+        println!("Sender: 0 kept_unverified.");
+    }
+    println!(
+        "Exit 0 means only that all listed bytes match the trusted report. Extra files are ignored. A match does not prove quality, recipe or origin."
+    );
+}
+
+pub(super) fn command(report: &Path, root: &Path, json: bool, issues_only: bool) -> i32 {
     let checked = match verify(report, root) {
         Ok(value) => value,
         Err(err) => {
@@ -355,19 +467,13 @@ pub(super) fn command(report: &Path, root: &Path, json: bool) -> i32 {
             serde_json::to_string_pretty(&checked).expect("serializable verification")
         );
     } else {
-        println!("{SCOPE}");
-        for item in &checked.items {
-            let path = item
-                .output_relative_path
-                .as_deref()
-                .unwrap_or("<no output path>");
-            println!(
-                "[{}] {path:?} (input {:?}, delivery {}, quality {})",
-                serde_json::json!(item.status).as_str().unwrap(),
-                item.id,
-                serde_json::json!(item.delivery).as_str().unwrap(),
-                item.quality_status.as_str()
-            );
+        if issues_only {
+            print_issues(&checked);
+        } else {
+            println!("{SCOPE}");
+            for item in &checked.items {
+                print_item(item);
+            }
         }
         let c = &checked.counts;
         println!(

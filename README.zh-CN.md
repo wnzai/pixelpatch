@@ -103,6 +103,18 @@ command -v pixelpatch
 pixelpatch --version
 ```
 
+在 **Windows（PowerShell）** 上，安装器默认将缺少的安装目录追加到用户 PATH，传入 `-NoModifyPath` 可跳过这一步。安装器检查的是安装时的 PowerShell 会话。新终端可加载更新，但排在前面的其他副本、别名或函数仍可能优先。用 `Get-Command pixelpatch -All` 查看实际顺序。以下命令可直接检查默认安装，最后两行可选，仅在当前会话前置目录并核对命令：
+
+```powershell
+$bin = Join-Path $env:LOCALAPPDATA 'Programs\PixelPatch\bin'
+& "$bin\pixelpatch.exe" --version
+& "$bin\pixelpatch.exe" doctor
+$env:Path = "$bin;$env:Path"
+Get-Command pixelpatch
+```
+
+如果自定义了 `-InstallDir`，请使用安装器输出的完整路径命令。如果别名或函数优先，请继续使用完整路径。调整 PATH 仅影响可执行文件查找顺序。
+
 ### 2. 30 秒跑通完整本地管线
 
 ```sh

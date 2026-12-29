@@ -264,14 +264,16 @@ def linux_resume(work, destination, env):
 
 
 def windows_resolution(work, originals, baseline, earlier, release):
-    """Use the verified public archive and change only a child process PATH."""
+    """Check command precedence using only a child PATH and -NoModifyPath."""
     installer = str(ROOT / "install.ps1")
     target = work / "Pat's new bin $tools & files"
     binary = target / EXE
     old = earlier / EXE
     old_hash = sha(old.read_bytes())
     probe = work / "resolution.ps1"
-    probe.write_text("""param($Installer, $Destination, $Archive, $Tag)
+    # Use the same public ZIP and sidecar, already checked against checksums.txt,
+    # for each shell. The unmocked upgrade and default tests still use HTTPS.
+    probe.write_text("""param($Installer, $Destination, $Archive, $Tag, $Case)
 $ErrorActionPreference = 'Stop'
 $process = $env:Path
 $user = [Environment]::GetEnvironmentVariable('Path', 'User')
@@ -280,29 +282,60 @@ function Invoke-WebRequest($Uri, $OutFile) {
     $source = if ($Uri.EndsWith('.sha256')) { "$Archive.sha256" } else { $Archive }
     Copy-Item -LiteralPath $source -Destination $OutFile
 }
+if ($Case -eq 'function') {
+    function pixelpatch { throw 'Installer ran an unrelated command' }
+}
 & $Installer -InstallDir $Destination -Version $Tag -NoModifyPath
 if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
     $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
 $command = Get-Command pixelpatch -ErrorAction SilentlyContinue
 if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 'Lookup: missing' }
 """)
-    pwsh = shutil.which("pwsh")
     system = str(Path(os.environ["SystemRoot"]) / "System32")
-    for label, entries, expected in [("shadowed", [earlier, target], old),
-                                    ("first", [target, earlier], binary), ("absent", [], None)]:
-        env = os.environ.copy()
-        env["PATH"] = os.pathsep.join(map(str, [*entries, system]))
-        log = run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(probe), installer,
-                   str(target), str(release[0]), RESUME_RELEASE], env, work)
-        print(f"Isolated Windows PATH {label}:\n{log.strip()}")
-        require(f"Lookup: {expected or 'missing'}" in log, f"Unexpected resolution: {log}")
-        require(sha(binary.read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
-                "The target or earlier copy changed unexpectedly")
-        require(process_images(work, {**env, "PATH": str(target) + os.pathsep + env["PATH"]},
-                               "lookup-" + label, originals) == baseline, "Saved recipe mismatch")
-        if expected != binary:
+    cases = [("shadowed", [earlier, target], old), ("first", [target, earlier], binary),
+             ("absent", [], None), ("function", [target], None)]
+    exe = "& '" + str(binary).replace("'", "''") + "'"
+    prepend = "$env:Path = '" + str(target).replace("'", "''") + ";' + $env:Path"
+    for host in ("pwsh", "powershell.exe"):
+        shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
+        for label, entries, expected in cases:
+            env = os.environ.copy()
+            env["PATH"] = os.pathsep.join(map(str, [*entries, system]))
+            log = run(shell + ["-File", str(probe), installer, str(target), str(release[0]),
+                               RESUME_RELEASE, label], env, work)
+            print(f"Isolated Windows PATH {host} {label}:\n{log.strip()}")
+            require(sha(binary.read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
+                    "The target or earlier copy changed unexpectedly")
+            if label != "function":
+                require(f"Lookup: {expected or 'missing'}" in log, f"Unexpected resolution: {log}")
+            if expected == binary:
+                require("resolves to the installed executable" in log and "  pixelpatch doctor" in log
+                        and "  pixelpatch serve --port 7860" in log and prepend not in log,
+                        "A matching executable must not trigger a PATH repair")
+                continue
             require("  pixelpatch doctor" not in log and "  pixelpatch serve" not in log,
                     "Bare next steps select a different command or no command")
+            reason = "not found on PATH" if label == "absent" else "another command takes precedence"
+            require(reason in log and "User PATH was not changed" in log, f"Wrong diagnosis: {label}")
+            if label == "shadowed":
+                require(str(old) in log, "Missing the actual command path")
+            for command in [exe + " --version", exe + " doctor", exe + " serve --port 7860", prepend]:
+                require("  " + command in log.splitlines(), f"Missing literal example: {command}")
+            # Exercise the validated snippets without starting a long-lived server.
+            output = run(shell + ["-Command", f"""
+$ErrorActionPreference = 'Stop'
+{exe} --version
+{exe} doctor
+{exe} serve --help
+{prepend}
+(Get-Command pixelpatch).Source
+"""], env, work)
+            require(f"pixelpatch {RESUME_RELEASE[1:]}" in output and "--port" in output
+                    and str(binary) in output.splitlines(), f"Invalid PowerShell guidance: {output}")
+            print(f"{host} {label}: quoted version, doctor, serve help and temporary PATH OK")
+    fixed = {**env, "PATH": str(target) + os.pathsep + system}
+    check_cli(RESUME_RELEASE, target, fixed, work)
+    require(process_images(work, fixed, "resolved", originals) == baseline, "Saved recipe mismatch")
 
 
 def windows_defaults(work, originals, baseline, old, new):

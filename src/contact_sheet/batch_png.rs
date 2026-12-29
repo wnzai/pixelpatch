@@ -61,10 +61,12 @@ impl BatchSheet {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<(Vec<u8>, usize)> {
+    /// Frame the single compressed IDAT directly in the transaction file.
+    pub(crate) fn finish_into(mut self, out: &mut impl std::io::Write) -> Result<usize> {
         if self.emitted == 0 {
             let sheet = self.band.finish()?;
-            return Ok((sheet.encoded_png, sheet.tiles));
+            out.write_all(&sheet.encoded_png)?;
+            return Ok(sheet.tiles);
         }
         self.flush_band()?;
         let width = self.band.canvas.width();
@@ -77,8 +79,7 @@ impl BatchSheet {
         // at most 38 bits/pixel there. Flat padding and card interiors cost
         // 8 bits/pixel at most, leaving ample room for edges and row tags.
         let compressed = self.compressor.finish()?;
-        let mut bytes = Vec::with_capacity(compressed.len() + 57);
-        let mut encoder = png::Encoder::new(&mut bytes, width, height);
+        let mut encoder = png::Encoder::new(out, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let error = std::io::Error::other;
@@ -87,7 +88,7 @@ impl BatchSheet {
             .write_chunk(png::chunk::IDAT, &compressed)
             .map_err(error)?;
         writer.finish().map_err(error)?;
-        Ok((bytes, self.emitted))
+        Ok(self.emitted)
     }
 }
 
@@ -165,6 +166,39 @@ mod tests {
     use super::*;
     use crate::contact_sheet::build_contact_sheet;
     use image::Rgba;
+
+    impl BatchSheet {
+        fn finish(self) -> Result<(Vec<u8>, usize)> {
+            let mut bytes = Vec::new();
+            let count = self.finish_into(&mut bytes)?;
+            Ok((bytes, count))
+        }
+    }
+
+    #[test]
+    fn multi_band_encoding_propagates_an_error_on_the_final_flush() {
+        #[derive(Default)]
+        struct FailFlush(Vec<u8>);
+        impl std::io::Write for FailFlush {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::other("injected final flush failure"))
+            }
+        }
+
+        let mut sheet = BatchSheet::new(5).unwrap();
+        for _ in 0..5 {
+            sheet.add_image(&RgbaImage::new(0, 0)).unwrap();
+        }
+        let mut sink = FailFlush::default();
+        let err = sheet.finish_into(&mut sink).unwrap_err();
+        assert!(err.to_string().contains("injected final flush failure"));
+        assert!(sink.0.ends_with(b"IEND\xaeB`\x82"));
+    }
 
     #[test]
     fn capacity_excludes_the_next_image_without_opening_another_band() {

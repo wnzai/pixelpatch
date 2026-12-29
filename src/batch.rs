@@ -741,8 +741,7 @@ pub fn run_batch_observing_errors(
         if let (Some(sheet_path), Some(builder)) = (&options.contact_sheet, sheet)
             && sheet_candidates > 0
         {
-            let (png, tiles) = builder.finish()?;
-            tx.stage(sheet_path, &png)?;
+            let tiles = tx.stage_with(sheet_path, |file| builder.finish_into(file))?;
             contact_sheet_written = Some(sheet_path.display().to_string());
             contact_sheet_tiles = Some(tiles);
             let omitted = sheet_candidates.saturating_sub(tiles);
@@ -900,6 +899,75 @@ pub fn scan_images(root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_failure_after_sheet_staging_leaves_the_previous_delivery_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let input_dir = root.join("in");
+        let output_dir = root.join("out");
+        let sheet = root.join("sheet.png");
+        let report = root.join("audit.json");
+        std::fs::create_dir(&input_dir).unwrap();
+        std::fs::create_dir(&output_dir).unwrap();
+        let sample = crate::fixture::generate_sample_png_bytes(48, 32).unwrap();
+        for i in 0..5 {
+            std::fs::write(input_dir.join(format!("{i}.png")), &sample).unwrap();
+        }
+        let old = output_dir.join("0.png");
+        std::fs::write(&old, b"old image").unwrap();
+        std::fs::write(&sheet, b"old sheet").unwrap();
+        std::fs::write(&report, b"old report").unwrap();
+        let options = BatchOptions {
+            input_dir,
+            output_dir: output_dir.clone(),
+            recursive: false,
+            overwrite: true,
+            format_override: None,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+            contact_sheet: Some(sheet.clone()),
+        };
+        let failure = run_batch_with_report_encoder(
+            &options,
+            &Recipe::default(),
+            "balanced",
+            &AuditPolicy::default(),
+            None,
+            Some(&report),
+            ResumeMode::Skip,
+            |_| Ok(()),
+            None,
+            |_, _| Err(std::io::Error::other("injected report error").into()),
+        );
+        assert!(
+            failure
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("injected report error")
+        );
+        assert_eq!(std::fs::read(&old).unwrap(), b"old image");
+        assert_eq!(std::fs::read(&sheet).unwrap(), b"old sheet");
+        assert_eq!(std::fs::read(&report).unwrap(), b"old report");
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 4);
+        assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 1);
+
+        let summary = run_batch_with_outputs(
+            &options,
+            &Recipe::default(),
+            "balanced",
+            &AuditPolicy::default(),
+            None,
+            Some(&report),
+        )
+        .unwrap();
+        assert_eq!(summary.contact_sheet_tiles, Some(5));
+        assert_eq!(std::fs::read_dir(&output_dir).unwrap().count(), 5);
+        assert_eq!(std::fs::read_dir(root).unwrap().count(), 4);
+        assert!(image::open(sheet).is_ok());
+        assert!(serde_json::from_slice::<AuditSummary>(&std::fs::read(report).unwrap()).is_ok());
+    }
 
     #[cfg(unix)]
     #[test]

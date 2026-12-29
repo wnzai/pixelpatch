@@ -91,33 +91,59 @@ impl BatchSheet {
     }
 }
 
+fn subtract(row: &[u8], predictor: &[u8], dst: &mut [u8]) {
+    for ((out, &value), &predicted) in dst.iter_mut().zip(row).zip(predictor) {
+        *out = value.wrapping_sub(predicted);
+    }
+}
+
 // Match png 0.18 Adaptive for RGBA8: prefer the last equal-cost filter,
 // except that the first all-zero residual wins immediately.
 fn filter_row(row: &[u8], prev: &[u8], out: &mut [u8], scratch: &mut [u8]) {
     let mut best = usize::MAX;
     for method in [2, 1, 3, 4] {
-        for i in 0..row.len() {
-            let left = if i < 4 { 0 } else { row[i - 4] };
-            let above = prev[i];
-            let predicted = match method {
-                2 => above,
-                1 => left,
-                3 => left.midpoint(above),
-                _ => {
-                    let corner = if i < 4 { 0 } else { prev[i - 4] };
+        // Specialize each loop before iterating over the scanline. With
+        // dispatch inside the loop LLVM can leave a branch per channel.
+        match method {
+            2 => subtract(row, prev, scratch),
+            1 => {
+                scratch[..4].copy_from_slice(&row[..4]);
+                subtract(&row[4..], &row[..row.len() - 4], &mut scratch[4..]);
+            }
+            3 => {
+                for i in 0..4 {
+                    scratch[i] = row[i].wrapping_sub(prev[i] / 2);
+                }
+                for (((dst, &value), &left), &above) in scratch[4..]
+                    .iter_mut()
+                    .zip(&row[4..])
+                    .zip(row)
+                    .zip(&prev[4..])
+                {
+                    *dst = value.wrapping_sub(left.midpoint(above));
+                }
+            }
+            _ => {
+                subtract(&row[..4], &prev[..4], &mut scratch[..4]);
+                for ((((dst, &value), &left), &above), &corner) in scratch[4..]
+                    .iter_mut()
+                    .zip(&row[4..])
+                    .zip(row)
+                    .zip(&prev[4..])
+                    .zip(prev)
+                {
                     let a = i16::from(above) - i16::from(corner);
                     let b = i16::from(left) - i16::from(corner);
                     let c = (a + b).abs();
-                    if a.abs() <= b.abs().min(c) {
-                        left
-                    } else if b.abs() <= c {
-                        above
-                    } else {
+                    let nearest = if a.abs() <= b.abs() { left } else { above };
+                    let predicted = if c < a.abs().min(b.abs()) {
                         corner
-                    }
+                    } else {
+                        nearest
+                    };
+                    *dst = value.wrapping_sub(predicted);
                 }
-            };
-            scratch[i] = row[i].wrapping_sub(predicted);
+            }
         }
         let cost: usize = scratch
             .iter()
@@ -174,6 +200,13 @@ mod tests {
         let reference =
             build_contact_sheet(&vec![noisy; 8], &ContactSheetOptions::for_batch(8)).unwrap();
         assert!(actual == reference.encoded_png);
+        // Independent of the current reference encoder: a dependency update
+        // that moves both paths together must also trigger a byte review.
+        use sha2::{Digest, Sha256};
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&actual)),
+            "37aae0f52ce55f4723a028577679003e55a36788c7e28ab2c76d603c74a3441d"
+        );
     }
 
     #[test]

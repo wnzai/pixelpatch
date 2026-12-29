@@ -300,6 +300,9 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
         shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
         for label, entries, expected in cases:
             env = os.environ.copy()
+            # A runner launched under pwsh can leave Windows PowerShell 5.1
+            # looking in the wrong module directory for Get-FileHash.
+            env.pop("PSModulePath", None)
             env["PATH"] = os.pathsep.join(map(str, [*entries, system]))
             log = run(shell + ["-File", str(probe), installer, str(target), str(release[0]),
                                RESUME_RELEASE, label], env, work)

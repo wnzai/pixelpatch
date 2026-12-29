@@ -196,7 +196,7 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
     let bin = new.join(&name);
     std::fs::copy(env!("CARGO_BIN_EXE_pixelpatch"), &bin).unwrap();
     let shadow = old.join(&name);
-    std::fs::write(&shadow, "#!/bin/sh\\n/usr/bin/touch ran").unwrap();
+    std::fs::write(&shadow, "#!/bin/sh\n/usr/bin/touch ran\n").unwrap();
     let doctor = |dirs: &[&Path]| {
         let output = Command::new(&bin)
             .current_dir(tmp.path())
@@ -211,6 +211,22 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
     {
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(doctor(&[&old, &new])["path_same_file"], true);
+        // The owner lacks execute permission, but privileged callers may
+        // still execute this file. Ask the native shell without running it.
+        std::fs::set_permissions(&shadow, std::fs::Permissions::from_mode(0o641)).unwrap();
+        let access = Command::new("/bin/sh")
+            .args(["-c", "test -x \"$1\"", "probe"])
+            .arg(&shadow)
+            .status()
+            .unwrap();
+        assert!(matches!(access.code(), Some(0 | 1)));
+        let mixed = doctor(&[&old, &new]);
+        assert_eq!(mixed["path_same_file"], !access.success());
+        assert_eq!(mixed["path_warning"].is_string(), access.success());
+        assert_eq!(
+            doctor(&[&old])["path_first_executable"].is_null(),
+            !access.success()
+        );
         std::fs::set_permissions(&shadow, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let conflict = doctor(&[&old, &new]);
@@ -224,6 +240,7 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
     );
     assert!(!tmp.path().join("ran").exists());
     let human = Command::new(&bin)
+        .current_dir(tmp.path())
         .env("PATH", std::env::join_paths([&old, &new]).unwrap())
         .arg("doctor")
         .output()
@@ -233,6 +250,7 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
             .unwrap()
             .contains("PATH conflict")
     );
+    assert!(!tmp.path().join("ran").exists());
     let preferred = doctor(&[&new, &old]);
     assert_eq!(preferred["path_same_file"], true);
     assert!(preferred["path_warning"].is_null());

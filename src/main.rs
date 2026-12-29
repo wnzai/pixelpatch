@@ -621,8 +621,8 @@ fn first_pixelpatch() -> Option<std::path::PathBuf> {
             };
             #[cfg(unix)]
             {
-                use std::os::unix::fs::PermissionsExt;
-                meta.is_file() && meta.permissions().mode() & 0o111 != 0
+                use rustix::fs::{Access, access};
+                meta.is_file() && access(path, Access::EXEC_OK).is_ok()
             }
             #[cfg(not(unix))]
             meta.is_file()

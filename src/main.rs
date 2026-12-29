@@ -842,12 +842,27 @@ impl BatchAuditIssues {
         details.join(" · ")
     }
 
-    fn print_recovery(&self) {
+    fn print_recovery(
+        &self,
+        processing_failures: usize,
+        report_written: bool,
+        sheet_written: bool,
+    ) {
+        if processing_failures > 0 || self.source_comparison_errors > 0 {
+            eprintln!("  Retry: Check the listed failed inputs and their reported errors.");
+        }
         if self.unreadable_outputs > 0 {
             eprintln!(
-                "  Retry: Check permissions on the listed output paths. If an output is damaged, back up and move only damaged outputs aside, then rerun with the original settings and without --overwrite."
+                "  Retry: Check permissions on the listed output paths. If an output is damaged, back up and move only damaged outputs aside, then rerun with the original processing settings and without --overwrite."
             );
         }
+        let attachment_paths = match (report_written, sheet_written) {
+            (true, true) => "choose new paths for --audit-report and --contact-sheet",
+            (true, false) => "choose a new path for --audit-report",
+            (false, true) => "choose a new path for --contact-sheet",
+            (false, false) => return,
+        };
+        eprintln!("  If you retry, {attachment_paths} to keep the published attachments.");
     }
 }
 
@@ -948,7 +963,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         } else {
             if let Some(diagnostics) = &diagnostics {
                 println!(
-                    "Batch not published: 0 written · {count} withheld · {} skipped · {diagnostics}",
+                    "Batch not published (images): 0 written · {count} withheld · {} skipped · {diagnostics}",
                     summary.skipped
                 );
             } else {
@@ -967,11 +982,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
         }
         if let Some(issues) = &issues {
-            issues.print_recovery();
+            issues.print_recovery(summary.failed, false, false);
         }
         if let Some(diagnostics) = &diagnostics {
             bail!(
-                "quality audit gate triggered --fail-on {}: {diagnostics} · 0 written · {count} withheld",
+                "quality audit gate triggered --fail-on {}: {diagnostics} · images written: 0 · images withheld: {count}",
                 args.audit.fail_on.as_deref().unwrap_or_default()
             );
         }
@@ -983,6 +998,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
+        let report_path = args
+            .audit
+            .audit_report
+            .as_ref()
+            .filter(|_| !args.verify_existing || summary.failed == 0);
+        let sheet_written = summary.contact_sheet.is_some();
+        let show_image_counts = !args.verify_existing && (report_path.is_some() || sheet_written);
         if let Some(abort) = summary.verification_abort {
             println!(
                 "Batch not published: {} direct error(s), {} rolled back, {} verified",
@@ -990,17 +1012,18 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             );
         } else if let Some(diagnostics) = &diagnostics {
             println!(
-                "Batch complete: {} written · {} skipped · {diagnostics} in {:.2} ms",
+                "Batch complete (images): {} written · {} skipped · {diagnostics} in {:.2} ms",
                 summary.succeeded, summary.skipped, summary.total_duration_ms
             );
         } else {
+            let scope = if show_image_counts { " (images)" } else { "" };
             println!(
-                "Batch complete: {} in {:.2} ms",
+                "Batch complete{scope}: {} in {:.2} ms",
                 summary.counts_line(),
                 summary.total_duration_ms
             );
         }
-        if diagnostics.is_none() || summary.succeeded > 0 {
+        if summary.succeeded > 0 || (diagnostics.is_none() && !show_image_counts) {
             println!("  {}", summary.bytes_line());
         }
         if let Some(count) = summary.verified_existing {
@@ -1049,11 +1072,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             );
         }
         if let Some(issues) = &issues {
-            issues.print_recovery();
+            issues.print_recovery(summary.failed, report_path.is_some(), sheet_written);
         }
-        if let Some(report_path) = &args.audit.audit_report
-            && !(args.verify_existing && summary.failed > 0)
-        {
+        if let Some(report_path) = report_path {
             println!("  Audit report : {}", report_path.display());
         }
     }
@@ -1098,7 +1119,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         }
         if let Some(diagnostics) = &diagnostics {
             bail!(
-                "batch completed with errors: {diagnostics} · {} written",
+                "batch completed with errors: {diagnostics} · images written: {}",
                 summary.succeeded
             );
         }
@@ -1123,7 +1144,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         };
         if let Some(diagnostics) = &diagnostics {
             bail!(
-                "quality audit gate `{}` triggered --fail-on {threshold}: {diagnostics} · {} written",
+                "quality audit gate `{}` triggered --fail-on {threshold}: {diagnostics} · images written: {}",
                 audit.policy_id,
                 summary.succeeded
             );
@@ -1441,7 +1462,10 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>, issues_
             for finding in &item.findings {
                 if reported_error && finding.code == "processing_failed" {
                     // The full cause already appears once on stderr.
-                    println!("    [FAIL] {label}");
+                    if !issues_only || batch.is_some_and(|batch| batch.verified_existing.is_some())
+                    {
+                        println!("    [FAIL] {label}");
+                    }
                     continue;
                 }
                 println!(

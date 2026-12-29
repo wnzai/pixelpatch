@@ -2108,7 +2108,9 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
         "skipped output read/decode errors: 1 · quality failures: 4 (skipped: 1, new: 3)";
     assert_eq!(
         text.lines().next().unwrap(),
-        format!("Batch not published: 0 written · 3 withheld · 2 skipped · {audit_issues}")
+        format!(
+            "Batch not published (images): 0 written · 3 withheld · 2 skipped · {audit_issues}"
+        )
     );
     assert!(text.contains("[skipped] bad/cover.png"));
     assert!(text.contains("out/bad/cover.png"), "{text}");
@@ -2121,7 +2123,7 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     assert_eq!(
         err.lines().last().unwrap(),
         format!(
-            "error: quality audit gate triggered --fail-on fail: {audit_issues} · 0 written · 3 withheld"
+            "error: quality audit gate triggered --fail-on fail: {audit_issues} · images written: 0 · images withheld: 3"
         )
     );
     assert!(
@@ -2147,14 +2149,14 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     let text = String::from_utf8_lossy(&result.stdout);
     assert!(
         text.lines().next().unwrap().starts_with(&format!(
-            "Batch complete: 3 written · 2 skipped · {audit_issues} in "
+            "Batch complete (images): 3 written · 2 skipped · {audit_issues} in "
         )),
         "{text}"
     );
     assert_eq!(
         err.lines().last().unwrap(),
         format!(
-            "error: quality audit gate `balanced` triggered --fail-on fail: {audit_issues} · 3 written"
+            "error: quality audit gate `balanced` triggered --fail-on fail: {audit_issues} · images written: 3"
         )
     );
     assert!(root.join("out/missing/cover.png").is_file());
@@ -2171,7 +2173,7 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     let mixed = "processing failures: 1 · skipped output read/decode errors: 1";
     assert!(
         text.lines().next().unwrap().starts_with(&format!(
-            "Batch complete: 0 written · 5 skipped · {mixed} in "
+            "Batch complete (images): 0 written · 5 skipped · {mixed} in "
         )),
         "{text}"
     );
@@ -2184,7 +2186,7 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     assert!(err.contains("z.png"));
     assert_eq!(
         err.lines().last().unwrap(),
-        format!("error: batch completed with errors: {mixed} · 0 written")
+        format!("error: batch completed with errors: {mixed} · images written: 0")
     );
     assert_eq!(snapshot(root), before);
     fs::remove_file(root.join("src/z.png")).unwrap();
@@ -2192,7 +2194,7 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     let text = succeed(root, base);
     assert!(
         text.lines().next().unwrap().starts_with(
-            "Batch complete: 0 written · 5 skipped · skipped output read/decode errors: 1 in "
+            "Batch complete (images): 0 written · 5 skipped · skipped output read/decode errors: 1 in "
         ),
         "{text}"
     );
@@ -2202,7 +2204,7 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     let err = String::from_utf8_lossy(&single.stderr);
     assert_eq!(
         err.lines().last().unwrap(),
-        "error: quality audit gate `balanced` triggered --fail-on fail: skipped output read/decode errors: 1 · 1 written"
+        "error: quality audit gate `balanced` triggered --fail-on fail: skipped output read/decode errors: 1 · images written: 1"
     );
     assert!(root.join("out/missing/cover.png").is_file());
     fs::rename(root.join("out/bad/cover.png"), root.join("backup.png")).unwrap();
@@ -2218,6 +2220,129 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
             .keys()
             .all(|path| !path.to_string_lossy().contains(".pixelpatch-"))
     );
+}
+
+#[test]
+fn ordinary_resume_retries_with_fresh_attachment_paths() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --grayscale --fail-on fail";
+    succeed(root, base);
+    let valid_source = fs::read(root.join("src/a.png")).unwrap();
+    let good = fs::read(root.join("out/a.png")).unwrap();
+    fs::write(root.join("out/b.png"), b"broken output").unwrap();
+    fs::write(root.join("src/c.png"), b"broken input").unwrap();
+
+    let options = "--issues-only --audit-report original.json --contact-sheet original.png";
+    let failed = run(root, &format!("{base} {options}"));
+    assert_eq!(failed.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&failed.stdout).replace('\\', "/");
+    let err = String::from_utf8_lossy(&failed.stderr).replace('\\', "/");
+    assert!(
+        text.starts_with("Batch complete (images): 0 written · 2 skipped · processing failures: 1"),
+        "{text}"
+    );
+    assert!(text.contains("out/b.png"), "{text}");
+    assert!(text.contains("Audit report : original.json"), "{text}");
+    assert!(text.contains("Contact sheet: original.png"), "{text}");
+    assert!(!text.contains("No new files written"), "{text}");
+    assert!(!text.contains("[not written] c.png"), "{text}");
+    assert_eq!(err.matches("src/c.png").count(), 1, "{err}");
+    assert!(err.contains("Check the listed failed inputs"), "{err}");
+    assert!(err.contains("move only damaged outputs"), "{err}");
+    assert!(
+        err.contains("choose new paths for --audit-report and --contact-sheet"),
+        "{err}"
+    );
+
+    fs::remove_file(root.join("src/c.png")).unwrap();
+    fs::write(root.join("src/a.png"), b"broken comparison input").unwrap();
+    let comparison = run(root, base);
+    assert_eq!(comparison.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&comparison.stderr);
+    assert!(err.contains("Check the listed failed inputs"), "{err}");
+    assert!(err.contains("source comparison errors: 1"), "{err}");
+    fs::write(root.join("src/a.png"), &valid_source).unwrap();
+
+    let sheet_only = run(root, &format!("{base} --contact-sheet only.png"));
+    assert_eq!(sheet_only.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&sheet_only.stderr);
+    assert!(
+        err.contains("choose a new path for --contact-sheet"),
+        "{err}"
+    );
+    assert!(!err.contains("--audit-report"), "{err}");
+    assert!(root.join("only.png").is_file());
+
+    fs::rename(root.join("out/b.png"), root.join("backup.png")).unwrap();
+    fs::write(root.join("src/c.png"), valid_source).unwrap();
+    let before = snapshot(root);
+    for (flags, conflict) in [
+        (options, "contact sheet already exists"),
+        (
+            "--audit-report original.json --contact-sheet next.png",
+            "--audit-report already exists",
+        ),
+    ] {
+        let retry = run(root, &format!("{base} {flags}"));
+        assert_eq!(retry.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&retry.stderr).contains(conflict));
+        assert_eq!(snapshot(root), before);
+    }
+
+    let text = succeed(
+        root,
+        &format!("{base} --audit-report next.json --contact-sheet next.png"),
+    );
+    assert!(text.contains("2 written") && text.contains("Audit report : next.json"));
+    assert!(text.contains("Contact sheet: next.png"));
+    let after = snapshot(root);
+    for (path, entry) in before {
+        assert_eq!(after[&path], entry, "{}", path.display());
+    }
+    assert_eq!(after[Path::new("out/a.png")], Entry::File(good));
+    assert!(root.join("out/b.png").is_file() && root.join("out/c.png").is_file());
+    assert!(
+        after
+            .keys()
+            .all(|path| !path.to_string_lossy().contains(".pixelpatch-"))
+    );
+
+    let zero = succeed(
+        root,
+        &format!("{base} --audit-report clean.json --contact-sheet clean.png"),
+    );
+    assert!(zero.starts_with("Batch complete (images): 0 written"));
+    assert!(!zero.contains("No new files written"));
+    assert!(
+        zero.contains("Contact sheet: clean.png") && zero.contains("Audit report : clean.json")
+    );
+    assert!(root.join("clean.png").is_file() && root.join("clean.json").is_file());
+
+    let dir = fixture();
+    let root = dir.path();
+    for input in ["src/a.png", "src/b.png"] {
+        fs::write(root.join(input), b"broken input").unwrap();
+    }
+    let before = snapshot(root);
+    let guarded = run(root, &format!("{base} {options} --gate-before-publish"));
+    assert_eq!(guarded.status.code(), Some(1));
+    assert!(!String::from_utf8_lossy(&guarded.stderr).contains("choose a new path"));
+    assert_eq!(snapshot(root), before);
+
+    let failed = run(root, &format!("{base} {options}"));
+    assert_eq!(failed.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&failed.stdout);
+    let err = String::from_utf8_lossy(&failed.stderr);
+    assert!(text.contains("Audit report : original.json"));
+    assert!(!text.contains("Contact sheet:"));
+    assert!(
+        err.contains("choose a new path for --audit-report"),
+        "{err}"
+    );
+    assert!(!err.contains("--contact-sheet"), "{err}");
+    assert!(root.join("original.json").is_file());
+    assert!(!root.join("original.png").exists());
 }
 
 #[test]

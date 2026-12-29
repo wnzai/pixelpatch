@@ -2836,7 +2836,9 @@ fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
     let stdout = String::from_utf8_lossy(&broken.stdout);
     assert!(!broken.status.success());
     assert!(
-        stdout.starts_with("Batch complete: 0 written · 1 skipped · processing failures: 1 in "),
+        stdout.starts_with(
+            "Batch complete (images): 0 written · 1 skipped · processing failures: 1 in "
+        ),
         "{stdout}"
     );
     assert!(!stdout.contains("No new files written"), "{stdout}");
@@ -2844,7 +2846,7 @@ fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
     assert!(stderr.contains("broken.png"), "{stderr}");
     assert_eq!(
         stderr.lines().last().unwrap(),
-        "error: batch completed with errors: processing failures: 1 · 0 written"
+        "error: batch completed with errors: processing failures: 1 · images written: 0"
     );
 }
 
@@ -2891,7 +2893,7 @@ fn batch_rerun_audit_gate_still_judges_skipped_outputs() {
     let stderr = String::from_utf8_lossy(&rerun.stderr);
     assert!(
         stdout.starts_with(
-            "Batch complete: 0 written · 1 skipped · quality failures: 1 (skipped: 1) in "
+            "Batch complete (images): 0 written · 1 skipped · quality failures: 1 (skipped: 1) in "
         ),
         "{stdout}"
     );

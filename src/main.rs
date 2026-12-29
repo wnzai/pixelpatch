@@ -946,18 +946,35 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
 
     if summary.failed > 0 {
         if let Some(abort) = summary.verification_abort {
-            // Keep the first cause in the exit diagnostic for log summaries.
-            let first = summary
+            // Log viewers often show only the last line. Keep small sets of
+            // causes together and bound the summary for very large albums.
+            const LIMIT: usize = 3;
+            let mut causes = summary
                 .items
                 .iter()
-                .find(|item| item.verification_status == Some(VerificationStatus::Error))
-                .expect("a verification abort has at least one direct error");
+                .filter(|item| item.verification_status == Some(VerificationStatus::Error));
+            let detail = if abort.errors == 1 {
+                let first = causes
+                    .next()
+                    .expect("verification abort has a direct error");
+                format!("first cause: {} -> {}", first.input, first.output)
+            } else {
+                let paths = causes
+                    .take(LIMIT)
+                    .map(|item| item.input.as_str())
+                    .collect::<Vec<_>>();
+                let more = abort.errors.saturating_sub(LIMIT);
+                let suffix = if more == 0 {
+                    String::new()
+                } else {
+                    format!(" (+{more} more)")
+                };
+                format!("causes: {}{suffix}", paths.join(", "))
+            };
             bail!(
-                "verified batch failed: {} direct error(s), {} rolled back; no outputs published; first cause: {} -> {}",
+                "verified batch failed: {} direct error(s), {} rolled back; no outputs published; {detail}",
                 abort.errors,
-                abort.rolled_back,
-                first.input,
-                first.output
+                abort.rolled_back
             );
         }
         if !args.json {

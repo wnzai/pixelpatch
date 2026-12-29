@@ -2136,6 +2136,21 @@ fn issues_only_keeps_causes_and_quality_findings_without_changing_delivery() {
     }
     assert!(!errors.contains("See [rolled back]"));
     assert_eq!(snapshot(root), before);
+    let last = errors.lines().last().unwrap();
+    assert!(last.contains("c.png") && last.contains("d.png"), "{last}");
+
+    for name in ["e.png", "f.png", "g.png"] {
+        fs::write(root.join("src").join(name), b"broken").unwrap();
+    }
+    let result = run(root, &strict);
+    assert_eq!(result.status.code(), Some(1));
+    let errors = String::from_utf8(result.stderr).unwrap();
+    let last = errors.lines().last().unwrap();
+    assert!(
+        last.contains("e.png") && last.ends_with("(+2 more)"),
+        "{last}"
+    );
+    assert!(!last.contains("f.png") && errors.contains("f.png") && errors.contains("g.png"));
 }
 
 #[test]

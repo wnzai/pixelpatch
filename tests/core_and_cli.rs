@@ -4647,3 +4647,74 @@ fn crop_guidance_uses_oriented_step_dimensions_and_only_direct_failures() {
     let err = run(&["batch", "-i", "photos", "-o", "other", "--crop", "0,0,1,1"]);
     assert!(!err.contains("new empty output directory"));
 }
+
+#[test]
+fn crop_retry_protects_kept_outputs_and_published_attachments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let inputs = root.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    image::RgbImage::new(79, 120)
+        .save(inputs.join("small.png"))
+        .unwrap();
+    image::RgbImage::new(100, 150)
+        .save(inputs.join("good.png"))
+        .unwrap();
+    std::fs::copy(inputs.join("good.png"), inputs.join("kept.png")).unwrap();
+    std::fs::write(inputs.join("bad.png"), b"bad source").unwrap();
+    for (dir, mode) in [("ordinary", vec![]), ("brief", vec!["--issues-only"])] {
+        let out = root.join(dir);
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("kept.png"), b"old").unwrap();
+        std::fs::copy(inputs.join("good.png"), out.join("bad.png")).unwrap();
+        let report = format!("{dir}.json");
+        let sheet = format!("{dir}.png");
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args([
+                "batch",
+                "-i",
+                "inputs",
+                "-o",
+                dir,
+                "--crop",
+                "20,30,60,90",
+                "--audit-report",
+                &report,
+                "--contact-sheet",
+                &sheet,
+            ])
+            .args(mode)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{err}");
+        assert_eq!(err.matches("Retry:").count(), 1, "{err}");
+        assert!(
+            err.contains("Check permissions") && err.contains("source comparison"),
+            "{err}"
+        );
+        assert!(
+            err.contains("leave existing outputs untouched")
+                && err.contains("new empty output directory"),
+            "{err}"
+        );
+        assert!(
+            err.contains("published attachments")
+                && err.contains("--audit-report")
+                && err.contains("--contact-sheet"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("original processing settings")
+                && !err.contains("move only damaged")
+                && !err.contains("--overwrite")
+        );
+        assert_eq!(std::fs::read(out.join("kept.png")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(out.join("bad.png")).unwrap(),
+            std::fs::read(inputs.join("good.png")).unwrap()
+        );
+        assert!(root.join(report).exists() && root.join(sheet).exists());
+    }
+}

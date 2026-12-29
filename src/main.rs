@@ -848,7 +848,34 @@ fn crop_hint(error: &pixelpatch::error::PixelPatchError, step: usize) -> Option<
     Some(hint)
 }
 
-fn print_crop_retry(summary: &BatchSummary, crop_count: usize) {
+fn print_batch_recovery(
+    summary: &BatchSummary,
+    crop_count: usize,
+    issues: Option<&BatchAuditIssues>,
+    report_written: bool,
+    sheet_written: bool,
+) {
+    if crop_count == 0 {
+        if let Some(issues) = issues {
+            issues.print_recovery(summary.failed > 0, report_written, sheet_written);
+        }
+        return;
+    }
+    let outputs = if issues.is_some_and(|i| i.unreadable_outputs > 0) {
+        "Check permissions on the listed output paths and leave existing outputs untouched. "
+    } else {
+        ""
+    };
+    let sources = if issues.is_some_and(|i| i.source_comparison_errors > 0) {
+        "Check the listed inputs for source comparison errors. "
+    } else {
+        ""
+    };
+    let attachments = if report_written || sheet_written {
+        "Use fresh --audit-report and --contact-sheet paths to keep the published attachments."
+    } else {
+        "Use fresh --audit-report and --contact-sheet paths if requested."
+    };
     // Strict failure totals include discarded successes. Only direct errors
     // need a fix before a clean retry.
     let direct = summary
@@ -860,7 +887,7 @@ fn print_crop_retry(summary: &BatchSummary, crop_count: usize) {
         ""
     };
     eprintln!(
-        "  Retry: {first}Adjust the recipe for all inputs and rerun the entire batch in a new empty output directory to avoid mixing old results. Keep verification and quality gates (including --verify-existing if used). Use fresh --audit-report and --contact-sheet paths if requested. Recheck quality."
+        "  Retry: {outputs}{sources}{first}Adjust the recipe for all inputs and rerun the entire batch in a new empty output directory to avoid mixing old results. Keep verification and quality gates (including --verify-existing if used). {attachments} Recheck quality."
     );
 }
 
@@ -1276,12 +1303,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 eprintln!("{note}");
             }
         }
-        if !crop_hints.is_empty() {
-            print_crop_retry(&summary, crop_hints.len());
-        }
-        if let Some(issues) = &issues {
-            issues.print_recovery(summary.failed > 0 && crop_hints.is_empty(), false, false);
-        }
+        print_batch_recovery(&summary, crop_hints.len(), issues.as_ref(), false, false);
         if let Some(diagnostics) = &diagnostics {
             bail!(
                 "quality audit gate triggered --fail-on {}: {diagnostics} · images written: 0 · images withheld: {count}",
@@ -1393,16 +1415,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         if let Some(note) = &kept_note {
             eprintln!("{note}");
         }
-        if !crop_hints.is_empty() {
-            print_crop_retry(&summary, crop_hints.len());
-        }
-        if let Some(issues) = &issues {
-            issues.print_recovery(
-                summary.failed > 0 && crop_hints.is_empty(),
-                report_path.is_some(),
-                sheet_written,
-            );
-        }
+        print_batch_recovery(
+            &summary,
+            crop_hints.len(),
+            issues.as_ref(),
+            report_path.is_some(),
+            sheet_written,
+        );
         if let Some(report_path) = report_path {
             println!("  Audit report : {}", report_path.display());
         }

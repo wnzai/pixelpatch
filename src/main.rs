@@ -8,7 +8,7 @@ use pixelpatch::audit::{
     builtin_audit_profiles, find_audit_profile,
 };
 use pixelpatch::batch::{
-    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_report_encoder,
+    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_image_encoder,
     scan_images,
 };
 use pixelpatch::contact_sheet::{
@@ -327,13 +327,19 @@ struct BatchArgs {
     #[command(flatten)]
     audit: AuditFlags,
 
-    /// Add per-item delivery and top-level delivery_counts to a published
+    /// Add per-item delivery, output_relative_path and sha256 plus top-level delivery_counts to a published
     /// --audit-report and the matching --json audit. written = image published this run,
     /// kept_unverified = existing output kept without verification, including unreadable
     /// files, verified = bytes matched a fresh render under --verify-existing,
     /// not_written = processing failed without writing an image. Item status and
     /// overall_status describe quality only. Missing delivery fields mean unknown,
     /// including older reports and unpublished diagnostics.
+    /// id is the input identifier. Resolve output_relative_path under the output directory
+    /// using / between components. It is null for not_written or when the path cannot
+    /// be represented losslessly. Compare the complete output bytes against sha256 in
+    /// a trusted report. A null digest means the image was unreadable or not written.
+    /// For kept_unverified, sha256 describes the file kept at the time. A match does
+    /// not prove origin or agreement with the current recipe.
     #[arg(long, requires = "audit_report")]
     include_delivery: bool,
 
@@ -924,7 +930,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         ResumeMode::Skip
     };
     let mut published_audit = None;
-    let delivery = run_batch_with_report_encoder(
+    let delivery = run_batch_with_image_encoder(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -973,7 +979,8 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         } else {
             None
         },
-        |audit, items| {
+        args.include_delivery,
+        |audit, items, images| {
             if !args.include_delivery {
                 return Ok(serde_json::to_vec_pretty(audit)?);
             }
@@ -982,7 +989,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             let mut report = serde_json::to_value(audit)?;
             let rows = report["items"]
                 .as_array_mut()
-                .filter(|rows| rows.len() == items.len())
+                .filter(|rows| rows.len() == items.len() && rows.len() == images.len())
                 .ok_or_else(|| {
                     pixelpatch::error::PixelPatchError::Audit(
                         "batch results and audit items are out of sync".into(),
@@ -994,7 +1001,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 ("verified", 0),
                 ("not_written", 0),
             ]);
-            for (row, item) in rows.iter_mut().zip(items) {
+            for ((row, item), image) in rows.iter_mut().zip(items).zip(images) {
                 let outcome = match (item.ok, item.skipped, resume) {
                     (true, _, _) => "written",
                     (_, true, ResumeMode::VerifyExisting) => "verified",
@@ -1002,6 +1009,8 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                     _ => "not_written",
                 };
                 row["delivery"] = outcome.into();
+                row["output_relative_path"] = image.output_relative_path.into();
+                row["sha256"] = image.sha256.into();
                 *counts.entry(outcome).or_default() += 1;
             }
             report["delivery_counts"] = serde_json::to_value(counts)?;

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::audit::{
@@ -259,6 +260,95 @@ pub fn run_batch_with_report_encoder(
     gate: Option<FailOnThreshold>,
     encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult]) -> Result<Vec<u8>>,
 ) -> Result<BatchDelivery> {
+    run_batch_with_delivery_encoder(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        check,
+        gate,
+        false,
+        |audit, items, _| encode_report(audit, items),
+    )
+}
+
+/// As in `run_batch_with_report_encoder`, optionally collecting SHA-256 over the
+/// encoded image bytes. The last slice is empty when disabled. When enabled,
+/// each row has a digest or None if no complete, decodable output was available.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_delivery_encoder(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+    gate: Option<FailOnThreshold>,
+    include_sha256: bool,
+    encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult], &[Option<String>]) -> Result<Vec<u8>>,
+) -> Result<BatchDelivery> {
+    run_batch_with_image_encoder(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        check,
+        gate,
+        include_sha256,
+        |audit, items, images| {
+            let hashes: Vec<_> = images.into_iter().map(|image| image.sha256).collect();
+            encode_report(audit, items, &hashes)
+        },
+    )
+}
+
+/// Evidence attached to a published batch image, in scan order.
+#[derive(Clone, Default)]
+pub struct DeliveryImage {
+    pub sha256: Option<String>,
+    pub output_relative_path: Option<String>,
+}
+
+// Use the actual job path before any lossy display conversion. A backslash
+// within a Unix component is a filename character, not a directory separator.
+fn relative_output(root: &Path, output: &Path) -> Option<String> {
+    let mut name = String::new();
+    for component in output.strip_prefix(root).ok()?.components() {
+        let std::path::Component::Normal(part) = component else {
+            return None;
+        };
+        if !name.is_empty() {
+            name.push('/');
+        }
+        name.push_str(part.to_str()?);
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+/// Like `run_batch_with_delivery_encoder`, passing the planned output location
+/// alongside each digest. The last vector is empty when disabled.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_image_encoder(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+    gate: Option<FailOnThreshold>,
+    include_delivery: bool,
+    encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult], Vec<DeliveryImage>) -> Result<Vec<u8>>,
+) -> Result<BatchDelivery> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -369,7 +459,9 @@ pub fn run_batch_with_report_encoder(
     };
     let mut sheet_candidates = 0usize;
 
-    for (input_path, output_path) in files.into_iter().zip(jobs) {
+    let mut images = (include_delivery && report_path.is_some())
+        .then(|| vec![DeliveryImage::default(); files.len()]);
+    for (index, (input_path, output_path)) in files.into_iter().zip(jobs).enumerate() {
         let rel = input_path
             .strip_prefix(&options.input_dir)
             .unwrap_or(&input_path);
@@ -387,6 +479,11 @@ pub fn run_batch_with_report_encoder(
 
         let existing = output_path.exists() && !options.overwrite;
         if existing && !verify {
+            // A kept file has an address even when we cannot read or decode it.
+            if let Some(rows) = &mut images {
+                rows[index].output_relative_path =
+                    relative_output(&options.output_dir, &output_path);
+            }
             // Rerunning a batch must not report finished outputs as failures.
             // The existing file is kept untouched, but it is still audited
             // read-only so a `--fail-on` gate judges what is on disk instead
@@ -426,6 +523,9 @@ pub fn run_batch_with_report_encoder(
                     continue;
                 }
             };
+            if let Some(rows) = &mut images {
+                rows[index].sha256 = Some(format!("{:x}", Sha256::digest(&bytes)));
+            }
             if let Some(builder) = &mut sheet {
                 sheet_candidates += 1;
                 builder.add_image(&img);
@@ -482,6 +582,12 @@ pub fn run_batch_with_report_encoder(
                     succeeded += 1;
                     total_before += processed.report.before.bytes;
                     total_after += processed.report.after.bytes;
+                }
+                // This exact buffer was either staged or compared through EOF.
+                if let Some(rows) = &mut images {
+                    rows[index].output_relative_path =
+                        relative_output(&options.output_dir, &output_path);
+                    rows[index].sha256 = Some(format!("{:x}", Sha256::digest(&processed.encoded)));
                 }
                 audit_items.push(audit_processed_item_with_bytes(
                     rel_display,
@@ -613,7 +719,10 @@ pub fn run_batch_with_report_encoder(
             }
         }
         if let Some(path) = report_path {
-            tx.stage(path, encode_report(&audit, &items)?)?;
+            tx.stage(
+                path,
+                encode_report(&audit, &items, images.unwrap_or_default())?,
+            )?;
         }
         tx.commit()?;
     }
@@ -759,6 +868,21 @@ pub fn scan_images(root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn delivery_path_requires_lossless_relative_components_only() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/private-\xff"));
+        assert_eq!(
+            relative_output(root, &root.join(r"a\b/photo.jpg")).as_deref(),
+            Some(r"a\b/photo.jpg")
+        );
+        let bad = std::ffi::OsStr::from_bytes(b"folder-\xff/photo.png");
+        assert_eq!(relative_output(root, &root.join(bad)), None);
+        assert_eq!(relative_output(root, &root.join("../other.png")), None);
+        assert_eq!(relative_output(root, Path::new("/other.png")), None);
+    }
 
     #[test]
     fn resume_probe_bounds_rejected_reads_and_preserves_recognized_streams() {

@@ -228,7 +228,9 @@ Each image ZIP holds up to 64 MiB of image data. For larger batches, Studio grou
 
 Studio builds only the requested ZIP offline from existing output bytes without re-encoding or uploading. Flat UTF-8 filenames start with the original position in the selection, including across manually queued batches. Subsequent batches include the run number in the suggested archive name, such as `pixelpatch-batch-run-2.zip`.
 
-Check your browser's downloads before clearing results. Studio can request a download, but only the browser can confirm it was saved. Choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. Changing the current files or starting another request clears the previous results and disables their download controls.
+Check your browser's downloads before clearing results. Studio can request a download, but only the browser can confirm it was saved. Choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. During a rerun, the previous downloads are unavailable. In the current Studio build, if the server connection fails or a successful response is interrupted, **Local Multi-File Batch** and **Standalone File Audit** let you download the previous completed result offline for the same files and effective settings. The warning identifies the failed attempt. No rerun or download starts automatically.
+
+Each queue keeps at most one previous result in page memory while rerunning. Large batches can temporarily need room for both the old output and the incoming response. A completed rerun replaces the result. Changing the current files, reselecting them, advancing the queue, selecting a different retry or changing effective settings discards it, even if you undo the change. An HTTP error such as 413 also clears it. Save the files before leaving the page.
 
 The 128 MiB limit covers the entire multipart request, including filenames, fields and boundaries. Studio blocks a run when the files alone reach that limit. If the server returns HTTP 413, remove files and retry from the same selection.
 

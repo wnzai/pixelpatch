@@ -2517,6 +2517,176 @@ async function checkPreviousExport(browser, url) {
   }
 }
 
+// Only a transport failure on the same effective request can bring back the
+// previous downloads. Exercise a later round so names and positions matter.
+async function checkQueueRerun(browser, url) {
+  const touch = browser.browserType().name() === "webkit";
+  const page = await browser.newPage({locale: "en-US", hasTouch: true, viewport: {width: 365, height: 740}});
+  const el = id => page.locator("#" + id);
+  const activate = button => touch ? button.tap() : button.click();
+  const download = async button => {
+    const pending = page.waitForEvent("download", {timeout: 10000});
+    await activate(button);
+    const file = await pending;
+    return {name: file.suggestedFilename(), bytes: fs.readFileSync(await file.path())};
+  };
+  try {
+    await page.goto(url + "?theme=light");
+    const buffer = await (await page.request.get(url + "/api/sample")).body();
+    const files = Array.from({length: 27}, (_, i) => ({name: "source-" + (i + 1) + ".png", mimeType: "image/png", buffer}));
+    await el("fileInput").setInputFiles(files[0]);
+    await page.waitForSelector("#exportBtn:enabled");
+    await activate(page.locator('[data-surface="batch"]'));
+    for (const audit of [false, true]) {
+      const endpoint = audit ? "/api/audit" : "/api/batch";
+      const picker = el(audit ? "auditFilesInput" : "batchFilesInput");
+      const run = el(audit ? "runStandaloneAuditBtn" : "runWebBatchBtn");
+      const results = el(audit ? "standaloneAuditResults" : "batchResults");
+      const summary = el(audit ? "auditSummary" : "batchSummary");
+      const queue = el(audit ? "auditQueueInfo" : "batchQueueInfo");
+      const report = el(audit ? "downloadStandaloneAuditBtn" : "downloadBatchAuditBtn");
+      const submit = async () => {
+        const response = page.waitForResponse("**" + endpoint);
+        await activate(run);
+        const data = await (await response).json();
+        await results.waitFor();
+        return data;
+      };
+      await picker.setInputFiles(files);
+      await submit();
+      await activate(queue.locator(".queue-advance"));
+      const data = await submit();
+      const expected = audit ? data : data.audit;
+      assert.equal(expected.items.length, 3);
+      // Disconnect with zero downloads so this also covers unclaimed output.
+      let before, positions;
+      const stale = await report.elementHandle();
+      for (const interrupted of [false, true]) {
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        const entered = page.waitForRequest("**" + endpoint, {timeout: 10000});
+        let requests = 0;
+        const handle = async route => {
+          requests++;
+          await gate;
+          if (interrupted) await route.continue();
+          else await route.abort("connectionrefused");
+        };
+        if (interrupted) await page.evaluate(() => {
+          const fetch = window.fetch;
+          window.fetch = async (...args) => {
+            window.fetch = fetch;
+            const response = await fetch(...args);
+            response.json = async () => { throw new TypeError("Failed to fetch"); };
+            return response;
+          };
+        });
+        await page.route("**" + endpoint, handle);
+        try {
+          await run.press("Enter");
+          await entered;
+          await page.waitForFunction(() => document.activeElement.hasAttribute("aria-disabled"), null, {timeout: 5000});
+          assert.ok(await results.isHidden());
+          await run.evaluate(button => button.click());
+          await stale.evaluate(button => button.click());
+          assert.equal(requests, 1);
+        } finally {
+          release();
+        }
+        await summary.locator(".batch-warning").waitFor({timeout: 10000});
+        await page.unroute("**" + endpoint, handle);
+        assert.equal(requests, 1);
+        assert.ok(await results.isVisible(), "the previous result remains available after a transport failure");
+        assert.match(await summary.innerText(), /previous.*download/is);
+        assert.match(await summary.innerText(), interrupted ? /response was interrupted/i : /lost connection/i);
+        assert.doesNotMatch(await summary.innerText(), /Batch complete|Audit complete/);
+        assert.ok(await run.evaluate(button => button === document.activeElement));
+        await activate(el("studioLanguageBtn"));
+        assert.match(await summary.innerText(), /可下载.*上次结果/s);
+        await activate(el("studioLanguageBtn"));
+        await page.context().setOffline(true);
+        try {
+          const recovered = await download(report);
+          assert.deepEqual(JSON.parse(recovered.bytes), expected);
+          before ??= recovered;
+          assert.deepEqual(recovered, before);
+          if (audit) {
+            const paired = await download(el("downloadAuditPositionsBtn"));
+            positions ??= paired;
+            assert.deepEqual(paired, positions);
+            assert.equal(paired.name, recovered.name.replace("audit-report", "audit-positions"));
+            assert.deepEqual(JSON.parse(paired.bytes), {batch_number: 2, original_positions: [25, 26, 27], report: data});
+          } else {
+            const image = await download(el("batchItemList").locator("button").first());
+            assert.deepEqual(image.bytes, Buffer.from(data.items[0].image_base64, "base64"));
+            const zip = await download(el("downloadBatchZipBtn"));
+            assert.equal(zip.name, "pixelpatch-batch-run-2.zip");
+            assert.equal(zip.bytes.readUInt32LE(0), 0x04034b50);
+          }
+        } finally {
+          await page.context().setOffline(false);
+        }
+      }
+      await submit();
+      assert.equal(await summary.locator(".batch-warning").count(), 0);
+      if (audit) {
+        const fresh = await download(el("downloadAuditPositionsBtn"));
+        assert.match(fresh.name, /-run-2-[a-f0-9]{12}-3\.json$/);
+      }
+      // A held body can still reject after the user edits a setting and
+      // changes it back. The expired request must never restore its snapshot.
+      await page.evaluate(endpoint => {
+        const fetch = window.fetch;
+        window.fetch = async (url, options) => {
+          if (url !== endpoint) return fetch(url, options);
+          window.fetch = fetch;
+          const response = await fetch(url, options);
+          response.json = () => new Promise((resolve, reject) => {
+            window.rejectOldBody = () => reject(new TypeError("Failed to fetch"));
+          });
+          return response;
+        };
+      }, endpoint);
+      await activate(run);
+      await page.waitForFunction(() => !!window.rejectOldBody, null, {timeout: 10000});
+      assert.ok(await results.isHidden());
+      if (audit) {
+        await el("auditMaxKbInput").fill("37");
+        await el("auditMaxKbInput").fill("");
+      } else {
+        const format = el("exportFormat");
+        const original = await format.inputValue();
+        await format.selectOption(original === "png" ? "jpeg" : "png");
+        await format.selectOption(original);
+      }
+      await page.evaluate(() => {
+        window.rejectOldBody();
+        delete window.rejectOldBody;
+      });
+      await page.waitForFunction(el => !el.hasAttribute("aria-disabled"), await run.elementHandle(), {timeout: 5000});
+      assert.ok(await results.isHidden());
+      assert.doesNotMatch(await summary.innerText(), /previous results/i);
+      await submit();
+      // A server refusal must discard the old result even with unchanged inputs.
+      await page.route("**" + endpoint, route => route.fulfill({status: 413}), {times: 1});
+      await activate(run);
+      await summary.locator(".batch-warning").waitFor();
+      assert.ok(await results.isHidden());
+      assert.match(await summary.innerText(), /too large/);
+      await submit();
+      await page.route("**" + endpoint, route => route.abort("connectionrefused"), {times: 1});
+      await activate(run);
+      await summary.locator(".batch-warning").waitFor();
+      await picker.setInputFiles(files.slice(0, 1));
+      assert.ok(await results.isHidden());
+      assert.equal(await summary.locator(".batch-warning").count(), 0);
+    }
+    console.log("Batch and standalone audit rerun recovery passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function checkQueueStatus(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 740}});
   try {
@@ -4061,7 +4231,16 @@ async function checkBatchRetry(browser, url) {
     await run.click();
     await el("batchSummary").locator(".batch-warning").waitFor();
     await page.context().setOffline(false);
-    assert.equal((await submit(1)).failed, 1);
+    const retryResult = await submit(1);
+    assert.equal(retryResult.failed, 1);
+    await page.context().setOffline(true);
+    try {
+      await run.press("Enter");
+      await el("batchSummary").locator(".batch-warning").waitFor();
+      assert.deepEqual(JSON.parse(await download(el("downloadBatchAuditBtn"), "pixelpatch-batch-audit-run-3.json")), retryResult.audit);
+    } finally {
+      await page.context().setOffline(false);
+    }
     await apply(72);
     const corrected = await submit(1);
     assert.equal(corrected.items[0].report.after.width, 72);
@@ -4254,6 +4433,28 @@ async function checkAsyncBase64Lifecycle(browser, url) {
     assert.deepEqual((await links()).slice(3), ["seed-pixelpatch.png"], "retry after failure must request exactly one download");
     assert.match(await toast(), /Download requested for seed-pixelpatch\.png/);
 
+    // Reject before the pending decode gets its next timer turn. A restored
+    // result is downloadable, but must not revive the old click or busy state.
+    await page.evaluate(() => {
+      const fetch = window.fetch;
+      window.fetch = async () => {
+        window.fetch = fetch;
+        throw new TypeError("Failed to fetch");
+      };
+      const old = document.querySelector("#batchItemList button");
+      old.click();
+      document.querySelector("#runWebBatchBtn").click();
+    });
+    await el("batchSummary").locator(".batch-warning").waitFor();
+    await el("batchResults").waitFor();
+    await settle();
+    assert.equal((await links()).length, 4, "recovery must not finish the old decode");
+    assert.equal(await item.getAttribute("aria-busy"), null);
+    await item.click();
+    await idle();
+    await settle();
+    assert.deepEqual((await links()).slice(4), ["seed-pixelpatch.png"]);
+
     // A result that expires mid-decode cancels quietly: no download and no failure notice.
     const expired = await page.evaluate(() => {
       const button = document.querySelector("#batchItemList button");
@@ -4271,7 +4472,7 @@ async function checkAsyncBase64Lifecycle(browser, url) {
     });
     assert.deepEqual(expired, {busy: "true", hidden: true});
     await page.waitForTimeout(1500);
-    assert.equal((await links()).length, 4, "an expired decode must not request a download");
+    assert.equal((await links()).length, 5, "an expired decode must not request a download");
     assert.ok(!(await page.evaluate(() => window.__toastsAfterExpiry)).some(text => /failed|失败/i.test(text)),
       "an expired decode must not report a failure");
     assert.ok(!/failed|失败/i.test(await toast()));
@@ -4722,14 +4923,15 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.ok(await zip.isEnabled());
     assert.ok(await el("batchItemList").getByRole("button").isVisible());
 
-    await checkSheet(await submit());
+    const lastResult = await submit();
+    await checkSheet(lastResult);
     await page.route("**/api/batch", route => route.abort("connectionrefused"), {times: 1});
     await run.click();
     await el("errorBanner").waitFor();
     assert.ok(await run.isEnabled());
-    assert.ok(await el("batchResults").isHidden());
-    assert.equal(await el("batchItemList").textContent(), "");
-    await checkNoSheet();
+    assert.ok(await el("batchResults").isVisible());
+    assert.match(await el("batchSummary").innerText(), /previous results/i);
+    await checkSheet(lastResult);
 
     const releaseSuccess = await hold(200);
     await select([bad]);
@@ -5147,6 +5349,17 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     const tail = await checkArchive(parts.last(), "pixelpatch-batch-2-of-2.zip", [split.items[3]], true);
     assert.deepEqual(await page.evaluate(() => window.builtZips), [[3]]);
     assert.ok(await parts.last().evaluate(button => button === document.activeElement));
+    assert.equal(requests, requestsBeforeDownloads);
+    await page.context().setOffline(true);
+    try {
+      await run.press("Enter");
+      await el("batchSummary").locator(".batch-warning").waitFor();
+      assert.match(await progress.textContent(), /Requested 1\/5/);
+      assert.match(await parts.last().ariaSnapshot(), /ZIP 2\/2.*Requested/);
+    } finally {
+      await page.context().setOffline(false);
+    }
+    const requestsAfterRerun = requests;
     await toggle();
     await el("toast").waitFor({state: "hidden"});
     assert.match(await progress.textContent(), /已请求 1\/5.*ZIP 1\/2.*审计 JSON.*联系表.*#5/);
@@ -5175,7 +5388,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.ok(await dialog.isHidden());
     assert.match(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), /#5 good.png/);
     assert.equal(await page.evaluate(() => window.downloadLinks.length), beforeDownloads + 1);
-    assert.equal(requests, requestsBeforeDownloads);
+    assert.equal(requests, requestsAfterRerun);
     await toggle();
     const repeat = page.waitForEvent("download");
     await parts.last().press("Enter");
@@ -5201,7 +5414,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     await page.locator('[data-batch-filter="attention"]').click();
     await page.locator('[data-batch-filter="all"]').click();
     assert.match(await largeButton.ariaSnapshot(), /#5.*Requested.*good.png/);
-    assert.equal(requests, requestsBeforeDownloads);
+    assert.equal(requests, requestsAfterRerun);
     await page.context().setOffline(false);
     assert.deepEqual([...head, ...tail], ["01-春天-pixelpatch.png", "03-春天-pixelpatch.png", "04-春天-pixelpatch.png"]);
     const stale = await parts.first().elementHandle();
@@ -5793,12 +6006,13 @@ async function checkStandaloneAudit(page, hold, files, large, small) {
   assert.match(await el("standaloneAuditList").innerText(), /56×24/);
   assert.doesNotMatch(await el("standaloneAuditList").innerText(), /32×24/);
 
-  // Re-submitting the same queue must invalidate the last download even on failure.
+  // An unchanged audit can still deliver its previous report after a disconnect.
   await page.route("**/api/audit", route => route.abort("connectionrefused"), {times: 1});
   await run.click();
   await summary.locator(".batch-warning").waitFor();
   assert.ok(await toast.isHidden());
-  await unavailable();
+  assert.ok(await el("standaloneAuditResults").isVisible());
+  assert.match(await summary.innerText(), /previous results/i);
   assert.ok(await run.isEnabled());
   assert.equal(await submit([56]), second);
   assert.equal(await summary.locator(".batch-warning").count(), 0);
@@ -7321,6 +7535,7 @@ async function main() {
     await checkMiddleExportNames(browser, url);
     await checkPreviousExport(browser, url);
     await checkQueueStatus(browser, url);
+    await checkQueueRerun(browser, url);
     await checkSingleRecovery(browser, url);
     await checkPreviewRetry(browser, url);
     await checkPackNotice(browser, url, binary);

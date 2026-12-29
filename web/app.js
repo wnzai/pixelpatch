@@ -493,6 +493,11 @@
     }
   }
 
+  function isInterruptedResponse(err) {
+    return err instanceof TypeError || err.name === "NetworkError" ||
+      /Content-Length header of network response exceeds response body/i.test(err.message);
+  }
+
   async function requestWithRecovery(url, options, action) {
     let response;
     try {
@@ -512,8 +517,7 @@
       error.status = response.status;
       throw error;
     } catch (err) {
-      if (response.ok && (err instanceof TypeError || err.name === "NetworkError" ||
-          /Content-Length header of network response exceeds response body/i.test(err.message))) {
+      if (response.ok && isInterruptedResponse(err)) {
         throw new TransferError(action, true);
       }
       throw err;
@@ -3030,6 +3034,7 @@
       inputs: null,
       stale: false,
       result: null,
+      fallback: null,
       error: null,
       downloadBindings: new Map(),
     };
@@ -3193,15 +3198,17 @@
     return state.auditProfiles.find(profile => profile.id === inputs.get("audit_profile"))?.policy.max_bytes;
   }
 
-  function checkQueueInputs(queue) {
-    if (!queue.inputs) return;
+  function sameQueueSettings(current, previous) {
     // Compare the effective fields, preserving the last submitted value for
     // invalid intermediate edits. Only JPEG encoding consumes quality.
-    const current = queueSettings(queue);
     const fields = ["recipe", "format", "target_kb", "audit_profile"];
     if (current.get("format") === "jpeg") fields.push("quality");
-    if (fields.every(name => current.get(name) === queue.inputs.get(name)) &&
-        effectiveBudget(current) === effectiveBudget(queue.inputs)) return;
+    return fields.every(name => current.get(name) === previous.get(name)) &&
+      effectiveBudget(current) === effectiveBudget(previous);
+  }
+
+  function checkQueueInputs(queue) {
+    if (!queue.inputs || sameQueueSettings(queueSettings(queue), queue.inputs)) return;
     const focused = document.activeElement;
     const results = queue === batch ? els.batchResults : els.standaloneAuditResults;
     const restoreFocus = results.contains(focused) || queue.advance.contains(focused);
@@ -3238,7 +3245,7 @@
     queue.downloadBindings.set(key, binding);
   }
 
-  function bindBatchDownloads(data) {
+  function bindBatchDownloads(data, previous) {
     const bind = (key, download) => bindQueueDownload(batch, key, download);
     const suffix = batch.round === 1 ? "" : `-run-${batch.round}`;
     const names = {
@@ -3246,9 +3253,10 @@
       sheet: `pixelpatch-batch-contact-sheet${suffix}.png`,
     };
     const positions = batch.files.map(entry => entry.position);
-    batch.bundlePlan = batchZip.planBundle(data, positions, names);
-    batch.requested = batch.bundlePlan.oversized ? new Set() : null;
-    batch.bundleError = false;
+    batch.bundlePlan = previous?.bundlePlan ?? batchZip.planBundle(data, positions, names);
+    batch.requested = batch.bundlePlan.oversized ? previous?.requested ?? new Set() : null;
+    batch.bundleError = previous?.bundleError ?? false;
+    batch.zipError = previous?.zipError ?? null;
     bind("downloadBatchBundleBtn", button => {
       if (button.disabled) return;
       if (state.toast?.owner === batch) clearToast();
@@ -3283,7 +3291,14 @@
     els.downloadBatchSheetBtn.disabled = !sheet;
   }
 
-  function clearQueueResults(queue) {
+  function clearQueueResults(queue, saveForRerun = false) {
+    // Only one previous payload per queue, by reference. Detach all controls
+    // and previews immediately, including any in-flight ZIP or decode jobs.
+    queue.fallback = saveForRerun && queue.result ? {
+      result: queue.result, round: queue.round, requested: queue.requested,
+      bundlePlan: queue.bundlePlan, zipPlan: queue.zipPlan,
+      bundleError: queue.bundleError, zipError: queue.zipError,
+    } : null;
     if (state.toast?.owner === queue) clearToast();
     if (queue.error && state.error === queue.error) clearError();
     clearQueueDownloadBindings(queue);
@@ -3307,6 +3322,7 @@
       batch.requested = null;
       batch.pending = [];
       batchClearDialog.close();
+      document.getElementById("batchClearPending").replaceChildren();
       els.batchRequests.classList.add("hidden");
       els.batchRequests.textContent = "";
       batch.bundleError = false;
@@ -3541,7 +3557,7 @@
       if (warning) line.className = "batch-warning";
       summary.appendChild(line);
     };
-    if (queue.result) {
+    if (queue.result && !queue.error) {
       if (queue === standalone) {
         note(t("Audit complete. {0} files reviewed.", queue.result.total_items));
       } else if (queue.result.succeeded) {
@@ -3696,17 +3712,47 @@
     };
   }
 
+  function displayQueueResult(queue, data, positions, previous = null) {
+    queue.result = data;
+    if (queue === batch) {
+      data.items.forEach((item, index) => {
+        const entry = batch.files[index];
+        entry.completed = true;
+        entry.failure = item.ok ? null : item.error || "Processing failed";
+      });
+      batch.zipPlan = previous?.zipPlan ?? batchZip.plan(data.items);
+      bindBatchDownloads(data, previous);
+      els.downloadBatchAuditBtn.disabled = false;
+      renderBatchSheet();
+      renderBatchItems();
+      els.batchResults.classList.remove("hidden");
+      if (previous) return;
+      const auditStatus = data.audit.overall_status.toUpperCase();
+      logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(auditStatus)));
+    } else {
+      bindAuditDownloads(data, queue.round, positions, previous);
+      renderStandaloneAudit();
+      els.standaloneAuditResults.classList.remove("hidden");
+      if (previous) return;
+      const profileId = data.policy_id;
+      const auditStatus = data.overall_status.toUpperCase();
+      logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(profileId), () => t(auditStatus), data.total_items));
+    }
+  }
+
   async function runQueue(queue, keyboard) {
     if (queue.run.disabled || queue.controller) return;
+    const previousInputs = queue.inputs;
+    clearQueueResults(queue, true);
     if (queue.retry && queue.retry.completed) {
       queue.round++;
       queue.retry.completed = false;
     }
     const seq = ++queue.seq;
     queue.controller = new AbortController();
-    clearQueueResults(queue);
     renderQueue(queue);
     setQueueBusy(queue, true);
+    let sending = false;
     let readingResponse = false;
     try {
       const form = new FormData();
@@ -3714,12 +3760,15 @@
         form.append("images", file, file.name);
         return position;
       });
-      const round = queue.round;
       queue.inputs = queueSettings(queue);
+      if (queue.fallback && !sameQueueSettings(queue.inputs, previousInputs)) queue.fallback = null;
       for (const [name, value] of queue.inputs) form.append(name, value);
+      sending = true;
       const res = await fetch(queue.endpoint, { method: "POST", body: form, signal: queue.controller.signal });
+      sending = false;
       if (seq !== queue.seq) return;
       if (res.status === 413) {
+        queue.fallback = null;
         queue.inputs = null;
         queue.error = queueFailure(queue, message("The server rejected the request as too large. Remove files and retry."));
         return;
@@ -3730,39 +3779,32 @@
       if (seq !== queue.seq) return;
       if (!res.ok) throw new Error(data.error || (queue === batch ? "Batch processing failed" : "Audit failed"));
 
-      queue.result = data;
-      if (queue === batch) {
-        data.items.forEach((item, index) => {
-          const entry = batch.files[index];
-          entry.completed = true;
-          entry.failure = item.ok ? null : item.error || "Processing failed";
-        });
-        batch.zipPlan = batchZip.plan(data.items);
-        bindBatchDownloads(data);
-        els.downloadBatchAuditBtn.disabled = false;
-        renderBatchSheet();
-        renderBatchItems();
-        els.batchResults.classList.remove("hidden");
-        const auditStatus = data.audit.overall_status.toUpperCase();
-        logActivity(message("Batch {0}/{1}: audit {2}", data.succeeded, data.total_files, () => t(auditStatus)));
-      } else {
-        bindAuditDownloads(data, round, positions);
-        renderStandaloneAudit();
-        els.standaloneAuditResults.classList.remove("hidden");
-        const profileId = data.policy_id;
-        const auditStatus = data.overall_status.toUpperCase();
-        logActivity(message("Standalone audit ({0}): {1} on {2} file(s)", () => auditProfileLabel(profileId), () => t(auditStatus), data.total_items));
-      }
+      queue.fallback = null;
+      displayQueueResult(queue, data, positions);
     } catch (err) {
       if (seq !== queue.seq) return;
-      clearQueueResults(queue);
       const retry = () => t(queue === batch ? "this batch" : "this audit");
+      const interrupted = readingResponse && isInterruptedResponse(err);
+      const disconnected = sending && err instanceof TypeError && isNetworkFailure(err.message);
+      const previous = queue.fallback;
+      if (previous && (interrupted || disconnected)) {
+        queue.fallback = null;
+        queue.round = previous.round;
+        // Fresh identities keep retired ZIP/decode callbacks invalid. The large
+        // base64 strings are shared, never re-encoded or deep-copied.
+        const data = {...previous.result};
+        if (queue === batch) data.items = data.items.map(item => ({...item}));
+        displayQueueResult(queue, data, queue.files.map(entry => entry.position), previous);
+      } else {
+        clearQueueResults(queue);
+      }
       let detail = () => errorText(err.message, false);
-      if (readingResponse && (err instanceof TypeError || err.name === "NetworkError")) {
+      if (interrupted) {
         detail = message("The response was interrupted. Keep this page open and retry {0}. Save edits before reloading. You must select files again and may lose unsaved changes.", retry);
-      } else if (err instanceof TypeError && isNetworkFailure(err.message)) {
+      } else if (disconnected) {
         detail = message("Lost connection to PixelPatch. Keep this page open. Restart the server at the same address, then retry {0}. Save edits before reloading. You must select files again and may lose unsaved changes.", retry);
       }
+      if (queue.result) detail = message("Previous results are available to download for the same files and settings. {0}", detail);
       queue.error = queueFailure(queue, detail);
       if (queue === batch) showError(queue.error);
     } finally {
@@ -3770,7 +3812,7 @@
         queue.controller = null;
         setQueueBusy(queue);
         renderQueue(queue);
-        if (keyboard && queue.result && document.activeElement === queue.run) {
+        if (keyboard && queue.result && !queue.error && document.activeElement === queue.run) {
           const download = queue === standalone ? els.downloadStandaloneAuditBtn
             : els.batchResults.querySelector("#downloadBatchZipBtn:enabled, #batchZipParts button:enabled") || els.downloadBatchAuditBtn;
           download.focus();
@@ -3854,14 +3896,15 @@
     return t(state.auditProfiles.find(profile => profile.id === id)?.label || id);
   }
 
-  function bindAuditDownloads(report, round, positions) {
+  function bindAuditDownloads(report, round, positions, previous) {
     if (report.items.length !== positions.length) throw new Error("Audit failed");
     const snapshot = { batch_number: round, original_positions: positions, report };
     standalone.auditSnapshot = snapshot;
     // Keep the batch run suffix, then tell results apart across tabs, reloads,
     // reselections and reruns with this page's id and its successful audit count.
     // Both downloads of one result share the same suffix.
-    const suffix = `${round === 1 ? "" : `-run-${round}`}-${pageExportId}-${++auditNumber}`;
+    if (!previous) auditNumber++;
+    const suffix = `${round === 1 ? "" : `-run-${round}`}-${pageExportId}-${auditNumber}`;
     bindQueueDownload(standalone, "downloadStandaloneAuditBtn", button => {
       downloadJson(report, `pixelpatch-audit-report${suffix}.json`, standalone, button);
     });
@@ -3923,13 +3966,15 @@
   function confirmBatchClear(trigger, action, retryPosition) {
     if (batchClearDialog.open) return;
     if (!batch.requested?.size || !batch.pending.length) return action();
-    const result = batch.result;
+    // A closed dialog stays mounted. Do not retain a previous image payload
+    // in its confirm listener after the result has been replaced.
+    const seq = batch.seq;
     const previous = document.getElementById("confirmBatchClear");
     const confirm = previous.cloneNode(false);
     previous.replaceWith(confirm);
     confirm.textContent = retryPosition ? t("Skip and select retry #{0}", retryPosition) : t("Skip and queue next batch");
     confirm.addEventListener("click", () => {
-      if (!batchClearDialog.open || !confirm.isConnected || batch.result !== result) return;
+      if (!batchClearDialog.open || !confirm.isConnected || batch.seq !== seq || !batch.result) return;
       batchClearDialog.close();
       if (trigger.isConnected && !trigger.classList.contains("hidden")) action();
     });

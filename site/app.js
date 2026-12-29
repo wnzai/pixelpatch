@@ -3,7 +3,7 @@
     en: {
       pageTitle: "PixelPatch — Local image repair CLI and browser studio",
       pageDesc:
-        "Repair images locally with PixelPatch. Review offline recipes, compress to a size limit, export multiple sizes and audit files from the CLI or browser.",
+        "Repair images locally with PixelPatch. Review offline recipes, compress to a size limit, export multi-size packs and ZIPs, audit files, and verify batch deliveries offline.",
       skip: "Skip to content",
       "nav.home": " home",
       "shot.local": "LOCALHOST ONLY",
@@ -17,21 +17,16 @@
       "hero.eyebrow": "PURE RUST · ZERO PIXEL UPLOADS",
       "hero.title": "AI suggests.<br />Rust applies.",
       "hero.lead":
-        "Repair product photos, clean up scans and crop portraits. Paste or drop an image, review a recipe in English or Chinese and export it within a size limit. PixelPatch processes every pixel locally.",
-      "hero.preview":
-        "These commands install a release. The fixed preview includes complete batch ZIPs, complete export-pack ZIPs, offline local suggestions, pre-publication guards and tab drafts; the release does not.",
+        "Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, export complete ZIPs within a size limit, and verify received batches offline. Every pixel stays local.",
       "hero.upgrade":
-        "<strong>Upgrading:</strong> Close PixelPatch and rerun the installer. For Cargo, append <code>--force</code>. Saved <code>version: 1</code> recipes still work.",
-      "hero.firstRun":
-        "<strong>First run:</strong> run <code>pixelpatch doctor</code> or <code>pixelpatch serve</code> (if <code>pixelpatch</code> is not found, add <code>~/.local/bin</code> to <code>PATH</code> as printed by the installer).",
-      "hero.download": "Download v0.5.1",
+        "Upgrading? Rerun the installer, then check <code>pixelpatch doctor</code>. <a id=\"heroUpgradeLink\" href=\"https://github.com/wnzai/pixelpatch/blob/main/README.md#1-install\">Upgrade notes</a>",
+      "hero.download": "Download v0.6.0",
       "hero.tryCompare": "Inspect Outputs",
       "hero.docs": "Docs",
-      "hero.previewLink": "Open the fixed preview guide",
       "spec.binaryK": "macOS arm64 local build",
       "spec.binaryD": "CLI + embedded Studio + audit engine",
       "spec.speedK": "1080p · local build",
-      "spec.speedD": "marketplace-square · 57.2 MiB RSS",
+      "spec.speedD": "marketplace-square · 57.3 MiB RSS",
       "spec.auditK": "Audit · local build",
       "spec.auditD": "3 files · read-only quality checks",
       "spec.privacyK": "Pixel uploads",
@@ -57,7 +52,7 @@
       "devices.kicker": "EMBEDDED ZERO-UPLOAD STUDIO",
       "devices.title": "The local studio on desktop and mobile",
       "devices.sub":
-        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch between English and Chinese without losing the preview or history. If a crop fails on a new image, restore the previous recipe in History. Numbered drafts keep unfinished JSON until you reload or close the page.",
+        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch EN/中文 without losing preview or history. Download complete batch or export-pack ZIPs (up to 64 MiB), filter <strong>Not generated</strong> items, enable opt-in tab drafts with <code>.txt</code> load/save, export recipe IDs, or inspect files with positioned audit JSON and extension-mismatch warnings.",
       "devices.macLight": "macOS Desktop · Light Studio (1440px)",
       "devices.macDark": "macOS Desktop · Obsidian Dark (1440px)",
       "devices.phoneCompare": "390px Mobile · Split Compare & Telemetry",
@@ -67,7 +62,7 @@
       "pipeline.kicker": "TRANSPARENT CONTRACT",
       "pipeline.title": "Review the recipe before applying it",
       "pipeline.sub":
-        "Pass text directly to <code>suggest</code> or use <code>--prompt</code>. For <code>apply</code>, <code>batch</code> and <code>export-pack</code>, pass text with <code>--prompt</code>. Xiaohongshu 3:4 defaults to 1080×1440 and Douyin 9:16 to 1080×1920. Explicit dimensions take priority.",
+        "Pass text directly to <code>suggest</code> or use <code>--prompt</code>, and add <code>--local-only</code> to ignore <code>PIXELPATCH_AI_*</code> for one call. For <code>apply</code>, <code>batch</code> and <code>export-pack</code>, pass text with <code>--prompt</code>. Xiaohongshu 3:4 defaults to 1080×1440 and Douyin 9:16 to 1080×1920. Explicit dimensions take priority.",
       "pipeline.step1": "01 · OFFLINE INTENT PARSER",
       "pipeline.step2": "02 · SUGGESTION JSON",
       "pipeline.step3": "03 · WHAT THE RECIPE DOES",
@@ -77,7 +72,7 @@
       "bench.kicker": "MEASURED PERFORMANCE",
       "bench.title": "1080p processing on Apple Silicon",
       "bench.sub":
-        "Local v0.5.1 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.100.1, 6,358,800 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.",
+        "Local v0.6.0 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.101.0, 6,807,312 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.",
       "bench.thWorkload": "Workload",
       "bench.thIO": "Input → Output",
       "bench.thSize": "Size Delta",
@@ -96,15 +91,17 @@
       "privacy.p2":
         "<strong>Metadata and animation</strong> — <code>--keep-metadata</code> preserves metadata on unchanged same-format files. Re-encoding strips it and warns when this option is set. Animated inputs yield the first frame with a warning when re-encoded.",
       "privacy.p3":
-        "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.",
+        "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback. Use <code>suggest --local-only</code> or Studio's local-rules switch to bypass it.",
       "privacy.p4":
         "<strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.",
+      "privacy.p5":
+        "<strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received [--issues-only]</code> offline in read-only mode. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).",
       "scope.kicker": "HONEST SCOPE & LIMITATIONS",
       "scope.title": "Clear boundaries, no hype",
       "scope.s1":
         "<strong>Unsupported edits</strong> — <code>suggest</code> returns <code>unsupported_hints</code> for review. Executing a wholly unsupported request such as <code>证件照换蓝底</code> fails.",
       "scope.s2":
-        "<strong>Output checks</strong> — Format and extension mismatches or conflicting image and recipe paths fail. In-place batches require <code>--overwrite</code>, reject hard-linked inputs and discard staged edits on processing errors. On resume, skipped outputs are checked for size growth against the current source. Warnings can trigger <code>--fail-on warn</code> even when all files are skipped. Recursive batches reject nested output directories. WebP export is lossless. Windows locks coordinate processes on one machine. If publication stops midway, preserve the recovery directory and verify originals before retrying.",
+        "<strong>Kept outputs &amp; pre-publication guards</strong> — Ordinary resume keeps existing outputs unchanged without comparing them to the current recipe (<code>kept_unverified</code>); a passing audit does not prove kept files match. Use <code>batch --verify-existing</code> to recompute and compare bytes before publishing, <code>--issues-only</code> to focus terminal output on findings, <code>--fail-on-incomplete-publish</code> to stop on partial-publication markers, and <code>--gate-before-publish</code> with <code>--fail-on warn|fail</code> on <code>batch</code> or <code>export-pack</code> to withhold outputs before commit. Format/extension mismatches, hard-link conflicts, and nested recursive output directories are rejected. WebP export is lossless.",
       "scope.s3":
         "<strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.",
       "scope.figCap":
@@ -128,7 +125,7 @@
     zh: {
       pageTitle: "PixelPatch — 本地图像修复 CLI 与浏览器工作台",
       pageDesc:
-        "本地优先的确定性 Rust 图像修复 CLI 与零上传浏览器工作台：中英文离线配方建议、--target-kb 目标体积压缩、EXIF 自动旋正剥离、多尺寸导出包与交付质量门禁。",
+        "本地优先的确定性 Rust 图像修复 CLI 与零上传浏览器工作台：中英文离线配方建议、--target-kb 目标体积压缩、EXIF 自动旋正剥离、多尺寸导出包与完整 ZIP、交付质量门禁与离线收件核验。",
       skip: "跳到正文",
       "nav.home": " 首页",
       "shot.local": "仅限本机",
@@ -142,19 +139,16 @@
       "hero.eyebrow": "纯 Rust · 零像素上传",
       "hero.title": "AI 给配方，<br />Rust 做像素。",
       "hero.lead":
-        "修复商品图、增强文档扫描件、裁切人像。粘贴或拖入图片，用中文或英文描述需求，确认配方后按目标体积导出。所有像素都在本机处理。",
-      "hero.preview": "这些命令安装正式版。固定预览包含完整批次 ZIP、完整套图 ZIP、离线本地建议、写前保护和标签页草稿；正式版不含这些未发布功能。",
-      "hero.upgrade": "<strong>升级：</strong>退出 PixelPatch 后重新运行安装命令。使用 Cargo 时加上 <code>--force</code>。已保存的 <code>version: 1</code> 配方可直接复用。",
-      "hero.firstRun":
-        "<strong>首次运行：</strong>安装后运行 <code>pixelpatch doctor</code> 自检，或运行 <code>pixelpatch serve</code> 打开本地工作台（若提示找不到命令，请按终端提示将 <code>~/.local/bin</code> 加入 <code>PATH</code>）。",
-      "hero.download": "下载 v0.5.1",
+        "修复商品图、增强文档扫描件、按比例裁切。离线审阅中英文配方，按目标体积导出完整 ZIP，并可离线核验收到的交付文件。所有像素都在本机处理。",
+      "hero.upgrade":
+        "升级：重新运行安装命令后用 <code>pixelpatch doctor</code> 核对。<a id=\"heroUpgradeLink\" href=\"https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#1-安装\">升级说明</a>",
+      "hero.download": "下载 v0.6.0",
       "hero.tryCompare": "查看前后对比",
       "hero.docs": "中文文档",
-      "hero.previewLink": "打开固定预览说明",
       "spec.binaryK": "macOS arm64 本地构建",
       "spec.binaryD": "内嵌 CLI + Web 工作台 + 质检引擎",
       "spec.speedK": "1080p · 本地构建",
-      "spec.speedD": "电商白底方图中位数 · 峰值 57.2 MiB",
+      "spec.speedD": "电商白底方图中位数 · 峰值 57.3 MiB",
       "spec.auditK": "审计 · 本地构建",
       "spec.auditD": "3 个文件 · 只读质量检查",
       "spec.privacyK": "外网像素上传",
@@ -180,7 +174,7 @@
       "devices.kicker": "内嵌零上传本地工作台",
       "devices.title": "桌面端精密掌控，移动端顺畅可用",
       "devices.sub":
-        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。切换中英文界面时保留预览和历史。换图后若裁剪失败，可在历史中恢复上一个配方。编号草稿会保留未完成的 JSON，直到刷新或关闭页面。",
+        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。切换中英文保留预览和历史。支持下载完整批次/套图 ZIP（上限 64 MiB）、筛选<strong>未生成</strong>项、可选开启标签页草稿并读写 <code>.txt</code>、导出带标识的配方，以及独立审计含原序号 JSON 和后缀不符提示。",
       "devices.macLight": "macOS 桌面端 · 亮色工作台 (1440px)",
       "devices.macDark": "macOS 桌面端 · 黑曜石暗色 (1440px)",
       "devices.phoneCompare": "390px 移动端 · 分屏对比与遥测",
@@ -190,7 +184,7 @@
       "pipeline.kicker": "透明可控的配方协议",
       "pipeline.title": "改任何一个像素前，先看清完整配方",
       "pipeline.sub":
-        "<code>suggest</code> 支持直接输入文字或使用 <code>--prompt</code>。<code>apply</code>、<code>batch</code> 和 <code>export-pack</code> 仍需用 <code>--prompt</code> 传入文字。小红书 3:4 默认 1080×1440，抖音 9:16 默认 1080×1920，显式尺寸优先。",
+        "<code>suggest</code> 支持直接输入文字或使用 <code>--prompt</code>，加 <code>--local-only</code> 可单次忽略 <code>PIXELPATCH_AI_*</code> 配置。<code>apply</code>、<code>batch</code> 和 <code>export-pack</code> 用 <code>--prompt</code> 传入文字。小红书 3:4 默认 1080×1440，抖音 9:16 默认 1080×1920，显式尺寸优先。",
       "pipeline.step1": "01 · 离线意图解析",
       "pipeline.step2": "02 · 建议 JSON",
       "pipeline.step3": "03 · 配方操作",
@@ -200,7 +194,7 @@
       "bench.kicker": "实测性能与内存",
       "bench.title": "Apple Silicon 上的 1080p 图像处理",
       "bench.sub":
-        "在 macOS arm64 上用 <code>cargo build --release --locked</code> 本地编译 v0.5.1（rustc 1.100.1，6,358,800 字节）。<code>python3 scripts/benchmark.py</code> 预热一次，实测五次取中位数。总耗时包含进程启动，Rust 耗时取自 <code>total_duration_ms</code>，独立审计无此字段。峰值内存取自 <code>/usr/bin/time -l</code>。",
+        "在 macOS arm64 上用 <code>cargo build --release --locked</code> 本地编译 v0.6.0（rustc 1.101.0，6,807,312 字节）。<code>python3 scripts/benchmark.py</code> 预热一次，实测五次取中位数。总耗时包含进程启动，Rust 耗时取自 <code>total_duration_ms</code>，独立审计无此字段。峰值内存取自 <code>/usr/bin/time -l</code>。",
       "bench.thWorkload": "测试负载",
       "bench.thIO": "输入 → 输出",
       "bench.thSize": "体积变化",
@@ -219,15 +213,17 @@
       "privacy.p2":
         "<strong>元数据与动图</strong> — <code>--keep-metadata</code> 仅在同格式原样透传时保留元数据。重新编码会剥离元数据，使用该参数时会警告。动图重新编码只处理首帧并提示。",
       "privacy.p3":
-        "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。",
+        "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。可用 <code>suggest --local-only</code> 或工作台本地规则开关单次跳过。",
       "privacy.p4":
         "<strong>工作台访问</strong> — <code>serve --port 0</code> 打印实际端口。回环监听拒绝外部 Host，防止 DNS 重绑定；来自其他来源（包括本机其他端口）的 API 写请求会被拒绝。显式绑定非回环地址会提示网络可达。",
+      "privacy.p5":
+        "<strong>离线收件核验</strong> — 发送方使用 <code>batch --include-delivery --audit-report report.json</code> 记录每项交付状态（<code>written</code>、<code>kept_unverified</code>、<code>verified</code>、<code>not_written</code>）、<code>output_relative_path</code> 与编码后 <code>sha256</code>。接收方离线只读运行 <code>pixelpatch verify-delivery --report report.json --root ./received [--issues-only]</code>。仅核对报告列出的文件，忽略多余文件，拒绝软链与路径穿越；字节一致不代表质量达标、符合当前配方或来源可信（<code>kept_unverified</code> 可能是更早版本的旧件）。",
       "scope.kicker": "清晰的能力边界",
       "scope.title": "不吹牛，诚实说明范围",
       "scope.s1":
         "<strong>不支持的编辑</strong> — <code>suggest</code> 返回 <code>unsupported_hints</code> 供审阅。执行完全不支持的需求（如 <code>证件照换蓝底</code>）会报错。",
       "scope.s2":
-        "<strong>输出检查</strong> — 格式与后缀不符、图片与配方路径冲突都会报错。原地批处理需指定 <code>--overwrite</code>，遇到硬链接冲突会拒绝写入，处理失败时会放弃暂存更改。续跑时会对照当前源图检查跳过项的体积增长。即使全部跳过，警告也能触发 <code>--fail-on warn</code>。递归模式禁止输出到输入目录的子目录。WebP 输出为无损编码。Windows 锁只协调同一台机器上的进程。若写入中断，请保留恢复目录，核验原图后再重试。",
+        "<strong>旧件与发布前保护</strong> — 普通续跑保留已有旧件且不与当前配方比对（<code>kept_unverified</code>），审计通过不代表旧件匹配当前配方。用 <code>batch --verify-existing</code> 逐字节核验后再发布，用 <code>--issues-only</code> 在终端聚焦异常项，用 <code>--fail-on-incomplete-publish</code> 在检测到未完成发布标记时停止暂存，或在 <code>batch</code> / <code>export-pack</code> 启用 <code>--gate-before-publish</code> 与 <code>--fail-on warn|fail</code> 在发布前整批拦截。格式与后缀不符、硬链接冲突及递归嵌套输出目录都会报错。WebP 输出为无损编码。",
       "scope.s3":
         "<strong>社区未签名构建：</strong>预编译发布包目前未做代码签名，可通过 SHA-256 校验或使用 <code>cargo install</code> 本地自编译。",
       "scope.figCap":
@@ -266,7 +262,7 @@
       },
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.5.1 --locked",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked",
       note: {
         en: "Builds the tagged release from source (requires Rust 1.88+). No C toolchain needed.",
         zh: "从指定发布标签编译（需 Rust 1.88+），无需 C 工具链。",
@@ -281,10 +277,10 @@
       width: 1120,
       height: 690,
       altZh: "粘贴图片，输入中文意图，审阅白底方图配方并应用、对比和导出",
-      alt: "Real PixelPatch v0.5.1 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
+      alt: "Real PixelPatch v0.6.0 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
       caption: {
-        en: 'Real recording of <code>pixelpatch serve</code> (v0.5.1): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
-        zh: '<code>pixelpatch serve</code>（v0.5.1）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
+        en: 'Real recording of <code>pixelpatch serve</code> (v0.6.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
+        zh: '<code>pixelpatch serve</code>（v0.6.0）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
       },
     },
     workbench: {
@@ -292,7 +288,7 @@
       width: 1440,
       height: 900,
       altZh: "亮色工作台中的分屏对比、配方建议和撤销历史",
-      alt: "PixelPatch v0.5.1 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
+      alt: "PixelPatch v0.6.0 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
       caption: {
         en: 'Real 1440px light capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review, Undo/Redo history, and live JSON recipe.',
         zh: '<code>pixelpatch serve</code> 1440px 亮色实拍：前后分屏对比、离线中英文配方审阅、非破坏撤销重做历史与实时 JSON 配方。',
@@ -303,7 +299,7 @@
       width: 1536,
       height: 1020,
       altZh: "暗色工作台的分屏对比和配方历史",
-      alt: "PixelPatch v0.5.1 obsidian dark local browser studio inside a macOS window frame",
+      alt: "PixelPatch v0.6.0 obsidian dark local browser studio inside a macOS window frame",
       caption: {
         en: 'Obsidian dark mode (<code>#0B0B0E</code>) capture of <code>pixelpatch serve</code> with crisp silver-white typography and identical Rust telemetry.',
         zh: '黑曜石暗色模式（<code>#0B0B0E</code>）实拍，银白高对比排版与实时 Rust 像素遥测。',
@@ -314,10 +310,10 @@
       width: 1440,
       height: 900,
       altZh: "多尺寸导出、质量审计和联系表",
-      alt: "PixelPatch v0.5.1 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
+      alt: "PixelPatch v0.6.0 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
       caption: {
-        en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, Audit JSON, and a pure-Rust contact sheet.',
-        zh: '<strong>导出包与质量审计</strong>：单图一键生成 3 规格 <code>ecommerce-pack</code>、实时 <code>PASS</code>/<code>WARN</code> 门禁卡片、Audit JSON 与纯 Rust 联系表。',
+        en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, complete ZIP export, Audit JSON, and a pure-Rust contact sheet.',
+        zh: '<strong>导出包与质量审计</strong>：单图一键生成 3 规格 <code>ecommerce-pack</code>、实时 <code>PASS</code>/<code>WARN</code> 门禁卡片、完整套图 ZIP、Audit JSON 与纯 Rust 联系表。',
       },
     },
   };
@@ -332,7 +328,7 @@
       afterH: 1080,
       dims: "1200×800 → 1080×1080",
       size: "1187.3 KB → 1107.4 KB (-6.7%)",
-      time: "67.7 ms",
+      time: "62.4 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset marketplace-square",
     },
     "clean-product": {
@@ -344,7 +340,7 @@
       afterH: 800,
       dims: "1200×800",
       size: "1203.8 KB → 2376.3 KB (+97.4%)",
-      time: "61.5 ms",
+      time: "57.7 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset clean-product",
     },
     "document-scan": {
@@ -356,7 +352,7 @@
       afterH: 800,
       dims: "1200×800",
       size: "571.6 KB → 705.2 KB (+23.4%)",
-      time: "56.3 ms",
+      time: "52.6 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset document-scan",
     },
     "social-avatar": {
@@ -368,12 +364,12 @@
       afterH: 512,
       dims: "1200×800 → 512×512",
       size: "1180.9 KB → 566.7 KB (-52.0%)",
-      time: "24.7 ms",
+      time: "21.0 ms",
       cli: "pixelpatch apply -i photo.png -o out.png --preset social-avatar",
     },
   };
 
-  // Captured from the v0.5.1 release binary (`pixelpatch suggest --prompt "..." --json`)
+  // Captured from the release binary (`pixelpatch suggest --prompt "..." --json`)
   const FLOW_EXAMPLES = {
     marketplace: {
       prompt: "去灰提亮，做成电商白底方图",
@@ -526,7 +522,6 @@
   const mobileDrawer = document.getElementById("mobileDrawer");
   const starHistoryImg = document.getElementById("starHistoryImg");
   const heroDocsLink = document.getElementById("heroDocsLink");
-  const heroPreviewLink = document.getElementById("heroPreviewLink");
   const footerReadmeLink = document.getElementById("footerReadmeLink");
 
   const heroShotImg = document.getElementById("heroShotImg");
@@ -694,11 +689,6 @@
 
     copyBtn.textContent = activeLang === "zh" ? "复制" : "Copy";
     copyBtn.setAttribute("aria-label", activeLang === "zh" ? "复制安装命令" : "Copy install command");
-
-    heroPreviewLink.href =
-      activeLang === "zh"
-        ? "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#试用固定预览功能"
-        : "https://github.com/wnzai/pixelpatch/blob/main/README.md#try-fixed-preview-features";
 
     heroDocsLink.href =
       activeLang === "zh"

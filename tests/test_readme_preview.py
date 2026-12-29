@@ -1,4 +1,9 @@
-"""Check the pinned preview guides without running shell examples or using Git."""
+"""Release-mode guide checks, run on in-memory fixtures without Git or network.
+
+PixelPatch releases ship without a pinned preview build. These tests build a
+minimal clean release corpus and check that preview-era copy a version bump
+would leave behind is rejected.
+"""
 
 import shlex
 import unittest
@@ -6,34 +11,191 @@ from unittest.mock import patch
 
 from scripts import check_assets
 
+VERSION = "9.8.7"
+TAG = f"v{VERSION}"
+CARGO = f"cargo install --git https://github.com/wnzai/pixelpatch --tag {TAG} --locked"
+RELEASE_URL = f"https://github.com/wnzai/pixelpatch/releases/tag/{TAG}"
 
-class PreviewRevision(unittest.TestCase):
-    guides = ("README.md", "README.zh-CN.md")
-    old = "b9ae342713e7b10670b255ad4f5e285a08f7e30a"
+CLEAN = {
+    "README.md": f"""# PixelPatch {TAG}
 
-    def check(self, replacements, edits=None):
-        read = check_assets.read_text
+## Install
 
-        def fixture(path):
-            text = read(path)
-            if path in replacements:
-                return text.replace(check_assets.VERIFIED_PREVIEW_REVISION, replacements[path])
-            if edits and path in edits:
-                before, after = edits[path]
-                self.assertIn(before, text)
-                return text.replace(before, after, 1)
-            return text
+```sh
+{CARGO}
+```
 
-        errors = []
-        with patch.object(check_assets, "read_text", fixture):
-            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-        return errors
+Batch, delivery receipts and `verify-delivery` ship in {TAG}.
+Run `pixelpatch --version` to confirm `pixelpatch {VERSION}`.
+""",
+    "README.zh-CN.md": f"""# PixelPatch {TAG}
 
-    def test_verified_revision(self):
-        self.assertEqual(self.check({}), [])
+## 安装
 
+```sh
+{CARGO}
+```
+
+{TAG} 包含批处理、交付回执和 `verify-delivery`。
+运行 `pixelpatch --version` 应显示 `pixelpatch {VERSION}`。
+""",
+    "site/index.html": f"""<script type="application/ld+json">
+{{"softwareVersion": "{TAG}", "downloadUrl": "{RELEASE_URL}"}}
+</script>
+<a class="cta" href="{RELEASE_URL}" data-i18n="hero.download">Download {TAG}</a>
+""",
+    "site/app.js": f"""const copy = {{
+  en: {{ "hero.download": "Download {TAG}" }},
+  zh: {{ "hero.download": "下载 {TAG}" }},
+}};
+const cmd = "{CARGO}";
+""",
+    "web/index.html": f'<span class="version-pill" id="versionPill">{TAG}</span>\n',
+}
+
+
+def run(files):
+    errors = []
+
+    def fixture(path):
+        return files[path]
+
+    with patch.object(check_assets, "read_text", fixture):
+        check_assets.check_install_guides(VERSION, errors)
+    return errors
+
+
+def edited(path, before, after):
+    files = dict(CLEAN)
+    assert before in files[path], (path, before)
+    files[path] = files[path].replace(before, after, 1)
+    return files
+
+
+def appended(path, text):
+    files = dict(CLEAN)
+    files[path] = files[path] + text
+    return files
+
+
+class ReleaseMode(unittest.TestCase):
+    def assert_blocked(self, files, path, fragment):
+        errors = run(files)
+        self.assertTrue(any(path in e and fragment in e for e in errors), errors)
+
+    def test_clean_release_corpus_passes(self):
+        self.assertEqual(run(CLEAN), [])
+
+    def test_repository_has_no_fixed_preview(self):
+        # The live guides must already be in release mode.
+        for rel in check_assets.GUIDES:
+            text = check_assets.read_text(rel)
+            self.assertNotIn(check_assets.PREVIEW_HEADINGS[rel], text)
+            self.assertIsNone(check_assets.PINNED_COMMIT.search(text), rel)
+
+    def test_preview_headings_and_anchors_are_blocked(self):
+        cases = [
+            ("README.md", "\n## Try fixed preview features\n\nBuild it.\n", "remove the fixed preview section"),
+            ("README.zh-CN.md", "\n## 试用固定预览功能\n\n构建。\n", "remove the fixed preview section"),
+            ("README.md", "\nSee [preview](#try-fixed-preview-features).\n", "#try-fixed-preview-features"),
+            ("README.zh-CN.md", "\n见[预览](#试用固定预览功能)。\n", "#试用固定预览功能"),
+            ("site/index.html", '<a id="heroPreviewLink" href="README.md#try-fixed-preview-features">x</a>\n',
+             "heroPreviewLink"),
+            ("site/index.html", '<p data-i18n="hero.preview">The fixed preview includes more.</p>\n', "fixed preview"),
+            ("site/app.js", 'const zh = { "hero.preview": "固定预览包含更多。" };\n', '"hero.preview"'),
+            ("site/app.js", 'link.href = "README.zh-CN.md#试用固定预览功能";\n', "#试用固定预览功能"),
+        ]
+        for path, text, fragment in cases:
+            with self.subTest(path=path, fragment=fragment):
+                self.assert_blocked(appended(path, text), path, fragment)
+
+    def test_pinned_sha_and_preview_walkthrough_are_blocked(self):
+        sha = "fb46aa3ac531c3dfb7cf41885e61c45253c94a0d"
+        cases = [
+            ("README.md", f"\n```sh\ngit checkout --detach {sha} &&\n```\n", "pinned commit"),
+            ("README.zh-CN.md", f"\n固定在 `{sha}`。\n", "pinned commit"),
+            ("README.md", '\n```sh\n"$work/source/target/release/pixelpatch" serve\n```\n', "$work"),
+            ("README.zh-CN.md", '\n```sh\n"$next/target/release/pixelpatch" suggest "提亮"\n```\n', "$next"),
+            ("site/app.js", f'const preview = "{sha}";\n', "pinned commit"),
+        ]
+        for path, text, fragment in cases:
+            with self.subTest(path=path, fragment=fragment):
+                self.assert_blocked(appended(path, text), path, fragment)
+
+    def test_missing_feature_claims_are_blocked(self):
+        cases = [
+            ("README.md", f"\nThe `{TAG}` release lacks this flag.\n"),
+            ("README.md", f"\n`--verify-existing` is absent from {TAG}.\n"),
+            ("README.md", "\nThe release does not include the batch ZIP.\n"),
+            ("README.md", f"\nThis option is absent from {TAG}.\n"),
+            ("README.zh-CN.md", f"\n正式版 `{TAG}` 不含此选项。\n"),
+            ("README.zh-CN.md", f"\n{TAG} 不含 `--verify-existing`。\n"),
+            ("README.zh-CN.md", "\n正式版没有「下载本批完整 ZIP」。\n"),
+            ("site/app.js", 'const zh = { "hero.note": "正式版不含这些未发布功能。" };\n'),
+            ("site/index.html", "<p>The release lacks complete batch ZIPs.</p>\n"),
+        ]
+        for path, text in cases:
+            with self.subTest(path=path, text=text.strip()):
+                self.assert_blocked(appended(path, text), path, "says a release lacks a feature")
+
+    def test_main_only_claims_are_blocked(self):
+        cases = [
+            ("README.md", "\nThe fixed preview and current `main` build support `--local-only`.\n"),
+            ("README.md", "\nSet `pp` to a binary built from current `main`.\n"),
+            ("README.zh-CN.md", "\n当前 `main` 构建支持 `--issues-only`。\n"),
+        ]
+        for path, text in cases:
+            with self.subTest(path=path):
+                self.assert_blocked(appended(path, text), path, "describes a feature as main-only")
+
+    def test_mechanical_replacement_leaves_detectable_copy(self):
+        # A bare version bump over preview-era copy: tags change, sentences do not.
+        stale = (
+            f"\n## Try fixed preview features\n\nThe `{TAG}` release and the fixed preview below both report `0.5.1`. "
+            f"The release lacks **Download complete batch ZIP**.\n"
+        )
+        errors = run(appended("README.md", stale))
+        for fragment in ("remove the fixed preview section", "says a release lacks a feature",
+                         "stale version 0.5.1", "fixed preview"):
+            self.assertTrue(any("README.md" in e and fragment in e for e in errors), (fragment, errors))
+
+    def test_bare_old_version_is_blocked_but_current_and_dependencies_pass(self):
+        self.assert_blocked(appended("README.md", "\nBoth report `0.5.1`.\n"), "README.md", "stale version 0.5.1")
+        self.assert_blocked(appended("web/index.html", "<small>0.5.1</small>\n"), "web/index.html", "stale version")
+        self.assertEqual(run(appended("README.md", f"\nShows `{VERSION}`; needs Rust 1.88.0 and Node 20.10.0.\n")), [])
+
+    def test_download_and_install_version_mismatch_is_blocked(self):
+        old = "v0.5.1"
+        cases = [
+            ("site/index.html", f'"downloadUrl": "{RELEASE_URL}"',
+             f'"downloadUrl": "https://github.com/wnzai/pixelpatch/releases/tag/{old}"', "downloadUrl"),
+            ("site/index.html", f'href="{RELEASE_URL}"',
+             f'href="https://github.com/wnzai/pixelpatch/releases/tag/{old}"', f"points at {old}"),
+            ("site/index.html", f'"softwareVersion": "{TAG}"', f'"softwareVersion": "{old}"', "softwareVersion"),
+            ("site/app.js", f'"hero.download": "下载 {TAG}"', f'"hero.download": "下载 {old}"',
+             "bilingual download labels"),
+            ("site/app.js", f"--tag {TAG}", f"--tag {old}", "Cargo install command"),
+            ("README.zh-CN.md", f"--tag {TAG}", f"--tag {old}", "Cargo install command"),
+        ]
+        for path, before, after, fragment in cases:
+            with self.subTest(path=path, fragment=fragment):
+                self.assert_blocked(edited(path, before, after), path, fragment)
+        mixed = appended("README.md",
+                         f"\nOld archive: https://github.com/wnzai/pixelpatch/releases/download/{old}/a.tar.gz\n")
+        self.assert_blocked(mixed, "README.md", f"points at {old}")
+
+    def test_each_language_is_checked_independently(self):
+        for path in ("README.md", "README.zh-CN.md"):
+            with self.subTest(path=path):
+                errors = run(appended(path, "\n## Try fixed preview features\n"))
+                other = "README.zh-CN.md" if path == "README.md" else "README.md"
+                self.assertTrue(any(path in e for e in errors), errors)
+                self.assertFalse(any(f"[{other}" in e for e in errors), errors)
+
+
+class LiveGuides(unittest.TestCase):
     def test_verification_retry_keeps_nested_albums(self):
-        for guide in self.guides:
+        for guide in check_assets.GUIDES:
             with self.subTest(guide=guide):
                 lines = check_assets.read_text(guide).splitlines()
                 retries = [shlex.split(line) for line in lines
@@ -42,139 +204,3 @@ class PreviewRevision(unittest.TestCase):
                 self.assertIn("--recursive", retries[0])
                 self.assertIn("--verify-existing", retries[0])
                 self.assertNotIn("--overwrite", retries[0])
-
-    def test_reject_old_checkout_instructions(self):
-        for guide, anchor in zip(self.guides, ("In the pinned preview above", "在上方固定预览中")):
-            with self.subTest(guide=guide):
-                stale = "`cargo build --release --locked` and `./target/release/pixelpatch serve --port 0`"
-                errors = self.check({}, {guide: (anchor, stale)})
-                self.assertIn(f"[{guide}] use only the pinned preview build and server", errors)
-
-    def test_reject_missing_batch_check(self):
-        for guide, action in zip(self.guides, ("Run & Audit", "处理并审计")):
-            with self.subTest(guide=guide):
-                errors = self.check({}, {guide: (action, "")})
-                self.assertIn(f"[{guide}] expected a Studio batch check for the complete ZIP", errors)
-
-    def test_reject_second_preview_build(self):
-        extra = "\n```sh\ncargo build --release --locked\n```"
-        end = "./target/release/pixelpatch serve --port 0\n```"
-        for guide in self.guides:
-            errors = self.check({}, {guide: (end, end + extra)})
-            self.assertIn(f"[{guide}] use only the pinned preview build and server", errors)
-
-    def test_both_guides_reject_unverified_revisions(self):
-        for revision in (self.old, "f" * 40):
-            with self.subTest(revision=revision):
-                errors = self.check(dict.fromkeys(self.guides, revision))
-                for guide in self.guides:
-                    self.assertTrue(any(guide in e and "verified preview" in e for e in errors), errors)
-
-    def test_local_only_example_rejects_installed_binary_and_missing_check(self):
-        binary = '"$next/target/release/pixelpatch"'
-        for guide in self.guides:
-            for before, after in [(binary, "pixelpatch"), (f"{binary} suggest --help", "pixelpatch suggest --help")]:
-                with self.subTest(guide=guide, before=before):
-                    errors = self.check({}, {guide: (before, after)})
-                    self.assertIn(f"[{guide}] expected an isolated fixed preview build and local-only capability check", errors)
-                    self.assertIn("README local-only commands must match across languages", errors)
-
-    def test_either_guide_drifting_is_rejected(self):
-        for guide in self.guides:
-            with self.subTest(guide=guide):
-                errors = self.check({guide: self.old})
-                self.assertTrue(any(guide in e and "verified preview" in e for e in errors), errors)
-                self.assertIn("README preview commands must match across languages", errors)
-
-class PreviewWebsiteCopy(unittest.TestCase):
-    def test_bilingual_hero_preview_stays_in_sync_and_rejects_main_only_copy(self):
-        html = check_assets.read_text("site/index.html")
-        app = check_assets.read_text("site/app.js")
-        self.assertIn("complete batch ZIPs, complete export-pack ZIPs", html)
-        self.assertIn("complete batch ZIPs, complete export-pack ZIPs", app)
-        self.assertIn("固定预览包含", app)
-        self.assertNotIn("仅在 <code>main</code> 提供", app)
-        self.assertNotIn("only on <code>main</code>", html)
-
-    def test_site_hero_feature_drift_is_rejected(self):
-        read = check_assets.read_text
-        def fixture(path):
-            text = read(path)
-            if path == "site/index.html":
-                return text.replace("complete export-pack ZIPs", "missing ZIP", 1)
-            return text
-        errors = []
-        with patch.object(check_assets, "read_text", fixture):
-            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-        self.assertTrue(any("Site bilingual hero preview feature list is incomplete" in e for e in errors), errors)
-
-    def test_readme_local_only_main_only_copy_is_rejected(self):
-        read = check_assets.read_text
-        def fixture(path):
-            text = read(path)
-            if path == "README.md":
-                return text.replace("fixed preview and current `main` build support `--local-only`", "only the current `main` build supports `--local-only`", 1)
-            return text
-        errors = []
-        with patch.object(check_assets, "read_text", fixture):
-            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-        self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)
-
-    def test_reuse_command_is_required_and_positive_declaration_is_checked(self):
-        read = check_assets.read_text
-        for guide, phrase in (("README.md", "fixed preview and current `main` build support `--local-only`"),
-                              ("README.zh-CN.md", "固定预览和当前 `main` 构建支持 `--local-only`")):
-            def fixture(path, guide=guide):
-                text = read(path)
-                if path == guide:
-                    return text.replace('"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json', "", 1)
-                return text
-            errors = []
-            with patch.object(check_assets, "read_text", fixture):
-                check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-            self.assertTrue(any(f"[{guide}] expected fixed-preview binary reuse command" in e for e in errors), errors)
-
-    def test_positive_local_only_declaration_must_mention_fixed_preview(self):
-        read = check_assets.read_text
-        def fixture(path):
-            text = read(path)
-            if path == "README.md":
-                return text.replace("fixed preview and current `main` build support `--local-only`", "Only `main` supports `--local-only`", 1)
-            return text
-        errors = []
-        with patch.object(check_assets, "read_text", fixture):
-            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-        self.assertTrue(any("local-only must mention the fixed preview" in e for e in errors), errors)
-
-class PreviewGuideLink(unittest.TestCase):
-    def test_fixed_preview_links_are_present_and_language_specific(self):
-        errors = []
-        check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-        self.assertFalse(errors, errors)
-
-    def test_missing_anchor_or_wrong_language_link_is_rejected(self):
-        read = check_assets.read_text
-        def fixture(path):
-            text = read(path)
-            if path == "site/index.html":
-                return text.replace("README.md#try-fixed-preview-features", "README.md#missing", 1)
-            if path == "site/app.js":
-                return text.replace("README.zh-CN.md#试用固定预览功能", "README.md#try-fixed-preview-features", 1)
-            return text
-        errors = []
-        with patch.object(check_assets, "read_text", fixture):
-            check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-        self.assertTrue(any("fixed preview guide link" in error for error in errors), errors)
-
-    def test_exact_heading_drift_is_rejected(self):
-        read = check_assets.read_text
-        for path, old, new in (("README.md", "## Try fixed preview features", "## Try fixed preview features now"),
-                               ("README.zh-CN.md", "## 试用固定预览功能", "## 试用固定预览功能介绍"),
-                               ("site/app.js", "README.md#try-fixed-preview-features", "README.zh-CN.md#试用固定预览功能")):
-            def fixture(name, path=path, old=old, new=new):
-                text = read(name)
-                return text.replace(old, new, 1) if name == path else text
-            errors = []
-            with patch.object(check_assets, "read_text", fixture):
-                check_assets.check_install_guides(check_assets.extract_cargo_version(), errors)
-            self.assertTrue(errors, path)

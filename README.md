@@ -12,7 +12,7 @@
 
 # AI suggests. Rust applies.
 
-**Fix product photos, document scans, and social covers in milliseconds without generative AI hallucinating your labels or uploading a single byte—one 6.06 MiB local Rust binary (macOS arm64 build) with CLI + embedded browser Studio.**
+**Fix product photos, document scans, and social covers in milliseconds without generative AI hallucinating your labels or uploading a single byte—one 6.49 MiB local Rust binary (macOS arm64 build) with CLI + embedded browser Studio.**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
@@ -26,18 +26,20 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/mac-studio-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/mac-studio-light.png" />
-  <img alt="PixelPatch v0.5.1 local web studio running on 127.0.0.1 with before/after split comparison, applied EN/中文 recipe history, and live versioned JSON pipeline" src="docs/mac-studio-light.png" width="100%" />
+  <img alt="PixelPatch v0.6.0 local web studio running on 127.0.0.1 with before/after split comparison, applied EN/中文 recipe history, and live versioned JSON pipeline" src="docs/mac-studio-light.png" width="100%" />
 </picture>
 
-*Real headless capture of `pixelpatch serve` (`v0.5.1`, 1440px desktop, auto-switches with GitHub light/dark theme): interactive before/after split compare, offline EN/中文 recipe pipeline, non-destructive Undo/Redo history, and live `version: 1` JSON.*
+*Real headless capture of `pixelpatch serve` (`v0.6.0`, 1440px desktop, auto-switches with GitHub light/dark theme): interactive before/after split compare, offline EN/中文 recipe pipeline, non-destructive Undo/Redo history, and live `version: 1` JSON.*
 
-> **6.06 MiB macOS arm64 local build** · **0 bytes uploaded** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **⌘V clipboard paste** · **Multi-size export packs, contact sheets & CI quality audit gates**
+> **6.49 MiB macOS arm64 local build** · **0 bytes uploaded** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **Complete Studio ZIPs** · **Pre-publication guards & offline delivery verification (`verify-delivery`)**
 
-### What's new in v0.5.1
+### What's new in v0.6.0
 
-- **Batch resume** now checks skipped outputs for the same `size_growth` warning as newly written files. An output above 64 KiB and more than twice the source size without upscaling triggers the warning. `--fail-on warn` exits with status 1 even when every output already exists.
-- The audit reads the source as it exists at resume time and uses the current recipe to estimate content scale. Changed inputs or settings can change the result. To regenerate outputs after edits, use a fresh directory or `--overwrite`.
-- **Installer coverage** adds public Linux and Windows install and upgrade tests in CI. The installer scripts are unchanged.
+- **Offline delivery verification (`batch --include-delivery` & `verify-delivery`)**: `batch --include-delivery --audit-report <file>` records per-item delivery outcomes (`written`, `kept_unverified`, `verified`, `not_written`), lossless `/`-separated `output_relative_path`, actual encoded `sha256`, and `delivery_counts`. Recipients run `pixelpatch verify-delivery --report <file> --root <dir>` (with optional `--issues-only` or `--json`) offline in read-only mode to check listed files byte for byte.
+- **Clearer kept-output handling & strict verification**: Ordinary resume keeps existing outputs unchanged without comparing them to the current recipe (`kept_unverified`) and notes that a passing audit does not prove kept files match, instead of suggesting `--overwrite`. Use `batch --verify-existing` to recompute and compare bytes before publishing, `--issues-only` to focus terminal output on findings, `--fail-on-incomplete-publish` to refuse staging on partial-publication markers, and `--gate-before-publish` with `--fail-on warn|fail` on `batch` or `export-pack` to withhold outputs before commit.
+- **Local-only suggestions**: `pixelpatch suggest "..." --local-only` ignores `PIXELPATCH_AI_*` environment settings for one call, and Studio adds a per-page local-rules-only switch.
+- **Studio upgrades**: Complete batch ZIP and complete export-pack ZIP (up to 64 MiB offline archives), **Not generated** batch filter with rerun-preserving filter lifecycle, opt-in tab drafts (`sessionStorage`) with offline `.txt` load/save, content-ID recipe filenames, positioned standalone audit JSON, `extension_mismatch` warnings, and offline download recovery after a lost connection.
+- **Upgrade & CLI diagnostics**: `pixelpatch version` and `pixelpatch doctor` now report `build_commit` (tracked changes only, source reference only) and supported delivery `capabilities`, and `doctor` flags `PATH` shadowing without executing competing binaries. Saved `version: 1` recipes remain compatible; new JSON fields are additive/opt-in, while terminal scripts parsing older resume or strict-verification summaries should update to the new wording.
 
 ---
 
@@ -49,7 +51,7 @@ Most everyday image prep—brightening a dim product shot, padding to a `1080×1
 | --- | --- | --- |
 | **Product text & logo fidelity** | Re-paints labels, warps typography, hallucinates edges | **Deterministic pixel math** — never invents or garbles a single pixel |
 | **Privacy & uploads** | Uploads raw assets to cloud GPUs & third-party servers | **0 bytes uploaded** — 100% local `127.0.0.1` memory, strips EXIF/GPS by default |
-| **Footprint & speed** | Multi-GB model weights, GPU/VRAM, seconds per image | **6.06 MiB single binary** (macOS arm64), CPU-only, runs in milliseconds |
+| **Footprint & speed** | Multi-GB model weights, GPU/VRAM, seconds per image | **6.49 MiB single binary** (macOS arm64), CPU-only, runs in milliseconds |
 | **Batch reproducibility** | Random drift on every run; fragile in scripts & CI | **Bit-identical `version: 1` JSON recipes** — same input + recipe = same SHA-256 |
 
 ---
@@ -61,7 +63,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/studio-demo-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="docs/studio-demo.webp" />
-  <img alt="Real PixelPatch v0.5.1 studio workflow: paste via Cmd+V, enter Chinese intent to dehaze and create a white-padded marketplace square without cropping, review suggestion, apply deterministically in Rust, compare split, and export" src="docs/studio-demo.webp" width="100%" />
+  <img alt="Real PixelPatch v0.6.0 studio workflow: paste via Cmd+V, enter Chinese intent to dehaze and create a white-padded marketplace square without cropping, review suggestion, apply deterministically in Rust, compare split, and export" src="docs/studio-demo.webp" width="100%" />
 </picture>
 
 ---
@@ -70,7 +72,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 
 ### 1. Install
 
-The installers default to the latest release. Cargo builds the tagged `v0.5.1` release. It supports ordinary batch resume, standard audit JSON and numbered drafts for the current page. Build the [fixed preview features](#try-fixed-preview-features), including the complete batch ZIP, separately.
+The installers default to the latest release, and Cargo builds the tagged `v0.6.0` release. All delivery verification, pre-publication guards, local-only suggestions, complete Studio ZIPs, and tab drafts are included in `v0.6.0`.
 
 **macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
@@ -87,10 +89,10 @@ irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 **From the release tag (Rust 1.88+, zero C toolchain)**:
 
 ```sh
-cargo install --git https://github.com/wnzai/pixelpatch --tag v0.5.1 --locked
+cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked
 ```
 
-**Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. Run `pixelpatch --version` to see the version number. You can reuse saved `version: 1` JSON recipes directly.
+**Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. If you previously used an isolated source checkout, switch to the `v0.6.0` release and run `pixelpatch version` and `pixelpatch doctor` to confirm the version, build commit, supported delivery capabilities, and `PATH` resolution. You can reuse saved `version: 1` JSON recipes directly; older audit reports without delivery fields cannot be verified by `verify-delivery` until the sender generates a fresh `batch --include-delivery` report.
 
 On **macOS and Linux**, compare `command -v pixelpatch` in your terminal with the installer's destination. Another copy can take precedence even if the destination directory is on `PATH`. To check the default installation directly, run `"$HOME/.local/bin/pixelpatch" --version` and `"$HOME/.local/bin/pixelpatch" doctor`. For a custom `PIXELPATCH_INSTALL_DIR`, use the path printed by the installer.
 
@@ -156,84 +158,39 @@ For a name you can recognize across tabs and reloads, open **Save .json with a r
 
 ---
 
-## Try fixed preview features
-
-The `v0.5.1` release and the fixed preview below both report `0.5.1`. The release lacks **Download complete batch ZIP**. The fixed preview at `fb46aa3ac531c3dfb7cf41885e61c45253c94a0d` includes the complete batch ZIP, local-only suggestions and pre-publication guards.
-
-On macOS or Linux, install Git and Rust 1.88+ and run the entire block below from any directory. If you are in an older preview directory, stop its server with Ctrl+C first. Each run checks out the pinned commit in a new temporary directory and runs its binary, keeping your installation and old preview intact. After you stop the server, your shell stays in the new source directory.
-
-```sh
-work=$(mktemp -d) &&
-git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source" &&
-cd "$work/source" &&
-git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
-cargo build --release --locked --target-dir target &&
-./target/release/pixelpatch batch --help | grep -F -- '--verify-existing' &&
-mkdir -p "$work/input/a" "$work/input/b" "$work/out/a" &&
-./target/release/pixelpatch sample -o "$work/input/a/cover.png" --width 96 --height 72 &&
-cp "$work/input/a/cover.png" "$work/input/b/cover.png" &&
-cp "$work/input/a/cover.png" "$work/out/a/cover.png" &&
-./target/release/pixelpatch batch -i "$work/input" -o "$work/out" --recursive > "$work/batch.txt" &&
-grep -F -- '[skipped] a/cover.png' "$work/batch.txt" &&
-grep -F -- '[written] b/cover.png' "$work/batch.txt" &&
-./target/release/pixelpatch serve --port 0
-```
-
-Check that help lists `--verify-existing` and the batch shows `[skipped] a/cover.png` and `[written] b/cover.png`. The example copies the same sample into both input folders and pre-fills only the first output. Then open the address printed by Studio. Look for **Enable tab drafts** in History. In Standalone File Audit, select a file and run the audit to see **Audit JSON with positions**.
-
-In **Local Multi-File Batch**, select the generated `$work/input/a/cover.png` and choose **Run & Audit**. After processing succeeds, look for **Download complete batch ZIP** in the results. Click once, check your browser downloads and unpack the ZIP to verify the image, audit JSON and contact sheet.
+## Delivery Verification, Kept Outputs & Studio Workflows
 
 ### Local rules for one suggestion
 
-The fixed preview and current `main` build support `--local-only`. The `v0.5.1` release lacks this flag. Run the block below from any directory, including the pinned checkout. It builds in a separate temporary directory and checks the new binary before running the example. Your installed binary and pinned checkout stay intact.
-
-If you already ran the fixed-preview block above and kept `$work`, reuse its isolated binary directly without cloning or compiling again:
+Use `--local-only` to run a single `suggest` call strictly with offline rules:
 
 ```sh
-"$work/source/target/release/pixelpatch" suggest "提亮" --local-only --json
+pixelpatch suggest "提亮" --local-only --json
 ```
 
-Only choose the isolated path below when the preview binary has not been built or the original terminal has been closed.
+This call ignores `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, and `PIXELPATCH_AI_KEY`. You can also pass the text with `--prompt`. Combining `--local-only` with `--ai-url`, `--ai-model`, or `--ai-key` stops the command before any request or file write. Later calls without the flag use the usual configuration. `apply --prompt` always uses local rules. In Studio, **Use only local rules on this page until reload** affects only the current page.
+
+### Kept outputs, strict verification & pre-publication guards
+
+**Batch status in the terminal** uses the input path relative to the source directory. The first label is the quality result, and the second shows delivery for this run. `[FAIL] [written] a/cover.png` means the file was written and failed an audit check. `[skipped]` keeps an existing file unchanged, `[verified]` confirms its bytes matched, and `[not written]` marks a processing failure. A strict batch that rolls back or a quality gate that withholds outputs marks affected items `[not published]`. The terminal lists every processing error on stderr. With `--json`, see `items[].error` on stdout.
+
+**Kept outputs on ordinary resume (`kept_unverified`)**. When you omit `--overwrite`, ordinary resume keeps existing outputs unchanged and audits them as found without comparing them against the current recipe. A passing audit does not prove those kept files match the current recipe or inputs—the terminal summary explicitly notes that kept files were not compared rather than pointing you to `--overwrite`. To check whether existing files match the current recipe, use `--verify-existing`; to regenerate everything from scratch, use a fresh `--output-dir` or `--overwrite`.
+
+**Verify existing exports (`--verify-existing`)**. Run `batch --verify-existing` when inputs or settings may have changed. PixelPatch renders each current input with the resolved recipe, format, JPEG quality, and byte budget, then compares existing outputs byte for byte. A match confirms the current result only (different inputs or recipes can produce identical bytes). Verification costs a full render per image, including encoding and any size retries. Matches count as skipped and JSON reports their number in `verified_existing`. Missing outputs are published on success. If every existing image matches and no new images are written, PixelPatch can still publish requested attachments (`--audit-report` and/or `--contact-sheet`) and reports `No new images written · Attachments written: ...` while listing each path once. When retrying after attachments were already written, keep the existing image files and provide fresh paths for any occupied `--contact-sheet` or `--audit-report` options (for example `--contact-sheet retry.png --audit-report retry.json`). `--verify-existing` conflicts with `--overwrite`. By default, quality gates run after publication.
+
+**Partial publication warning & `--fail-on-incomplete-publish`**. Before staging, the CLI warns on stderr if an image destination directory contains a validated transaction that reached publication (applies to `--json`, ordinary resume, and `--overwrite`). A directory may mix old and new images, and skipping existing files does not verify them. Add `--fail-on-incomplete-publish` to `batch` (including with `--overwrite` or `--verify-existing`) to exit `1` before staging images, filling gaps, replacing files, or writing sheets and reports. With `--json`, this refusal prints one object on stdout, such as `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`, with recovery guidance on stderr. This check inspects the destination at preflight only and cannot prevent later changes by other writers.
+
+**Gate before publication (`--gate-before-publish`)**. Both `batch` and `export-pack` support `--gate-before-publish` together with `--fail-on warn` or `--fail-on fail`. By default, `--fail-on` evaluates quality after publication, so exit `1` can follow replacement of existing files or in-place originals. With `--gate-before-publish`, the audit runs before commit: if any item or variant reaches the threshold (`warn` stops on warnings or failures; `fail` stops only on failures; skipped batch images can also trigger the gate), the entire batch or export pack is withheld—including images/variants, contact sheets, and audit reports—even when `--overwrite` is set. On refusal, `--json` reports `"error":"quality_gate"`, `"published":false`, and `not_published` (plus `succeeded: 0` for `batch` or `total_output_bytes: 0` for `export-pack`), while retaining per-item audit findings.
+
+**Find the cause of a failed verification & `--issues-only`**. When `--verify-existing` aborts, stderr lists each direct cause once, the file list marks direct causes `[cause]` and discarded images `[ROLLBACK]`, and the audit heading reads `Quality of verified outputs` (counting only verified files). The final error line reports both counts and names the first cause with its output path, or up to three input paths followed by `(+N more)`. Fix every cause before rerunning.
+
+To hide passing and rolled-back rows in the terminal without changing processing, files, or audit reports, add `--issues-only` (conflicts with `--json`):
 
 ```sh
-next=$(mktemp -d) &&
-git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&
-cd "$next/source" &&
-git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&
-cargo build --release --locked --target-dir "$next/target" &&
-"$next/target/release/pixelpatch" suggest --help | grep -F -- '--local-only' &&
-"$next/target/release/pixelpatch" suggest "提亮" --local-only --json
+pixelpatch batch -i input -o out --recursive --verify-existing --issues-only
 ```
 
-This call ignores `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL` and `PIXELPATCH_AI_KEY`. You can also pass the text with `--prompt`. Combining `--local-only` with `--ai-url`, `--ai-model` or `--ai-key` stops the command before any request or file write. Later calls without the flag use the usual configuration. `apply --prompt` always uses local rules. The Studio switch affects only the current page.
-
-### Verify existing exports
-
-**Batch status in the terminal** uses the input path relative to the source directory. The first label is the quality result. The second shows delivery for this run. `[FAIL] [written] a/cover.png` means the file was written and failed an audit check. `[skipped]` keeps an existing file, `[verified]` confirms its bytes matched, and `[not written]` marks a processing failure. A strict batch that rolls back marks affected items `[not published]`. The terminal lists every processing error on stderr. With `--json`, see `items[].error` on stdout.
-
-**Verify existing exports** with `batch --verify-existing` when inputs or settings may have changed. PixelPatch renders each current input with the resolved recipe, format, JPEG quality and byte budget, then compares existing outputs byte for byte. A match confirms the current result only. Different inputs or recipes can produce the same bytes. Verification costs a full render per image, including encoding and any size retries. Matches count as skipped and JSON reports their number in `verified_existing`. A mismatch, unreadable file or processing error exits nonzero with per-item diagnostics and discards all staged images, sheets and reports. Missing outputs are published on success. When retrying, keep the existing files and change the path for each occupied option listed in the error, `--contact-sheet` or `--audit-report`. For example, use `--contact-sheet retry.png --audit-report retry.json` when both files exist. The flag conflicts with `--overwrite`. By default, quality gates run after publication.
-
-**Partial publication in batch output**. Before staging, the CLI warns on stderr if an image destination directory contains a validated transaction that reached publication. This also applies to `--json`, ordinary resume and `--overwrite`. A directory may contain both old and new images. Skipping existing files does not verify them. `--verify-existing` compares each existing file with the current result and reports mismatches individually. Wait for other writers to exit. If a writer failed or the transaction remains, preserve all files and directories and use trusted copies in a new output directory. An explicit overwrite can still replace files in the current run.
-
-**Optional write guard**. In the fixed preview or a current `main` build, add `--fail-on-incomplete-publish` to `batch`, including when using `--overwrite` or `--verify-existing`. If preflight finds a validated publication marker in a directory targeted by this batch’s images, the command exits 1 before staging images, filling gaps, replacing files or writing sheets and reports. With `--json`, this specific refusal returns one object on stdout, for example `{"error":"incomplete_publish","transaction_paths":["/work/out/.pixelpatch-ABC123"],"published":false}`. Paths are sorted and identify the transaction directories. Recovery guidance goes to stderr. This check only observes the destination at preflight. It cannot prevent later changes by other writers. Without the option, the warning remains advisory.
-
-**Gate before publication**. The fixed preview and current `main` build support `batch --gate-before-publish --fail-on warn` or `--fail-on fail`. The v0.5.1 release lacks this option. Check `batch --help` on the binary you run. By default, `--fail-on` checks quality after publication, so exit 1 can follow replacement of existing files or in-place originals. With the option, the audit runs before commit. At the threshold, the entire batch is discarded, including new images, missing items, replacements, reports and contact sheets. `warn` stops on warnings or failures. `fail` stops only on failures. A skipped image can also trigger the gate.
-
-With `--json`, a quality refusal reports `"error":"quality_gate"`, `"published":false`, `succeeded: 0` and `not_published` for the number of withheld images. The audit retains individual findings. `failed` counts processing failures. A publication guard refusal still reports `incomplete_publish`. A failed strict verification retains its per-item errors and aborts before the quality decision.
-
-**Studio export pack ZIP**. In the fixed preview or a current `main` build, generate a single-image export pack and choose **Download complete export pack ZIP**. This option is absent from v0.5.1. One offline request includes all generated variants, including audit failures and filtered items, the audit JSON and the contact sheet when available. The suggested name and the folder inside the ZIP distinguish the template, page and generation. Repeating a download of the same result keeps its name. The 64 MiB limit includes filenames and ZIP headers. Above that limit, download the individual variants, audit and available sheet separately.
-
-**Export pack quality gate**. The fixed preview and current `main` build support `export-pack --gate-before-publish --fail-on warn` or `--fail-on fail`. This option is absent from v0.5.1. Check `export-pack --help` on your binary. By default, `--fail-on` runs after publication and a failing command can replace the entire pack. With the option, a single variant reaching the threshold stops publication of all variants, the contact sheet and the audit report, even with `--overwrite`. Existing filename conflicts still require a new destination or explicit replacement. On refusal, `--json` reports `"error":"quality_gate"`, `"published":false`, `not_published` and `total_output_bytes: 0`. Variant sizes and `rendered_bytes` describe the rendered candidates. The audit retains each variant’s findings.
-
-**Find the cause of a failed verification**. `--verify-existing` is absent from v0.5.1. In the fixed preview, a failed run reports every discarded image with the same `Not published because the verified batch failed` error, next to the real causes. Current `main` builds separate them. Stderr lists each cause once, the file list marks it `[cause]` and shows discarded images as `[ROLLBACK]` rows, and the audit heading reads `Quality of verified outputs` because it counts only verified files. The final error line gives both counts. It names a single cause with its output path, or lists up to three input paths followed by `(+N more)`. Fix every cause before rerunning, or the next run stops on the one you skipped.
-
-To hide passing and rolled-back rows, set `pp` to a binary built from current `main` and add `--issues-only` to your batch command. The option changes only the terminal view and conflicts with `--json`. The fixed preview rejects it before writing anything.
-
-```sh
-"${pp:?set pp to a current main build}" batch -i input -o out --recursive --verify-existing --issues-only
-```
-
-In JSON, `failed` still counts rolled-back items. Read `verification_abort.errors` and `verification_abort.rolled_back` instead. If you already saved a `--json` run from current `main` as `result.json`, this prints only the causes without running the batch again:
+In `--json` output, `failed` still includes rolled-back items; read `verification_abort.errors` and `verification_abort.rolled_back` instead. From a saved `result.json`, print only direct causes offline:
 
 ```sh
 python3 -c 'import json,sys; [print(i["input"], "->", i["error"]) for i in json.load(open(sys.argv[1])).get("items", []) if i.get("verification_status") == "error"]' result.json
@@ -241,49 +198,67 @@ python3 -c 'import json,sys; [print(i["input"], "->", i["error"]) for i in json.
 
 **Recover by cause**:
 
-- **Processing error**, such as `not a recognized image`: the source or recipe is at fault, so a new output directory fails the same way. Repair, convert or move the file. The read-only audit below lists unreadable sources without writing files, running the recipe or comparing outputs.
-- **Output mismatch** (`output bytes differ`): keep the old album and rerun the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes, so a mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
+- **Processing error** (such as `not a recognized image`): the source or recipe is at fault, so a new output directory fails the same way. Repair, convert, or move the file. Run read-only `audit` to list unreadable sources without writing files or running the recipe.
+- **Output mismatch** (`output bytes differ`): keep the old album and rerun the same recipe and encoding options into a fresh `--output-dir` with fresh paths for any requested report and contact sheet. Verification compares the entire encoded file even when sizes match; compare the new exports with the old files before choosing which to keep.
 - **Both**: fix the sources first, then rerun once into a new output directory.
 
-In the example below, `--resize 61x47 --fit exact --format png` stands in for your original options. Keep the recipe and encoding options from the failed run.
+In the retry example below, `--resize 61x47 --fit exact --format png` stands in for your original recipe and encoding options:
 
 ```sh
-"$work/source/target/release/pixelpatch" audit --input input --recursive --allow-metadata
+pixelpatch audit --input input --recursive --allow-metadata
+pixelpatch batch -i input -o fresh --recursive --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
 ```
 
+### Offline delivery verification (`--include-delivery` & `verify-delivery`)
+
+**Sender side**: add `--include-delivery` to a `batch` run that writes `--audit-report`. Write the report outside the output directory so it travels separately from the images:
+
 ```sh
-"$work/source/target/release/pixelpatch" batch -i input -o fresh --recursive --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
+pixelpatch batch -i ./input -o ./out --recursive --preset clean-product --audit-profile ecommerce --audit-report ./delivery.json --include-delivery
 ```
+
+Each entry gains `delivery` (`written`, `kept_unverified`, `verified` or `not_written`), `output_relative_path` (the `/`-separated path under `--output-dir`, or `null` when nothing was written or the path cannot be represented exactly) and `sha256` (the encoded bytes, or `null` when unreadable or not written). The report also has top-level `delivery_counts`. `item.status` and `overall_status` still describe quality only. For a `kept_unverified` file, `sha256` describes the existing file as found, not the current recipe.
+
+**Hand-off**: send the whole `./out` directory with its subdirectories unchanged, for example as one archive. Send `delivery.json` through a channel the recipient trusts, separately from the images. The recipient checks the report they trust, not a copy that arrived inside the delivery.
+
+**Recipient side (read-only, offline)**: unpack the delivery into `./received` so that `./received` holds what was `./out`, with the same subdirectories, and place the trusted report at `./delivery.json`:
+
+```sh
+pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-only
+```
+
+Leave out `--issues-only` to list every file, or use `--json` for scripts. Byte checks and quality are separate: in an `ecommerce` run on 128×128 inputs, both images fail the size rules and still match byte for byte, so the command exits `0` and reports the failed quality counts. Read the report's quality findings before accepting the delivery.
+
+Verification rules and exit codes:
+- **Scope**: checks only the files listed in the trusted report using `output_relative_path` (never the input `id`), in read-only mode. Extra files in `--root` are ignored.
+- **Safety**: symlinks, special files, and path traversal are rejected. `not_written` items and entries lacking usable path/hash evidence (`no_basis`) cannot pass.
+- **Meaning of a match**: exit `0` means every listed file's bytes matched the trusted report—even if the report contains quality warnings or failures. A match does not prove quality, recipe, or origin, and matching `kept_unverified` files may predate the sender's current recipe.
+- **Exit codes**: `0` = all listed bytes matched; `1` = at least one listed item could not be confirmed (`mismatch`, `missing`, `unreadable`, `unsafe_path`, `no_basis`, or `not_written`); `2` = invalid report or root directory, including older audit reports lacking delivery fields, output paths, or SHA-256 (ask the sender for a fresh report generated with `batch --include-delivery --audit-report NEW_REPORT.json`).
+- **`--issues-only`** (conflicts with `--json`): groups unconfirmed entries by recommended action (resend missing/different files, check local access/path safety, request usable evidence, or produce unwritten images) and summarizes reported quality and `kept_unverified` counts without changing verification logic, counts, or exit codes.
 
 ### Tab drafts
 
-**Optional tab drafts** are off by default. In **History → Recipe JSON**, choose **Enable tab drafts** to save the current editor text and subsequent changes in this tab's `sessionStorage`. This includes invalid JSON, whitespace and empty text. Draft saving makes no network requests and stores no image data, AI credentials, file paths or history from elsewhere in Studio. Anything you type into the editor is included, so keep secrets out of it.
+**Optional tab drafts** are off by default. In **History → Recipe JSON**, choose **Enable tab drafts** to save the current editor text and subsequent changes in this tab's `sessionStorage`. This includes invalid JSON, whitespace, and empty text. Draft saving makes no network requests and stores no image data, AI credentials, file paths, or history from elsewhere in Studio. Anything you type into the editor is included, so keep secrets out of it.
 
-Use **Load text (.txt)** beside **Validate & Apply JSON** to reopen a UTF-8 draft in an already open Studio page, even offline. It only replaces the editor text. Empty files, spaces, unfinished JSON and line breaks are accepted. The editor uses LF for line endings. If the file cannot be read as UTF-8, keep the original and export it as UTF-8 in a text editor. Displaced unapplied text is available under **Restore draft** until you leave the page. Loading respects your current tab draft setting, including paused saving. **Load .json** validates and applies a recipe immediately. To apply a TXT draft, reconnect to the local server and choose **Validate & Apply JSON**.
+Use **Load text (.txt)** beside **Validate & Apply JSON** to reopen a UTF-8 draft in an already open Studio page, even offline. It only replaces the editor text. Empty files, spaces, unfinished JSON, and line breaks are accepted. The editor uses LF for line endings. If the file cannot be read as UTF-8, keep the original and export it as UTF-8 in a text editor. Displaced unapplied text is available under **Restore draft** until you leave the page. Loading respects your current tab draft setting, including paused saving. **Load .json** validates and applies a recipe immediately. To apply a TXT draft, reconnect to the local server and choose **Validate & Apply JSON**.
 
-After a reload at the same Studio address, saving pauses. Choose **Restore & resume saving** to load the text into the editor and resume saving. Studio keeps displaced edits as numbered drafts on the current page. **Clear draft** discards the stored copy and leaves the editor intact. **Turn off & clear** stops saving and removes the copy. If storage is blocked, full or damaged, Studio shows a warning and you can keep editing. If saving stops, reloading may lose your edits or restore an older copy. Choose **Save editor text (.txt)** and check the file on disk before reloading, or select the text in the editor and copy it manually. The **Copy** button copies only the applied recipe. Save recipes to disk for long-term use. Browsers normally clear tab storage on close but may restore it with a browser session.
+After a reload at the same Studio address, saving pauses. Choose **Restore & resume saving** to load the text into the editor and resume saving. Studio keeps displaced edits as numbered drafts on the current page. **Clear draft** discards the stored copy and leaves the editor intact. **Turn off & clear** stops saving and removes the copy. If storage is blocked, full, or damaged, Studio shows a warning and you can keep editing. If saving stops, reloading may lose your edits or restore an older copy. Choose **Save editor text (.txt)** and check the file on disk before reloading, or select the text in the editor and copy it manually. The **Copy** button copies only the applied recipe. Save recipes to disk for long-term use. Browsers normally clear tab storage on close but may restore it with a browser session.
 
-### Working through a large selection in Studio
+### Working through batches & export packs in Studio
 
-In **Local Multi-File Batch** or **Standalone File Audit**, open **Review files** to inspect the selection in order. Each row shows the original position, name and size. Removing a queued file brings in the next waiting file. Restore puts a file back in its original position.
+**Complete Export Pack ZIP**: after generating a single-image export pack in Studio, choose **Download complete export pack ZIP**. One offline request bundles all generated variants (including audit failures and filtered items), the audit JSON, and the contact sheet when available. The suggested filename and top-level ZIP folder distinguish the template, page, and generation; repeating a download of the same result keeps its name. The 64 MiB limit includes filenames and ZIP headers—above that limit, download individual variants, audit JSON, and the contact sheet separately.
 
-In **Standalone File Audit**, **Download Audit JSON** saves the standard report. Choose **Audit JSON with positions** for one file containing the full `report`, the one-based `batch_number` and `original_positions`. Each position corresponds to the same index in `report.items`, including unreadable files. Manually queuing the next batch increments the number and adds a suffix such as `-run-2` to both suggested filenames. Retrying keeps the number. A new selection starts at 1. Both suggested names also end with this page’s 12-character id and the count of successful audits on the page, for example `pixelpatch-audit-report-run-2-1a2b3c4d5e6f-3.json` and `pixelpatch-audit-positions-run-2-1a2b3c4d5e6f-3.json`. Results from other tabs, reloads, new selections and reruns get different names, while the plain and positioned files of one result share the same ending. Downloading the same result again or switching language keeps its names. A cancelled or failed audit does not use a number. After four audit downloads within two seconds, a tip below the buttons asks you to check your browser downloads and, if a file is missing, wait and click its original button again. A download request does not confirm that the browser saved the file. The tip offers no ZIP and does not retry. Close hides it until requests pause for two seconds.
+**Multi-file queue & Standalone File Audit**: in **Local Multi-File Batch** or **Standalone File Audit**, open **Review files** to inspect the selection in order. Each row shows the original position, name, and size. Removing a queued file brings in the next waiting file; restore puts a file back in its original position.
 
-**Extension mismatch**. Standalone `audit`, `/api/audit` and **Standalone File Audit** add an `extension_mismatch` warning when a readable file decodes as a different supported format than its own name says, for example a PNG named `b.jpg` or a link `c.webp` that points at a PNG. The message names the real format and the current extension, and suggests a rename to an unused name with the correct extension, or a conversion. It never tells you to replace an existing file. Only `png`, `jpg`/`jpeg`, `webp`, `bmp` and `gif` are compared, ignoring case. Names without an extension, other extensions and unreadable files get no such warning. PixelPatch never renames or rewrites the file. The default exit status is unchanged; `--fail-on warn` exits 1. Batch and export-pack outputs are not checked, because PixelPatch writes them in the format their name states.
+In **Standalone File Audit**, **Download Audit JSON** saves the standard report, while **Audit JSON with positions** saves one file containing the full `report`, the one-based `batch_number`, and `original_positions` (aligned with `report.items`, including unreadable files). Manually queuing the next batch increments the number and adds a suffix such as `-run-2` to both suggested filenames. Both names also end with this page's 12-character id and the count of successful audits on the page (for example `pixelpatch-audit-report-run-2-1a2b3c4d5e6f-3.json` and `pixelpatch-audit-positions-run-2-1a2b3c4d5e6f-3.json`), so results from other tabs, reloads, new selections, and reruns stay distinct while plain and positioned files from one result share the same ending. After four audit downloads within two seconds, a tip below the buttons asks you to check your browser downloads and wait before retrying any missing file.
 
-Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. The image ZIP excludes those failed files, waiting files, the contact sheet and audit JSON. In a current `main` build, each result card shows one status, **Not generated** or the audit result, and the on-screen quality counts include only generated images. The downloaded audit JSON still lists processing failures. Choose the **Not generated** filter to list the files to fix, and **Show all** to return. Filters never change ZIPs or downloads. A new selection, the next batch or a single-file retry starts on **All**. Running the same batch again keeps your filter, including when Studio restores the previous results after a lost connection. If that run leaves the filter empty, the notice with **Show all** appears above the downloads.
+**Extension mismatch**: standalone `audit`, `/api/audit`, and **Standalone File Audit** add an `extension_mismatch` warning when a readable file decodes as a different supported format than its own name says (for example a PNG named `b.jpg` or a symlink `c.webp` pointing to a PNG). Only `png`, `jpg`/`jpeg`, `webp`, `bmp`, and `gif` are compared (case-insensitive). PixelPatch never renames or rewrites the file; default exit status is unchanged and `--fail-on warn` exits `1`.
 
-In the pinned preview above, choose **Download complete batch ZIP** to request those images, the audit JSON and the contact sheet when available in one archive. If every image failed, the complete ZIP contains only the audit JSON. Its 64 MiB limit includes all entries, names and ZIP headers. Above that limit, use the image ZIPs or individual downloads and request the report and any contact sheet separately.
+**Batch ZIPs, filters & disconnect recovery**: each Studio batch run takes up to 24 files. Choose **Download complete batch ZIP** to bundle all successful images, the audit JSON, and the contact sheet when available into one offline archive (up to 64 MiB total including filenames and ZIP headers; if every image failed, it contains only the audit JSON). Or choose **Download current batch ZIP** for image-only archives (automatically split into independent 64 MiB parts in original order, listing images over 64 MiB individually). Studio builds ZIPs offline from existing output bytes using flat UTF-8 filenames prefixed with original selection positions.
 
-Each image ZIP holds up to 64 MiB of image data. For larger batches, Studio groups images in their original order and shows each archive's number, image count and range of selection positions. Click each ZIP you need separately. Each archive opens independently. Studio lists images larger than 64 MiB for individual download and packs the remaining images. The image ZIP button is disabled when no image qualifies.
+Each batch result card shows one status (**Not generated** or the audit result), and on-screen quality counts cover generated images only (downloaded audit JSON still lists processing failures). Use the **Not generated** filter to focus on files to fix, and **Show all** to return; filters never affect ZIPs or downloads. A new selection, the next batch, or a single-file retry resets the filter to **All**, while rerunning the same batch (or restoring previous results after a lost connection) preserves your active filter.
 
-Studio builds only the requested ZIP offline from existing output bytes without re-encoding or uploading. Flat UTF-8 filenames start with the original position in the selection, including across manually queued batches. Subsequent batches include the run number in the suggested archive name, such as `pixelpatch-batch-run-2.zip`.
-
-Check your browser's downloads before clearing results. Studio can request a download, but only the browser can confirm it was saved. Choose **Queue next batch and clear results** and start the next run yourself. A new selection replaces the queue. During a rerun, the previous downloads are unavailable. In the current Studio build, if the server connection fails or a successful response is interrupted, **Local Multi-File Batch** and **Standalone File Audit** let you download the previous completed result offline for the same files and effective settings. The warning identifies the failed attempt. No rerun or download starts automatically.
-
-Each queue keeps at most one previous result in page memory while rerunning. Large batches can temporarily need room for both the old output and the incoming response. A completed rerun replaces the result. Changing the current files, reselecting them, advancing the queue, selecting a different retry or changing effective settings discards it, even if you undo the change. An HTTP error such as 413 also clears it. Save the files before leaving the page.
-
-The 128 MiB limit covers the entire multipart request, including filenames, fields and boundaries. Studio blocks a run when the files alone reach that limit. If the server returns HTTP 413, remove files and retry from the same selection.
+Check your browser's downloads before clicking **Queue next batch and clear results**. If the server connection fails or a successful response is interrupted during a rerun, **Local Multi-File Batch** and **Standalone File Audit** let you download the previous completed result offline for the same files and effective settings (at most one previous result is kept in page memory; changing files, settings, or hitting an HTTP error such as 413 clears it). The 128 MiB limit covers the entire multipart request, including filenames, fields, and boundaries.
 
 ![Studio showing the 25th file waiting after 24 queued files](docs/studio-batch-queue-en.png)
 
@@ -291,16 +266,16 @@ The 128 MiB limit covers the entire multipart request, including filenames, fiel
 
 ## Before / After: Real Rust Outputs
 
-Every **After** image below is the **unmodified output of `./target/release/pixelpatch apply --preset <id>`** (`v0.5.1`) on deterministic, zero-copyright studio fixtures (reproducible via [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs))—zero manual retouching:
+Every **After** image below is the **unmodified output of `./target/release/pixelpatch apply --preset <id>`** (`v0.6.0`) on deterministic, zero-copyright studio fixtures (reproducible via [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs))—zero manual retouching:
 
-![Real deterministic before and after outputs from PixelPatch v0.5.1 for clean-product, marketplace-square, document-scan, and social-avatar presets](docs/presets-before-after.png)
+![Real deterministic before and after outputs from PixelPatch v0.6.0 for clean-product, marketplace-square, document-scan, and social-avatar presets](docs/presets-before-after.png)
 
 | Preset | What It Does | Dimensions | Size Delta | Rust Time | CLI Command |
 | --- | --- | --- | --- | --- | --- |
-| `clean-product` | Auto-level, +0.16 EV lift, crisp micro-contrast & sharpen | `1200×800` | `1203.8 KB → 2376.3 KB` | **61.5 ms** | `pixelpatch apply -i in.png -o out.png --preset clean-product` |
-| `marketplace-square` | Tonal cleanup + centered `1080×1080` `#FFFFFF` 8% white pad (no edge crop) | `1200×800 → 1080×1080` | `1187.3 KB → 1107.4 KB` (`-6.7%`) | **67.7 ms** | `pixelpatch apply -i in.png -o out.png --preset marketplace-square` |
-| `document-scan` | 2.5% auto-level snap, Rec. 709 monochrome, high contrast & sharpen | `1200×800` | `571.6 KB → 705.2 KB` | **56.3 ms** | `pixelpatch apply -i in.png -o out.png --preset document-scan` |
-| `social-avatar` | 1:1 center crop, Lanczos3 resize to `512×512`, subtle tonal polish | `1200×800 → 512×512` | `1180.9 KB → 566.7 KB` (`-52.0%`) | **24.7 ms** | `pixelpatch apply -i in.png -o out.png --preset social-avatar` |
+| `clean-product` | Auto-level, +0.16 EV lift, crisp micro-contrast & sharpen | `1200×800` | `1203.8 KB → 2376.3 KB` | **57.7 ms** | `pixelpatch apply -i in.png -o out.png --preset clean-product` |
+| `marketplace-square` | Tonal cleanup + centered `1080×1080` `#FFFFFF` 8% white pad (no edge crop) | `1200×800 → 1080×1080` | `1187.3 KB → 1107.4 KB` (`-6.7%`) | **62.4 ms** | `pixelpatch apply -i in.png -o out.png --preset marketplace-square` |
+| `document-scan` | 2.5% auto-level snap, Rec. 709 monochrome, high contrast & sharpen | `1200×800` | `571.6 KB → 705.2 KB` | **52.6 ms** | `pixelpatch apply -i in.png -o out.png --preset document-scan` |
+| `social-avatar` | 1:1 center crop, Lanczos3 resize to `512×512`, subtle tonal polish | `1200×800 → 512×512` | `1180.9 KB → 566.7 KB` (`-52.0%`) | **21.0 ms** | `pixelpatch apply -i in.png -o out.png --preset social-avatar` |
 
 Ready-to-run JSON recipes live in [`examples/clean-product.json`](examples/clean-product.json), [`examples/marketplace-square.json`](examples/marketplace-square.json), [`examples/document-scan.json`](examples/document-scan.json), and [`examples/social-avatar.json`](examples/social-avatar.json).
 
@@ -311,11 +286,11 @@ Ready-to-run JSON recipes live in [`examples/clean-product.json`](examples/clean
 The embedded web studio adapts cleanly to `390px` mobile viewports and shares the exact same Rust engine as the CLI—covering split compare, `3:4` Xiaohongshu cover framing with `--target-kb` compression (`407.4 KB`, `-66.2%` under the `500 KB` budget), multi-size export packs, pure-Rust contact sheets, and `PASS`/`WARN`/`FAIL` quality audit gates:
 
 <p align="center">
-  <img src="docs/iphone-compare.png" alt="PixelPatch v0.5.1 390px mobile studio showing before/after split comparison of a rangefinder camera padded into a white square" width="265" />
+  <img src="docs/iphone-compare.png" alt="PixelPatch v0.6.0 390px mobile studio showing before/after split comparison of a rangefinder camera padded into a white square" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.5.1 390px mobile studio showing 3:4 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB budget" width="265" />
+  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.6.0 390px mobile studio showing 3:4 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB budget" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-export.png" alt="PixelPatch v0.5.1 390px mobile studio dark mode showing export pack contact sheet and PASS/FAIL quality audit cards" width="265" />
+  <img src="docs/iphone-export.png" alt="PixelPatch v0.6.0 390px mobile studio dark mode showing export pack contact sheet and PASS/FAIL quality audit cards" width="265" />
 </p>
 
 <details>
@@ -323,36 +298,41 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 
 <br />
 
-![PixelPatch v0.5.1 desktop Export Pack and Quality Audit view showing 3 e-commerce deliverables, pure-Rust contact sheet, and PASS/FAIL byte-budget checks](docs/studio-batch-screenshot.png)
+![PixelPatch v0.6.0 desktop Export Pack and Quality Audit view showing 3 e-commerce deliverables, pure-Rust contact sheet, and PASS/FAIL byte-budget checks](docs/studio-batch-screenshot.png)
 
 </details>
 
 ---
 
-## Capability Matrix (`v0.5.1`)
+## Capability Matrix (`v0.6.0`)
 
 | Workflow | CLI (`pixelpatch`) | Local Web Studio (`pixelpatch serve`) | Determinism & Safety |
 | --- | --- | --- | --- |
-| **Non-destructive recipes** | `--recipe` / `--preset` / `--prompt` (strictly mutually exclusive) + `--save-recipe` | Undo/Redo (`⌘Z`/`⌘⇧Z`), clickable history timeline, Save/Load `.json` | Versioned JSON schema (`version: 1`), Rust-validated |
+| **Non-destructive recipes** | `--recipe` / `--preset` / `--prompt` (strictly mutually exclusive) + `--save-recipe` | Undo/Redo (`⌘Z`/`⌘⇧Z`), clickable history timeline, Save/Load `.json`, recipe IDs, opt-in tab drafts & `.txt` drafts | Versioned JSON schema (`version: 1`), Rust-validated |
 | **Target-KB compression** | `--target-kb <KB>` on `apply` & `batch` (or auto-suggested via `--prompt`) | **Target Max Size (KB)** + JPEG quality controls; `target_kb` on `/api/process` & `/api/batch` | Pure-Rust JPEG quality binary search + proportional downscale fallback |
 | **EXIF auto-orientation & strip** | Automatic EXIF orientation rotation on decode; strips EXIF/GPS/IPTC/PNG chunks by default | Automatic on every upload/paste; visible in telemetry (`METADATA: Stripped`) | Phone photos stay upright while private EXIF tags are removed |
 | **Aspect crops & framing** | `--center-crop` (`1:1`, `3:4`, `4:5`, `4:3`, `3:2`, `2:3`, `16:9`, `9:16`), `--crop`, `--pad-square` | Aspect Crop selector (`3:4 Xiaohongshu`, `9:16 Vertical`, `3:2`, `2:3`, etc.) & white square pad | Alpha-safe RGBA transforms; unsupported extensions fail explicitly |
-| **Multi-size export packs** | `export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` | Full-width **Export Pack & Audit** surface with one-click variant downloads | Applies base recipe once, derives all variants deterministically |
-| **Delivery quality audit gates** | `audit` & inline `--audit-profile`, `--max-kb`, `--audit-report`, `--fail-on warn\|fail` | Live `PASS`/`WARN`/`FAIL` review cards, attention filter, downloadable Audit JSON | Pure-Rust upscale, byte-budget, min-dim, alpha, clipping & EXIF/XMP/PNG chunk checks |
-| **Visual contact sheets** | `contact-sheet` and `--contact-sheet` on `batch` & `export-pack` | Rendered live & downloadable as PNG in Export Pack and Batch views | Pure-Rust grid layout, zero external fonts or network calls |
-| **Fast input & batching** | `batch --input-dir ... --output-dir ... [--recursive] [--target-kb <KB>]` | Drag-drop, file picker, global **`⌘V` / `Ctrl+V` clipboard paste**, multi-file batch (≤24/run) | Atomic writes & resume-safe `batch`; stateless in-memory on Web |
-| **Offline EN/中文 intent parser** | `suggest "..." --json` / `suggest --prompt "..." --json` | Top `⌘K` intent bar with `SUGGESTED · UNAPPLIED` review & honest `unsupported_hints` banner | 100% offline rules by default; optional text-only OpenAI/Ollama endpoint |
+| **Multi-size export packs** | `export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` + `--gate-before-publish` | Full-width **Export Pack & Audit** surface with individual downloads & **Download complete export pack ZIP** | Applies base recipe once; optional pre-publication quality gate |
+| **Delivery quality audit gates** | `audit` & inline `--audit-profile`, `--max-kb`, `--audit-report`, `--fail-on warn\|fail`, `--gate-before-publish`, `--issues-only` | Live `PASS`/`WARN`/`FAIL` review cards, **Not generated** / attention filters, positioned Audit JSON & `extension_mismatch` warnings | Pure-Rust upscale, byte-budget, min-dim, alpha, clipping & EXIF/XMP/PNG chunk checks |
+| **Offline delivery verification** | `batch --include-delivery --audit-report ...` + `verify-delivery --report ... --root ... [--issues-only] [--json]` | Complete batch ZIP & per-run audit JSON | Read-only byte-for-byte SHA-256 check on listed files; rejects symlinks & traversal |
+| **Visual contact sheets** | `contact-sheet` and `--contact-sheet` on `batch` & `export-pack` | Rendered live & downloadable as PNG (or inside complete ZIPs) | Pure-Rust grid layout, zero external fonts or network calls |
+| **Fast input & batching** | `batch -i ... -o ... [--recursive] [--verify-existing] [--fail-on-incomplete-publish] [--target-kb <KB>]` | Drag-drop, file picker, global **`⌘V` / `Ctrl+V` clipboard paste**, multi-file batch (≤24/run), complete/split offline ZIPs | Atomic writes, strict byte verification & disconnect recovery |
+| **Offline EN/中文 intent parser** | `suggest "..." [--local-only] --json` / `suggest --prompt "..." --json` | Top `⌘K` intent bar with `SUGGESTED · UNAPPLIED` review, local-rules switch & honest `unsupported_hints` banner | 100% offline rules by default; optional text-only OpenAI/Ollama endpoint |
 
-### CLI & API Quick Reference (`v0.5.1`)
+### CLI & API Quick Reference (`v0.6.0`)
 
 ```sh
 # Target-KB compression on single file or recursive batch folder
 pixelpatch apply -i raw.jpg -o ready.jpg --preset clean-product --target-kb 300 --overwrite
-pixelpatch batch --input-dir ./raw --output-dir ./dist --preset clean-product --format jpeg --target-kb 500 --audit-profile web-delivery --fail-on fail
+pixelpatch batch --input-dir ./raw --output-dir ./dist --preset clean-product --format jpeg --target-kb 500 --audit-profile web-delivery --fail-on fail --gate-before-publish
 
 # Aspect crops (1:1, 3:4, 4:5, 4:3, 3:2, 2:3, 16:9, 9:16) & white padded square
 pixelpatch apply -i photo.jpg -o cover.jpg --center-crop 3:4 --target-kb 500
 pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
+
+# Emit a delivery report on the sender and verify received bytes offline on the recipient
+pixelpatch batch -i ./raw -o ./dist --recursive --preset clean-product --audit-report ./dist/delivery.json --include-delivery
+pixelpatch verify-delivery --report ./dist/delivery.json --root ./dist --issues-only
 ```
 
 <details>
@@ -381,9 +361,11 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 - **Edit flags** (`apply`, `batch`, `export-pack`): `--exposure` (EV, -4..4), `--brightness` (-1..1), `--contrast` (-1..1), `--saturation` (-1..2), `--temperature` (-1 cool..1 warm), `--sharpen` (0..3) with `--sharpen-radius` (0.5..5, default 1.1), `--grayscale`, `--auto-level [clip %]` (default 1.0), `--resize WxH` or a single max side with `--fit contain|cover|exact`, `--crop X,Y,W,H`, `--center-crop W:H`, `--pad-square SIZE` with `--pad-percent` (0..35, default 8), `--keep-metadata`.
 - **Output**: `--format png|jpeg|webp`, `--quality` (JPEG 1..100, default 90), `--target-kb` (`apply`, `batch`), `--overwrite`, `--save-recipe` (`apply`), `--json`.
-- **Audit gates** (`batch`, `export-pack`): `--audit-profile`, `--max-kb`, `--min-width`, `--min-height`, `--max-upscale` (e.g. `1.0` forbids upscaling), `--require-alpha` (fail when a transparent source is flattened), `--audit-report`, `--fail-on warn|fail`. Standalone `audit` uses `--profile`, `--report`, `--recursive`, `--allow-metadata` (do not fail images that still carry metadata) and the same size and dimension flags.
+- **Audit gates & guards** (`batch`, `export-pack`): `--audit-profile`, `--max-kb`, `--min-width`, `--min-height`, `--max-upscale` (e.g. `1.0` forbids upscaling), `--require-alpha` (fail when a transparent source is flattened), `--audit-report`, `--fail-on warn|fail`, `--gate-before-publish` (withhold all outputs before commit when the threshold is reached). `batch` also supports `--verify-existing`, `--fail-on-incomplete-publish`, `--include-delivery` (requires `--audit-report`), and `--issues-only` (conflicts with `--json`). Standalone `audit` uses `--profile`, `--report`, `--recursive`, `--allow-metadata` (do not fail images that still carry metadata), and the same size and dimension flags.
+- **`verify-delivery`**: `--report <FILE>` (trusted `batch --include-delivery --audit-report`), `--root <DIR>`, `--issues-only` (conflicts with `--json`), `--json`.
 - **`contact-sheet`**: `--columns` (1..8, default 4), `--tile-size` (64..1024 px, default 260). Sheets are always PNG, so the output path must end in `.png`. CLI `contact-sheet` and `batch --contact-sheet` render up to 256 tiles per sheet (including skipped outputs on batch resume) and print a note if more files exist.
-- **`suggest`**: `--ai-url`, `--ai-model`, `--ai-key` (or `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, `PIXELPATCH_AI_KEY`) for an optional text-only endpoint; `-o/--output` saves the recipe.
+- **`suggest`**: `--local-only` (ignores `PIXELPATCH_AI_*`; conflicts with `--ai-url`, `--ai-model`, `--ai-key`), `--ai-url`, `--ai-model`, `--ai-key` (or `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, `PIXELPATCH_AI_KEY`) for an optional text-only endpoint; `-o/--output` saves the recipe.
+- **`version` & `doctor`**: `--json` prints machine-readable `version`, `build_commit`, `build_tracked_dirty`, and `capabilities`; `doctor` also reports `PATH` resolution and shadowing warnings without executing competing binaries.
 - **`serve`**: `--host` (default `127.0.0.1`), `-p/--port` (default 7860, `0` picks a free port).
 
 </details>
@@ -392,20 +374,20 @@ pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
 ## Measured Performance
 
-Measured directly with [`scripts/benchmark.py`](scripts/benchmark.py) against `./target/release/pixelpatch` (`v0.5.1`, compiled with `cargo build --release --locked`, `lto = "thin"`, `strip = true`) on **Apple Silicon (`Darwin arm64`)**, **`rustc 1.100.1`**:
+Measured directly with [`scripts/benchmark.py`](scripts/benchmark.py) against `./target/release/pixelpatch` (`v0.6.0`, compiled with `cargo build --release --locked`, `lto = "thin"`, `strip = true`) on **Apple Silicon (`Darwin arm64`)**, **`rustc 1.101.0`**:
 
-- **Local binary size** is **6.06 MiB** (6,358,800 bytes), measured on the executable built above.
+- **Local binary size** is **6.49 MiB** (6,807,312 bytes), measured on the executable built above.
 - **Methodology**: 1 warmup run + **median of 5 runs** per workload against deterministic PNGs from `pixelpatch sample`. Wall time includes full process startup, PNG decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode; Peak RSS is measured via `/usr/bin/time -l` (`maximum resident set size`). Internal time is the median of `total_duration_ms` in the reports. Standalone audit has no such field.
 
 | Workload | Input → Output | Output Size | Median Wall Time | Median Internal Time | Peak RSS Memory |
 | --- | --- | --- | --- | --- | --- |
-| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **43.82 ms** | **24.63 ms** | **11.6 MiB** |
-| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **153.08 ms** | **132.55 ms** | **37.5 MiB** |
-| `marketplace-square` | `1920×1080` → `1080×1080` white PNG | `401.1 KB → 202.0 KB` (`-49.6%`) | **148.23 ms** | **127.93 ms** | **57.2 MiB** |
-| `document-scan` | `1920×1080` → `1920×1080` mono PNG | `401.1 KB → 414.2 KB` | **141.22 ms** | **120.07 ms** | **37.4 MiB** |
-| `social-avatar` | `1920×1080` → `512×512` PNG | `401.1 KB → 106.9 KB` (`-73.3%`) | **53.59 ms** | **32.90 ms** | **37.0 MiB** |
-| `export-pack` + `audit` + sheet | `1920×1080` → 3 sizes + contact sheet + JSON | `ecommerce-pack` + `ecommerce` gate | **473.36 ms** | **430.70 ms** | **104.7 MiB** |
-| `audit` (standalone) | 3-file folder → JSON quality report | Read-only (no re-encode) | **11.40 ms** | — | **8.9 MiB** |
+| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **43.99 ms** | **22.60 ms** | **11.6 MiB** |
+| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **138.03 ms** | **118.01 ms** | **37.6 MiB** |
+| `marketplace-square` | `1920×1080` → `1080×1080` white PNG | `401.1 KB → 202.0 KB` (`-49.6%`) | **138.24 ms** | **117.43 ms** | **57.3 MiB** |
+| `document-scan` | `1920×1080` → `1920×1080` mono PNG | `401.1 KB → 414.2 KB` | **147.84 ms** | **116.33 ms** | **37.5 MiB** |
+| `social-avatar` | `1920×1080` → `512×512` PNG | `401.1 KB → 106.9 KB` (`-73.3%`) | **52.36 ms** | **30.22 ms** | **37.2 MiB** |
+| `export-pack` + `audit` + sheet | `1920×1080` → 3 sizes + contact sheet + JSON | `ecommerce-pack` + `ecommerce` gate | **456.45 ms** | **399.09 ms** | **106.9 MiB** |
+| `audit` (standalone) | 3-file folder → JSON quality report | Read-only (no re-encode) | **9.26 ms** | — | **9.0 MiB** |
 
 Reproduce on your machine:
 
@@ -430,7 +412,7 @@ python3 scripts/benchmark.py
 - **Lossless WebP & animation**: Pure-Rust `image-webp` lossless export keeps builds C-toolchain-free. Re-encoding animated inputs processes the first frame with a warning. Web `/api/batch` and `/api/audit` cap at 24 files/run (use CLI for large folders).
 - **Honest non-generative scope (`unsupported_hints`)**: No AI portrait matting, ID-photo background replacement, diffusion synthesis, layer stacks, or PSD editing. Asking for `证件照换蓝底` explicitly returns `unsupported_hints` and disables Apply rather than faking an edit:
 
-![PixelPatch v0.5.1 Studio showing honest unsupported_hints notice when prompted for blue ID photo background replacement, leaving pixels untouched](docs/studio-unsupported-hint.png)
+![PixelPatch v0.6.0 Studio showing honest unsupported_hints notice when prompted for blue ID photo background replacement, leaving pixels untouched](docs/studio-unsupported-hint.png)
 
 ---
 
@@ -446,7 +428,7 @@ Never. By default, PixelPatch runs 100% offline with zero network requests. Even
 <details>
 <summary><strong>Does it support AI background removal, ID-photo color swap, or Photoshop layers?</strong></summary>
 
-No. PixelPatch is intentionally a fast, deterministic, CPU-only Rust pipeline for tonal repair, resizing, white-padded marketplace framing (`pad_square`), document scan cleanup, `--target-kb` compression, EXIF auto-orientation & stripping, multi-size export packs, and CI quality gates. Keeping multi-GB model weights out is why the entire CLI + Web Studio fits in 6.06 MiB in a local macOS arm64 build and runs in milliseconds—and asking for `证件照换蓝底` returns an explicit `unsupported_hints` notice instead of faking results.
+No. PixelPatch is intentionally a fast, deterministic, CPU-only Rust pipeline for tonal repair, resizing, white-padded marketplace framing (`pad_square`), document scan cleanup, `--target-kb` compression, EXIF auto-orientation & stripping, multi-size export packs, and CI quality gates. Keeping multi-GB model weights out is why the entire CLI + Web Studio fits in 6.49 MiB in a local macOS arm64 build and runs in milliseconds—and asking for `证件照换蓝底` returns an explicit `unsupported_hints` notice instead of faking results.
 
 </details>
 
@@ -467,7 +449,7 @@ Run `pixelpatch audit --input ./dist-images --profile ecommerce --fail-on fail -
 <details>
 <summary><strong>Are prebuilt binaries code-signed?</strong></summary>
 
-Not yet—GitHub Release binaries are currently unsigned community builds verified with SHA-256 checksums (`checksums.txt`). If you prefer building from audited source, run `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.5.1 --locked`.
+Not yet—GitHub Release binaries are currently unsigned community builds verified with SHA-256 checksums (`checksums.txt`). If you prefer building from audited source, run `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked`.
 
 </details>
 

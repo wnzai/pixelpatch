@@ -85,7 +85,9 @@ def install(tag, destination, work, expected, bad_checksum=False):
     failure = "SHA-256 verification failed" if bad_checksum else None
     if WINDOWS:
         args = ["pwsh", "-NoProfile", "-NonInteractive", "-File", str(ROOT / "install.ps1"),
-                "-Version", tag, "-InstallDir", str(destination), "-NoModifyPath"]
+                "-InstallDir", str(destination), "-NoModifyPath"]
+        if tag:
+            args.extend(["-Version", tag])
         if bad_checksum:
             # Replace only the checksum response in this negative test.
             script = work / "bad-checksum.ps1"
@@ -261,6 +263,95 @@ def linux_resume(work, destination, env):
     latest_bin = work / "latest bin"
     env = install(None, latest_bin, work, expected)
     check_cli(latest, latest_bin, env, work)
+
+
+def check_delivery(report, result, outputs):
+    require(result["audit"] == report, "Published report differs from JSON audit")
+    count = len(outputs)
+    require((result["total_files"], result["succeeded"], result["skipped"], result["failed"])
+            == (count, 0, count, 0), "Upgrade did not skip every existing image")
+    require(report["delivery_counts"] == dict(verified=count, written=0, kept_unverified=0,
+                                               not_written=0), "Unexpected delivery counts")
+    items = report["items"]
+    require(len(items) == count and {row["output_relative_path"] for row in items} == set(outputs),
+            "Missing or duplicate delivery paths")
+    for row in items:
+        name = row["output_relative_path"]
+        require(row["delivery"] == "verified" and row["sha256"] == outputs[name],
+                f"Incorrect delivery evidence for {name}")
+
+
+def release_expectations():
+    tag = os.environ.get("PIXELPATCH_EXPECTED_TAG", "")
+    commit = os.environ.get("PIXELPATCH_EXPECTED_COMMIT", "")
+    if not tag and not commit:
+        return None
+    require(tag and commit, "Supply expected_tag and expected_commit together")
+    require(re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag),
+            "expected_tag must be a stable vMAJOR.MINOR.PATCH tag")
+    require(re.fullmatch(r"[0-9a-fA-F]{40}", commit), "expected_commit must be a full Git SHA")
+    require(tuple(map(int, tag[1:].split("."))) >= (0, 6, 0),
+            "expected_tag must be a delivery-capable release after v0.5.1")
+    return tag, commit.lower()
+
+
+def latest_upgrade(work, destination, originals):
+    expected = release_expectations()
+    latest = latest_tag()
+    if expected:
+        print(f"Release check: expected_tag={expected[0]} expected_commit={expected[1]} public_latest={latest}")
+        require(latest == expected[0], f"Public latest {latest} differs from expected {expected[0]}")
+    elif latest == RESUME_RELEASE:
+        print(f"SKIP in-place delivery upgrade: public latest is still {latest}")
+        return
+    require(tuple(map(int, latest[1:].split("."))) >= (0, 6, 0),
+            f"Expected a delivery-capable latest, got {latest}")
+    require({name: sha((work / name).read_bytes()) for name in originals} == originals,
+            "Original images changed before delivery upgrade")
+    print(f"In-place public upgrade: {RESUME_RELEASE} -> {latest}")
+    env = install(RESUME_RELEASE, destination, work, reference(RESUME_RELEASE, work))
+    check_cli(RESUME_RELEASE, destination, env, work)
+    album = work / "delivery album"
+    album.mkdir()
+    for name in originals:
+        shutil.copyfile(work / name, album / name)
+    args = ["pixelpatch", "batch", "-i", album.name, "-o", "published",
+            "--recipe", "saved.json", "--json"]
+    protected = file_snapshot([work / "saved.json", *(work / name for name in originals),
+                               *(album / name for name in originals)])
+    first = json.loads(run([*args, "--audit-report", "prior.json", "--contact-sheet", "prior.png"],
+                           env, work))
+    require(first["succeeded"] == len(originals) and first["failed"] == 0, "Old batch failed")
+    check_unchanged(protected)
+    protected.update(file_snapshot([work / "prior.json", work / "prior.png",
+                                    *(work / "published" / name for name in originals)]))
+    outputs = {name: protected[work / "published" / name][3] for name in originals}
+    for path, record in protected.items():
+        print(f"Before upgrade {path.relative_to(work)}: SHA-256 {record[3]}")
+
+    env = install(None, destination, work, reference(latest, work))
+    check_cli(latest, destination, env, work)
+    version = json.loads(run(["pixelpatch", "version", "--json"], env, work))
+    print(f"Installed {destination / EXE}: version={version.get('version')} "
+          f"build_commit={version.get('build_commit')}")
+    if expected:
+        require(version.get("build_commit") == expected[1], "Installed build_commit differs from expected_commit")
+    required = {"batch --include-delivery", "verify-delivery", "verify-delivery --issues-only"}
+    require(version["version"] == latest[1:] and required.issubset(version["capabilities"]),
+            f"Unexpected delivery capabilities: {version}")
+    require(process_images(work, env, "replayed", originals) == outputs, "Old recipe replay changed")
+    result = json.loads(run([*args, "--verify-existing", "--include-delivery",
+                             "--audit-report", "delivery.json"], env, work))
+    report = json.loads((work / "delivery.json").read_bytes())
+    check_delivery(report, result, outputs)
+    protected.update(file_snapshot([work / "delivery.json"]))
+    summary = run(["pixelpatch", "verify-delivery", "--report", "delivery.json",
+                   "--root", "published", "--issues-only"], env, work)
+    check_unchanged(protected)
+    print(summary.strip())
+    if expected:
+        print(f"PASS public in-place upgrade tag={latest} build_commit={expected[1]}")
+    print(f"{RESUME_RELEASE} -> {latest}: {len(outputs)} verified, recipe, images and attachments unchanged")
 
 
 def require_hosted_windows():
@@ -608,6 +699,7 @@ def smoke(work):
     check_cli(NEW, upgrade, env, work)
     require(process_images(work, env, "after", originals) == baseline, "Upgrade changed image results")
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
+    latest_upgrade(work, work / "delivery bin", originals)
     if not WINDOWS:
         linux_resume(work, upgrade, env)
     if WINDOWS:
@@ -725,6 +817,7 @@ def restricted_windows_smoke():
 
 
 def main():
+    release_expectations()  # Fail before any network or installer work.
     if WINDOWS:
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")

@@ -2,6 +2,15 @@ name: Public installer smoke
 
 on:
   workflow_dispatch:
+    inputs:
+      expected_tag:
+        description: "Public stable tag (e.g. v0.6.0), paired with expected_commit"
+        required: false
+        type: string
+      expected_commit:
+        description: "Full 40-character commit SHA of the peeled tag, paired with expected_tag"
+        required: false
+        type: string
   pull_request:
     paths:
       - install.sh
@@ -31,5 +40,7 @@ jobs:
         run: python -B -m unittest discover -s tests -p test_installer_smoke.py -v
       - name: Verify official installers and published binaries
         env:
+          PIXELPATCH_EXPECTED_TAG: ${{ inputs.expected_tag }}
+          PIXELPATCH_EXPECTED_COMMIT: ${{ inputs.expected_commit }}
           PIXELPATCH_TEST_HOSTED_DEFAULTS: ${{ matrix.os == 'windows-latest' }}
         run: python -u scripts/installer_smoke.py

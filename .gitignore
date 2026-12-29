@@ -7,3 +7,7 @@
 dist/
 tmp/
 *.tmp
+
+# Local Python test artifacts
+__pycache__/
+*.py[cod]

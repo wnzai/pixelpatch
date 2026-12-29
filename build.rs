@@ -65,7 +65,9 @@ fn main() {
             // Watch tracked files only, never the whole root (which includes target).
             if let Some(paths) = git(&["ls-files", "-z", "--cached"]) {
                 for path in paths.split(|&b| b == 0) {
-                    if let Ok(path) = std::str::from_utf8(path) {
+                    if !path.is_empty()
+                        && let Ok(path) = std::str::from_utf8(path)
+                    {
                         watch(path);
                     }
                 }

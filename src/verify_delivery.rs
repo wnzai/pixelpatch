@@ -186,13 +186,21 @@ impl Report {
         ensure!(!self.policy_id.is_empty(), "empty policy_id");
         // Only a consistent earlier schema merits a request for a new report.
         // Mixed rows or damaged totals are ordinary validation errors.
-        let first = &self.items[0];
-        let has_delivery = self.delivery_counts.is_some();
-        let has_paths = first.output_relative_path.is_some();
-        let has_hashes = first.sha256.is_some();
+        // An incomplete first row must not set the schema for the entire album.
+        // The outer Option tests for the key, so an explicit null still counts.
+        let has_delivery = self.items.iter().any(|row| row.delivery.is_some());
+        let has_paths = self
+            .items
+            .iter()
+            .any(|row| row.output_relative_path.is_some());
+        let has_hashes = self.items.iter().any(|row| row.sha256.is_some());
         ensure!(
-            has_delivery || (!has_paths && !has_hashes),
+            self.delivery_counts.is_some() || !(has_delivery || has_paths || has_hashes),
             "missing delivery_counts"
+        );
+        ensure!(
+            has_delivery || self.delivery_counts.is_none(),
+            "delivery_counts without any item delivery"
         );
         let mut ids = HashSet::new();
         let mut paths = HashSet::new();
@@ -203,10 +211,16 @@ impl Report {
             let n = index + 1;
             let item = &row.audit;
             ensure!(
-                row.delivery.is_some() == has_delivery
-                    && row.output_relative_path.is_some() == has_paths
-                    && row.sha256.is_some() == has_hashes,
-                "item {n}: inconsistent delivery fields"
+                !has_delivery || row.delivery.is_some(),
+                "item {n}: missing delivery"
+            );
+            ensure!(
+                !has_paths || row.output_relative_path.is_some(),
+                "item {n}: missing output_relative_path"
+            );
+            ensure!(
+                !has_hashes || row.sha256.is_some(),
+                "item {n}: missing sha256"
             );
             ensure!(
                 !item.id.is_empty() && ids.insert(&item.id),
@@ -417,7 +431,14 @@ fn print_issues(checked: &Verification) {
         }
     }
     if checked.all_matched {
-        println!("All listed files match the trusted report.");
+        println!("All listed files match the trusted report byte for byte.");
+    } else {
+        let remaining = checked.total_items - checked.counts.matched;
+        if remaining == 1 {
+            println!("1 listed item remains unconfirmed.");
+        } else {
+            println!("{remaining} listed items remain unconfirmed.");
+        }
     }
     let warnings = checked
         .items
@@ -441,7 +462,7 @@ fn print_issues(checked: &Verification) {
         println!("Sender: 0 kept_unverified.");
     }
     println!(
-        "Exit 0 means only that all listed bytes match the trusted report. Extra files are ignored. A match does not prove quality, recipe or origin."
+        "Only listed files are compared with the trusted report. Extra files are ignored. A match does not prove quality, recipe or origin."
     );
 }
 

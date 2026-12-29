@@ -390,6 +390,10 @@ fn rejects_directory_and_hard_link_even_when_content_matches() {
     fs::create_dir(&path).unwrap();
     let text = compact(root, 1);
     assert!(
+        text.contains("1 listed item remains unconfirmed.") && !text.contains("Exit 0"),
+        "{text}"
+    );
+    assert!(
         text.contains("Check local access and path safety")
             && text.contains("[unsafe_path]")
             && !text.contains("resend"),
@@ -750,7 +754,10 @@ fn large_album_issues_only_keeps_every_unconfirmed_path_and_full_json() {
         "{text}"
     );
     assert!(
-        text.contains("Exit 0") && text.contains("listed") && text.contains("trusted report"),
+        text.contains("All listed files match the trusted report byte for byte.")
+            && text.contains("Extra files are ignored")
+            && text.contains("does not prove quality, recipe or origin")
+            && !text.contains("remain unconfirmed"),
         "{text}"
     );
     assert_eq!(inventory(root), clean);
@@ -773,6 +780,15 @@ fn large_album_issues_only_keeps_every_unconfirmed_path_and_full_json() {
     );
     let full = String::from_utf8(long.stdout).unwrap();
     let short = compact(root, 1);
+    assert!(
+        short.contains("2 listed items remain unconfirmed.")
+            && short.contains("trusted report")
+            && short.contains("Extra files are ignored")
+            && short.contains("does not prove quality, recipe or origin")
+            && !short.contains("Exit 0")
+            && !short.contains("All listed files match"),
+        "{short}"
+    );
     assert_eq!(full.matches("[match]").count(), 118);
     assert_eq!(
         full.lines().filter(|line| line.starts_with('[')).count(),
@@ -888,15 +904,6 @@ fn old_reports_get_sender_guidance_but_inconsistent_reports_do_not() {
                 .contains("Ask the sender")
         );
     }
-    let mut broken = current.clone();
-    broken["items"][0].as_object_mut().unwrap().remove("sha256");
-    store(root, &broken);
-    assert!(
-        !verify(root, 2)["error"]
-            .as_str()
-            .unwrap()
-            .contains("Ask the sender")
-    );
     for raw in [
         b"{invalid".as_slice(),
         br#"{"items":[{}]}"#,
@@ -912,4 +919,67 @@ fn old_reports_get_sender_guidance_but_inconsistent_reports_do_not() {
             "{data}"
         );
     }
+}
+
+#[test]
+fn partial_delivery_columns_point_to_the_missing_row_and_field_in_any_position() {
+    let dir = album();
+    let root = dir.path();
+    let mut current = report(root);
+    let mut third = current["items"][0].clone();
+    third["id"] = json!("c/photo.png");
+    third["output_relative_path"] = json!("c/photo.jpg");
+    current["total_bytes"] =
+        json!(current["total_bytes"].as_u64().unwrap() + third["bytes"].as_u64().unwrap());
+    current["items"].as_array_mut().unwrap().push(third);
+    current["total_items"] = json!(3);
+    current["failed"] = json!(3);
+    current["delivery_counts"]["written"] = json!(3);
+
+    for field in ["delivery", "output_relative_path", "sha256"] {
+        for index in 0..3 {
+            let mut data = current.clone();
+            data["items"][index].as_object_mut().unwrap().remove(field);
+            store(root, &data);
+            let before = inventory(root);
+            let expected = format!("item {}: missing {field}", index + 1);
+            assert_eq!(verify(root, 2)["error"], expected);
+            let text = cli(
+                root,
+                &[
+                    "verify-delivery",
+                    "--root",
+                    "received",
+                    "--report",
+                    "audit.json",
+                    "--issues-only",
+                ],
+                2,
+            );
+            assert!(text.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8(text.stderr).unwrap().trim(),
+                format!("error: {expected}")
+            );
+            assert_eq!(before, inventory(root));
+        }
+    }
+    // An explicit null in the only row with this column is still evidence
+    // of its presence. The other two rows are the ones missing the field.
+    for field in ["sha256", "output_relative_path"] {
+        let mut data = current.clone();
+        for row in &mut data["items"].as_array_mut().unwrap()[..2] {
+            row.as_object_mut().unwrap().remove(field);
+        }
+        data["items"][2][field] = Value::Null;
+        store(root, &data);
+        assert_eq!(verify(root, 2)["error"], format!("item 1: missing {field}"));
+        data["items"][0][field] = Value::Null;
+        data["items"][1][field] = Value::Null;
+        store(root, &data);
+        assert_eq!(verify(root, 1)["counts"]["no_basis"], 3);
+    }
+    current["delivery_counts"]["written"] = json!(2);
+    store(root, &current);
+    assert_eq!(verify(root, 2)["error"], "inconsistent delivery_counts");
 }

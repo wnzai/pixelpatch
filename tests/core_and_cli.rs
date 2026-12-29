@@ -4459,3 +4459,262 @@ fn cli_audit_warns_on_extension_mismatch_without_touching_files() {
     assert!(out.status.success());
     assert!(item_codes(&out).is_empty());
 }
+
+#[test]
+fn crop_guidance_uses_oriented_step_dimensions_and_only_direct_failures() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photos = root.join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    for orientation in [6, 8] {
+        let path = photos.join(format!("{orientation}.jpg"));
+        image::RgbImage::new(120, 79).save(&path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::write(path, jpeg_with_orientation(&bytes, orientation)).unwrap();
+    }
+    image::RgbImage::new(100, 150)
+        .save(photos.join("ok.png"))
+        .unwrap();
+    std::fs::write(photos.join("broken.png"), b"bad").unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    for (directory, mode) in [
+        ("normal", vec![]),
+        ("strict", vec!["--issues-only", "--verify-existing"]),
+        ("gate", vec!["--fail-on", "fail", "--gate-before-publish"]),
+    ] {
+        let mut args = vec![
+            "batch",
+            "-i",
+            "photos",
+            "-o",
+            directory,
+            "--crop",
+            "20,30,60,91",
+        ];
+        args.extend(mode);
+        let err = run(&args);
+        assert_eq!(
+            err.matches("right by 1 px, bottom by 1 px").count(),
+            2,
+            "{err}"
+        );
+        assert_eq!(err.matches("new empty output directory").count(), 1);
+        assert_eq!(err.matches("width 1..=59, height 1..=90").count(), 2);
+        assert!(err.contains("broken.png"));
+        assert_eq!(err.matches("Retry:").count(), 1, "{err}");
+        assert!(err.contains("resolve all direct errors first"), "{err}");
+        assert!(err.contains("other reported errors"), "{err}");
+        assert!(err.contains("--audit-report") && err.contains("--contact-sheet"));
+        if directory == "strict" {
+            assert!(err.contains("3 direct error(s), 1 rolled back"), "{err}");
+        }
+    }
+    std::fs::remove_file(photos.join("broken.png")).unwrap();
+    let only_crop = run(&[
+        "batch",
+        "-i",
+        "photos",
+        "-o",
+        "rollback",
+        "--crop",
+        "20,30,60,91",
+        "--verify-existing",
+    ]);
+    assert!(
+        only_crop.contains("2 direct error(s), 1 rolled back"),
+        "{only_crop}"
+    );
+    assert!(!only_crop.contains("other reported errors"));
+    assert_eq!(only_crop.matches("Retry:").count(), 1);
+    std::fs::write(photos.join("broken.png"), b"bad").unwrap();
+    let retry = run(&[
+        "batch",
+        "-i",
+        "photos",
+        "-o",
+        "retry",
+        "--crop",
+        "20,30,59,89",
+        "--verify-existing",
+    ]);
+    assert!(
+        retry.contains("1 direct error(s), 3 rolled back"),
+        "{retry}"
+    );
+    assert!(!retry.contains("Crop step"));
+    assert!(retry.contains("resolve all direct errors first"));
+    for name in ["ok.png", "6.jpg", "8.jpg"] {
+        assert!(!root.join("retry").join(name).exists());
+    }
+    for (spec, expected) in [
+        ("79,0,1,1", "outside"),
+        ("0,0,0,2", "greater than zero"),
+        ("1,1,4294967295,4294967295", "right by 4294967217 px"),
+    ] {
+        let err = run(&[
+            "apply",
+            "-i",
+            "photos/6.jpg",
+            "-o",
+            "result.png",
+            "--crop",
+            spec,
+        ]);
+        assert!(err.contains(expected), "{err}");
+        assert!(!root.join("result.png").exists());
+    }
+    std::fs::write(
+        root.join("steps.json"),
+        r#"{"version":1,"name":"steps","strip_metadata":true,"operations":[
+            {"op":"crop","x":0,"y":0,"width":30,"height":40},
+            {"op":"crop","x":1,"y":2,"width":30,"height":40}
+        ]}"#,
+    )
+    .unwrap();
+    let err = run(&[
+        "apply",
+        "-i",
+        "photos/8.jpg",
+        "-o",
+        "result.png",
+        "--recipe",
+        "steps.json",
+    ]);
+    assert!(
+        err.contains("30x40 image") && err.contains("width 1..=29, height 1..=38"),
+        "{err}"
+    );
+    assert!(err.contains("Crop step 2 (30x40)"));
+    std::fs::write(
+        root.join("resize.json"),
+        r#"{"version":1,"name":"resize","operations":[
+            {"op":"resize","width":40},
+            {"op":"crop","x":20,"y":30,"width":59,"height":89}
+        ]}"#,
+    )
+    .unwrap();
+    let err = run(&[
+        "apply",
+        "-i",
+        "photos/8.jpg",
+        "-o",
+        "result.png",
+        "--recipe",
+        "resize.json",
+    ]);
+    assert!(
+        err.contains("Crop step 2 (40x61)") && err.contains("width 1..=20, height 1..=31"),
+        "{err}"
+    );
+    let err = run(&[
+        "batch",
+        "-i",
+        "photos",
+        "-o",
+        "json",
+        "--crop",
+        "20,30,60,91",
+        "--json",
+    ]);
+    assert!(!err.contains("Crop step"));
+    std::fs::create_dir(root.join("valid")).unwrap();
+    std::fs::copy(photos.join("6.jpg"), root.join("valid/6.jpg")).unwrap();
+    let err = run(&[
+        "batch",
+        "-i",
+        "valid",
+        "-o",
+        "gated",
+        "--crop",
+        "20,30,59,89",
+        "--audit-profile",
+        "strict",
+        "--fail-on",
+        "fail",
+        "--gate-before-publish",
+    ]);
+    assert!(err.contains("quality audit gate triggered"), "{err}");
+    assert!(!err.contains("Crop step"));
+    assert!(!root.join("gated/6.jpg").exists());
+    let err = run(&["batch", "-i", "photos", "-o", "other", "--crop", "0,0,1,1"]);
+    assert!(!err.contains("new empty output directory"));
+}
+
+#[test]
+fn crop_retry_protects_kept_outputs_and_published_attachments() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let inputs = root.join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    image::RgbImage::new(79, 120)
+        .save(inputs.join("small.png"))
+        .unwrap();
+    image::RgbImage::new(100, 150)
+        .save(inputs.join("good.png"))
+        .unwrap();
+    std::fs::copy(inputs.join("good.png"), inputs.join("kept.png")).unwrap();
+    std::fs::write(inputs.join("bad.png"), b"bad source").unwrap();
+    for (dir, mode) in [("ordinary", vec![]), ("brief", vec!["--issues-only"])] {
+        let out = root.join(dir);
+        std::fs::create_dir(&out).unwrap();
+        std::fs::write(out.join("kept.png"), b"old").unwrap();
+        std::fs::copy(inputs.join("good.png"), out.join("bad.png")).unwrap();
+        let report = format!("{dir}.json");
+        let sheet = format!("{dir}.png");
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args([
+                "batch",
+                "-i",
+                "inputs",
+                "-o",
+                dir,
+                "--crop",
+                "20,30,60,90",
+                "--audit-report",
+                &report,
+                "--contact-sheet",
+                &sheet,
+            ])
+            .args(mode)
+            .output()
+            .unwrap();
+        let err = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(result.status.code(), Some(1), "{err}");
+        assert_eq!(err.matches("Retry:").count(), 1, "{err}");
+        assert!(
+            err.contains("Check permissions") && err.contains("source comparison"),
+            "{err}"
+        );
+        assert!(
+            err.contains("leave existing outputs untouched")
+                && err.contains("new empty output directory"),
+            "{err}"
+        );
+        assert!(
+            err.contains("published attachments")
+                && err.contains("--audit-report")
+                && err.contains("--contact-sheet"),
+            "{err}"
+        );
+        assert!(
+            !err.contains("original processing settings")
+                && !err.contains("move only damaged")
+                && !err.contains("--overwrite")
+        );
+        assert_eq!(std::fs::read(out.join("kept.png")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(out.join("bad.png")).unwrap(),
+            std::fs::read(inputs.join("good.png")).unwrap()
+        );
+        assert!(root.join(report).exists() && root.join(sheet).exists());
+    }
+}

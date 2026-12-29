@@ -13,7 +13,7 @@ use crate::audit::{
 use crate::contact_sheet::{ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
-use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes};
+use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes_with_step};
 use crate::outputs::{OutputPlan, SourceGuard, key, resolve_dir};
 use crate::recipe::Recipe;
 
@@ -349,6 +349,38 @@ pub fn run_batch_with_image_encoder(
     include_delivery: bool,
     encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult], Vec<DeliveryImage>) -> Result<Vec<u8>>,
 ) -> Result<BatchDelivery> {
+    run_batch_observing_errors(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        check,
+        gate,
+        include_delivery,
+        encode_report,
+        |_, _, _| {},
+    )
+}
+
+/// Observe direct failures before serialization, in result order.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_observing_errors(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+    gate: Option<FailOnThreshold>,
+    include_delivery: bool,
+    encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult], Vec<DeliveryImage>) -> Result<Vec<u8>>,
+    mut observe: impl FnMut(usize, usize, &PixelPatchError),
+) -> Result<BatchDelivery> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -550,10 +582,11 @@ pub fn run_batch_with_image_encoder(
             .or_else(|| OutputFormat::from_path(&input_path))
             .unwrap_or(OutputFormat::Png);
 
+        let mut step = 0;
         let process_outcome = std::fs::read(&input_path)
             .map_err(|e| PixelPatchError::path_io("read", &input_path, e))
             .and_then(|bytes| {
-                process_bytes(
+                process_bytes_with_step(
                     &bytes,
                     recipe,
                     EncodeOptions {
@@ -561,6 +594,7 @@ pub fn run_batch_with_image_encoder(
                         jpeg_quality: options.jpeg_quality,
                         target_max_bytes: options.target_max_bytes,
                     },
+                    &mut step,
                 )
             });
 
@@ -621,6 +655,7 @@ pub fn run_batch_with_image_encoder(
                 )));
             }
             Err(err) => {
+                observe(items.len(), step, &err);
                 failed += 1;
                 if verify {
                     // Keep collecting diagnostics, but stop drawing discarded tiles.

@@ -16,7 +16,7 @@ if ([Environment]::Is64BitOperatingSystem -eq $false) {
 }
 
 if ($Version -eq "latest") {
-    $Recovery = "Cannot resolve a stable release. Check GitHub Releases and retry with .\install.ps1 -Version vMAJOR.MINOR.PATCH"
+    $Recovery = "Cannot resolve a stable release. Choose a stable tag from https://github.com/$Repo/releases and retry, for example: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1))) -Version v0.6.0"
     if ($Repo -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}\z)[A-Za-z0-9_.-]+\z') {
         throw $Recovery
     }

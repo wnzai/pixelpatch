@@ -194,7 +194,7 @@ class PosixPathChecks(unittest.TestCase):
         def seed(tag, destination, work, package):
             destination.mkdir()
             (destination / smoke.EXE).write_bytes(prior.read_bytes())
-            return dict(self.env, PIXELPATCH_INSTALL_DIR=str(destination))
+            return dict(self.env, PIXELPATCH_INSTALL_DIR=str(destination), PIXELPATCH_VERSION=tag)
 
         with patch.object(smoke, "install", seed), patch.object(smoke, "check_cli"):
             smoke.redirect_upgrade(self.home, (None, None, smoke.sha(prior.read_bytes())),

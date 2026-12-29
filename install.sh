@@ -54,7 +54,7 @@ resolve_version() {
     return
   fi
 
-  recovery='Cannot resolve a stable release. Check GitHub Releases and retry with PIXELPATCH_VERSION=vMAJOR.MINOR.PATCH sh install.sh'
+  recovery="Cannot resolve a stable release. Choose a stable tag from https://github.com/$REPO/releases and retry, for example: curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | PIXELPATCH_VERSION=v0.6.0 sh"
   printf '%s\n' "$REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$' &&
     [ "${REPO#*/}" != "." ] && [ "${REPO#*/}" != ".." ] || err "$recovery"
   case "$REPO" in *[[:cntrl:]]*) err "$recovery" ;; esac

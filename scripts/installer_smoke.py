@@ -298,12 +298,9 @@ def release_expectations():
 def redirect_upgrade(work, previous, latest, package):
     """Replay metadata faults against real released archives without changing user PATH."""
     destination = work / "redirect upgrade bin"
-    env = install(RESUME_RELEASE, destination, work, previous)
-    check_cli(RESUME_RELEASE, destination, env, work)
     archive, digest, binary = package
     base = "https://github.com/wnzai/pixelpatch/releases"
     good = f"{base}/tag/{latest}"
-    env.update(PP_ARCHIVE=str(archive), PP_BASE=base, PP_TAG=latest, PP_API="403")
     if WINDOWS:
         # Substitute only the request factory in a temporary copy. Exercise the
         # installer's actual status, Location and checksum handling in both shells.
@@ -316,6 +313,7 @@ def redirect_upgrade(work, previous, latest, package):
         driver.write_text(r"""param($Installer, $Destination)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+Write-Host "Host $($PSVersionTable.PSVersion), SHA-256 via $((Get-Command Get-FileHash).Source)"
 function Invoke-RestMethod {
     if ($env:PP_API -eq 'ok') { return @{tag_name=$env:PP_TAG} }
     if ($env:PP_API -eq 'invalid') { return @{tag_name='v1.0.0-rc1'} }
@@ -380,9 +378,19 @@ case "$url" in
 esac
 """)
         curl.chmod(0o755)
-        env["PATH"] = str(tools) + os.pathsep + env["PATH"]
         commands = [["sh", str(ROOT / "install.sh")]]
     for command in commands:
+        # Each host starts with the pinned old binary and its own pristine environment.
+        env = install(RESUME_RELEASE, destination, work, previous)
+        check_cli(RESUME_RELEASE, destination, env, work)
+        env.pop("PIXELPATCH_VERSION", None)
+        env.update(PP_ARCHIVE=str(archive), PP_BASE=base, PP_TAG=latest, PP_API="403")
+        if WINDOWS:
+            # The Actions parent runs pwsh. Windows PowerShell 5.1 needs its own
+            # Microsoft.PowerShell.Utility module for the real Get-FileHash.
+            env["PSMODULEPATH"] = str(Path(shutil.which(command[0])).parent / "Modules")
+        else:
+            env["PATH"] = str(tools) + os.pathsep + env["PATH"]
         for code, location in [(503, good), (200, good), (302, ""), (302, good + "-rc1"),
                                (302, good + "?download"), (302, good.replace("https:", "http:")),
                                (302, good.replace("github.com", "github.com.invalid")),
@@ -402,9 +410,8 @@ esac
         require(f"SHA-256 verified: {digest}" in log and sha((destination / EXE).read_bytes()) == binary,
                 "Redirect upgrade did not install the verified public binary")
         check_cli(latest, destination, env, work)
+        print(log.strip())
         print(f"{command[0]} simulated API 403, verified redirect upgrade {RESUME_RELEASE} -> {latest}")
-        if command != commands[-1]:
-            install(RESUME_RELEASE, destination, work, previous)
 
 
 def latest_upgrade(work, destination, originals):

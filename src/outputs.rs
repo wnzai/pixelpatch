@@ -197,7 +197,13 @@ impl OutputPlan {
                 self.output(path, label, true)?;
                 continue;
             }
-            match self.reserve(path, label, false, Destination::BatchAuxiliary) {
+            // A mixed diagnostic names the option in its outer context.
+            let error_label = if occupied.is_empty() {
+                label
+            } else {
+                "destination"
+            };
+            match self.reserve(path, error_label, false, Destination::BatchAuxiliary) {
                 Ok(true) => {
                     occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)))
                 }
@@ -205,7 +211,7 @@ impl OutputPlan {
                 Err(err) if occupied.is_empty() => return Err(err),
                 Err(err) => {
                     return Err(PixelPatchError::BatchConflict(format!(
-                        "{}\nAdditional destination error: {err}\nResolve both destination errors before retrying.",
+                        "{}\nAdditional destination error for {flag}: {err}\nResolve both destination errors before retrying.",
                         occupied.join("; ")
                     )));
                 }

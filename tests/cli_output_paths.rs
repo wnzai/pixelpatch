@@ -1897,11 +1897,28 @@ fn ordinary_batch_reports_later_unsafe_attachment_after_occupied_sheet() {
     #[cfg(unix)]
     std::os::unix::fs::symlink("audit.json", root.join("linked.json")).unwrap();
 
+    fs::hard_link(root.join("src/a.png"), root.join("source-alias.json")).unwrap();
     let unsafe_reports = [
-        ("directory.json", "is a directory"),
-        ("src/a.png", "conflicts with"),
+        (
+            "src/a.png",
+            "output `src/a.png` conflicts with `src/a.png`".to_owned(),
+        ),
+        (
+            "source-alias.json",
+            "output `source-alias.json` conflicts with `src/a.png`".to_owned(),
+        ),
+        (
+            "directory.json",
+            "destination `directory.json` is a directory, not a file".to_owned(),
+        ),
         #[cfg(unix)]
-        ("linked.json", "is a symbolic link"),
+        (
+            "linked.json",
+            format!(
+                "destination `linked.json` is a symbolic link to `{}`",
+                fs::canonicalize(root.join("audit.json")).unwrap().display()
+            ),
+        ),
     ];
     let before = snapshot(root);
     fs::create_dir(root.join("unsafe.png")).unwrap();
@@ -1927,16 +1944,21 @@ fn ordinary_batch_reports_later_unsafe_attachment_after_occupied_sheet() {
         };
         let mixed = run("sheet.png", "");
         let unsafe_only = run("new.png", "");
-        assert!(unsafe_only.contains(reason), "{unsafe_only}");
         assert!(
             mixed.starts_with(
                 "error: batch configuration error: --contact-sheet `sheet.png` already exists"
             ),
             "{mixed}"
         );
-        let original = unsafe_only.trim_end().strip_prefix("error: ").unwrap();
-        let additional = format!("Additional destination error: {original}");
-        assert!(mixed.lines().any(|line| line == additional), "{mixed}");
+        let additional = format!(
+            "Additional destination error for --audit-report: batch configuration error: {reason}"
+        );
+        assert_eq!(
+            mixed.replace('\\', "/").lines().nth(1),
+            Some(additional.as_str()),
+            "{mixed}"
+        );
+        assert_eq!(mixed.matches("--audit-report").count(), 1, "{mixed}");
         assert!(mixed.contains("Resolve both destination errors"), "{mixed}");
         assert!(!mixed.contains("only for the listed options"), "{mixed}");
         assert!(!mixed.contains("--overwrite"), "{mixed}");

@@ -123,13 +123,13 @@ enum Commands {
         #[arg(short, long, default_value_t = 7860)]
         port: u16,
     },
-    /// Verify local installation, codecs, engine self-test, and localhost readiness.
+    /// Verify local installation, codecs, engine self-test, and localhost readiness. PATH lookup excludes shell aliases and caches. Build changes cover tracked files only.
     Doctor {
         /// Output diagnostics as JSON.
         #[arg(long)]
         json: bool,
     },
-    /// Print PixelPatch version and platform metadata.
+    /// Show version, platform, CLI capabilities and build commit (source reference only, tracked changes only).
     Version {
         /// Output version metadata as JSON.
         #[arg(long)]
@@ -557,10 +557,39 @@ async fn run() -> anyhow::Result<()> {
     }
 }
 
+// Command spellings are shared between the machine and terminal diagnostics.
+// The integration test checks each capability against the installed parser.
+const CAPABILITIES: [&str; 4] = [
+    "batch --include-delivery",
+    "batch --issues-only",
+    "verify-delivery",
+    "verify-delivery --issues-only",
+];
+const BUILD_COMMIT: &str = env!("PIXELPATCH_BUILD_COMMIT");
+
+fn build_dirty() -> Option<bool> {
+    env!("PIXELPATCH_BUILD_DIRTY").parse().ok()
+}
+
+fn print_build_info() {
+    let state = match build_dirty() {
+        Some(true) => "tracked files modified",
+        Some(false) => "tracked files unchanged",
+        None => "tracked changes unknown",
+    };
+    println!("  Build commit     : {BUILD_COMMIT} ({state}, source reference only)");
+    for command in CAPABILITIES {
+        println!("  Supports         : {command}");
+    }
+}
+
 fn cmd_version(json: bool) -> anyhow::Result<()> {
     let info = serde_json::json!({
         "name": env!("CARGO_PKG_NAME"),
         "version": env!("CARGO_PKG_VERSION"),
+        "build_commit": BUILD_COMMIT,
+        "build_tracked_dirty": build_dirty(),
+        "capabilities": CAPABILITIES,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "local_only_pixels": true,
@@ -575,8 +604,42 @@ fn cmd_version(json: bool) -> anyhow::Result<()> {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
+        print_build_info();
     }
     Ok(())
+}
+
+// Inspect the native command without invoking anything from PATH.
+fn first_pixelpatch() -> Option<std::path::PathBuf> {
+    let paths = std::env::var_os("PATH")?;
+    let name = format!("pixelpatch{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(&name))
+        .find(|path| {
+            let Ok(meta) = path.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use rustix::fs::{Access, access};
+                meta.is_file() && access(path, Access::EXEC_OK).is_ok()
+            }
+            #[cfg(not(unix))]
+            meta.is_file()
+        })
+}
+
+#[cfg(unix)]
+fn same_executable(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let a = a.metadata()?;
+    let b = b.metadata()?;
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+#[cfg(windows)]
+fn same_executable(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    same_file::is_same_file(a, b)
 }
 
 fn cmd_doctor(json: bool) -> anyhow::Result<()> {
@@ -593,6 +656,14 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
                 .map(|paths| std::env::split_paths(&paths).any(|entry| entry == dir))
         })
         .unwrap_or(false);
+
+    let first = first_pixelpatch();
+    let same = first
+        .as_ref()
+        .and_then(|path| same_executable(path, &std::env::current_exe().ok()?).ok());
+    let warning = (same == Some(false)).then_some(
+        "PATH conflict: another pixelpatch comes first. Use the explicit executable path above.",
+    );
 
     let self_test = (|| -> anyhow::Result<f64> {
         let sample = generate_sample_png_bytes(32, 32)?;
@@ -618,10 +689,16 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
     let report = serde_json::json!({
         "name": env!("CARGO_PKG_NAME"),
         "version": env!("CARGO_PKG_VERSION"),
+        "build_commit": BUILD_COMMIT,
+        "build_tracked_dirty": build_dirty(),
+        "capabilities": CAPABILITIES,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "executable": exe_path,
         "executable_in_path": in_path,
+        "path_first_executable": first.as_ref().map(|path| path.display().to_string()),
+        "path_same_file": same,
+        "path_warning": warning,
         "codecs_decode": ["png", "jpeg", "webp", "bmp", "gif"],
         "codecs_encode": ["png", "jpeg", "webp (lossless)"],
         "engine_self_test_ok": engine_ok,
@@ -644,6 +721,7 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
+        print_build_info();
         println!("  Executable       : {exe_path}");
         println!(
             "  In PATH          : {}",
@@ -653,6 +731,23 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
                 "no (add its directory to PATH)"
             }
         );
+        println!(
+            "  First PATH hit   : {:?} (native command only, excludes shell aliases and caches)",
+            first
+                .as_deref()
+                .unwrap_or_else(|| std::path::Path::new("not found"))
+        );
+        println!(
+            "  Same file        : {}",
+            match same {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            }
+        );
+        if let Some(message) = warning {
+            println!("  Warning          : {message}");
+        }
         println!("  Decode codecs    : png, jpeg, webp, bmp, gif");
         println!("  Encode codecs    : png, jpeg, webp (lossless)");
         println!(

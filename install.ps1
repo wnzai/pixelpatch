@@ -106,7 +106,11 @@ try {
     Write-Host "SHA-256 verified: $ActualHash"
 
     $ExtractDir = Join-Path $TmpDir "extracted"
-    Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
+    # Archive.psm1 also calls Write-Progress in Windows PowerShell 5.1.
+    & {
+        $ProgressPreference = 'SilentlyContinue'
+        Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
+    }
     $Exe = Get-ChildItem -Path $ExtractDir -Filter "pixelpatch.exe" -Recurse | Select-Object -First 1
     if (-not $Exe) {
         throw "pixelpatch.exe not found inside archive."

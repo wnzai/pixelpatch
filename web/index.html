@@ -407,9 +407,10 @@
                   </div>
                   <div class="audit-bar-actions">
                     <div class="filter-pills" role="group" aria-label="Filter batch items">
-                      <button type="button" class="filter-btn active" data-batch-filter="all">All</button>
-                      <button type="button" class="filter-btn" data-batch-filter="attention">Attention</button>
-                      <button type="button" class="filter-btn" data-batch-filter="pass">Pass</button>
+                      <button type="button" class="filter-btn active" data-batch-filter="all" aria-pressed="true">All</button>
+                      <button type="button" class="filter-btn" data-batch-filter="attention" aria-pressed="false">Attention</button>
+                      <button type="button" class="filter-btn" data-batch-filter="not-generated" aria-pressed="false">Not generated</button>
+                      <button type="button" class="filter-btn" data-batch-filter="pass" aria-pressed="false">Pass</button>
                     </div>
                     <button type="button" class="btn-ghost btn-sm" id="downloadBatchAuditBtn">Audit JSON</button>
                     <button type="button" class="btn-secondary btn-sm" id="downloadBatchSheetBtn">Contact Sheet</button>
@@ -418,6 +419,7 @@
                 <div class="sheet-preview-wrap">
                   <img id="batchSheetImg" alt="Batch contact sheet preview" />
                 </div>
+                <div class="batch-filter-note hidden" id="batchFilterNote" role="status"></div>
                 <div class="variant-grid" id="batchItemList"></div>
               </div>
             </section>

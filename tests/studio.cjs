@@ -926,6 +926,22 @@ async function checkSuggestionValidity(browser, url) {
   }
 }
 
+// Subscribe before navigation. Playwright enables native chooser interception
+// asynchronously on the first listener and disables it after the last one.
+// Keep it enabled across consecutive selections, including keyboard activation.
+function trackTextChooser(page) {
+  let opened = 0;
+  page.on("filechooser", () => { opened++; });
+  return async activate => {
+    const before = opened;
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), activate()]);
+    assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
+    assert.match(await chooser.element().getAttribute("accept"), /\.txt/);
+    assert.equal(opened, before + 1, "one chooser per TXT activation");
+    return chooser;
+  };
+}
+
 // The editor text can differ from the applied recipe. Save .json and Copy keep
 // using the applied recipe; a separate control saves the editor text verbatim.
 async function checkEditorTextLoad(browser, url, locale, theme, width) {
@@ -937,13 +953,9 @@ async function checkEditorTextLoad(browser, url, locale, theme, width) {
   const drafts = page.locator("#savedDrafts button");
   const load = el("loadEditorTextBtn");
   const activate = target => touch ? target.tap() : target.click();
+  const choose = trackTextChooser(page);
   const pick = async (buffer, keyboard = false) => {
-    const event = page.waitForEvent("filechooser");
-    if (keyboard) await page.keyboard.press("Enter");
-    else await activate(load);
-    const chooser = await event;
-    assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
-    assert.match(await chooser.element().getAttribute("accept"), /\.txt/);
+    const chooser = await choose(() => keyboard ? page.keyboard.press("Enter") : activate(load));
     await chooser.setFiles({name: "原文.txt", mimeType: "text/plain", buffer});
   };
   const open = async (text, keyboard = false) => {
@@ -5131,7 +5143,7 @@ with zipfile.ZipFile(sys.argv[1]) as archive:
     assert.match(await zipInfo.innerText(), /Failed: 1.*bad.png.*No successful/s);
     assert.ok(await el("toast").isHidden());
     assert.ok(await el("batchResults").isVisible());
-    assert.match(await el("batchItemList").innerText(), /bad\.png.*FAIL.*recognized image/s);
+    assert.match(await el("batchItemList").innerText(), /bad\.png\s*NOT GENERATED.*recognized image/s);
     await checkNoSheet();
     const audit = page.waitForEvent("download");
     await el("downloadBatchAuditBtn").click();
@@ -6750,6 +6762,7 @@ async function checkRecipeToast(browser, url, binary) {
     viewport: {width: 320, height: 568}, locale: "zh-CN",
   });
   const page = await context.newPage();
+  const choose = trackTextChooser(page);
   const scrollToEdge = y => page.evaluate(position => {
     window.scrollTo(0, position);
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -6936,10 +6949,7 @@ async function checkRecipeToast(browser, url, binary) {
         await page.keyboard.press(webkit ? "Alt+Tab" : "Tab");
         assert.equal(await active(), id);
       }
-      const event = page.waitForEvent("filechooser");
-      await page.keyboard.press("Enter");
-      const chooser = await event;
-      assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
+      const chooser = await choose(() => page.keyboard.press("Enter"));
       await chooser.setFiles({name: "multi.txt", mimeType: "text/plain", buffer: bytes});
     };
     const chinese = await page.evaluate(() => document.documentElement.lang.startsWith("zh"));
@@ -7813,6 +7823,177 @@ async function checkCrop(browser, url, binary, locale) {
 }
 
 
+async function checkBatchOutcomeFilter(browser, url) {
+  const page = await browser.newPage({locale: "zh-CN", viewport: {width: 365, height: 740}, hasTouch: true});
+  const el = id => page.locator("#" + id);
+  const requests = [];
+  page.on("request", r => { if (r.url().includes("/api/")) requests.push(r.url()); });
+  try {
+    await page.goto(url);
+    await page.locator('[data-surface="batch"]').tap();
+    // Scope guard: Export Pack keeps its 3 filters and Standalone Audit stays untouched.
+    assert.equal(await page.locator("[data-pack-filter]").count(), 3);
+    assert.equal(await page.locator("#standaloneAuditResults [data-batch-filter]").count(), 0);
+
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const cover = {name: "封面.png", mimeType: "image/png", buffer: sample};
+    const bad = {name: "第36张.png", mimeType: "image/png", buffer: Buffer.from("bad")};
+    const select = files => el("batchFilesInput").setInputFiles(files);
+    const run = async () => {
+      const response = page.waitForResponse("**/api/batch");
+      await el("runWebBatchBtn").tap();
+      const data = await (await response).json();
+      await el("batchResults").waitFor();
+      return data;
+    };
+
+    await el("auditMaxKbInput").fill("1");
+    await el("auditMaxKbInput").press("Tab");
+    await select([cover, cover, bad]);
+    const mixed = await run();
+    assert.equal(mixed.succeeded, 2);
+    assert.equal(mixed.failed, 1);
+    assert.equal(mixed.audit.failed, 3);
+    assert.equal(await el("batchAuditCounts").innerText(), "已生成图片：0 通过 · 0 警告 · 2 失败");
+    assert.match(await el("batchMetaText").innerText(), /^已生成 2 张 · 未生成 1 张 · /);
+    assert.equal(await el("batchAuditStatus").innerText(), "失败");
+    assert.deepEqual(await page.locator("[data-batch-filter]").allInnerTexts(), ["全部 3", "需关注 3", "未生成 1", "通过 0"]);
+    assert.ok(await el("batchFilterNote").isHidden());
+    // Each card carries exactly one status and never restates it.
+    assert.deepEqual(await el("batchItemList").locator(".variant-tile").evaluateAll(tiles =>
+      tiles.map(tile => tile.querySelectorAll(".audit-pill, .batch-outcome").length)), [1, 1, 1]);
+    assert.deepEqual(await el("batchItemList").locator(".audit-pill").allInnerTexts(), ["审计未通过", "审计未通过", "未生成"]);
+    assert.doesNotMatch(await el("batchItemList").innerText(), /未生成输出|已生成/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+
+    // Attention keeps both generated-but-audit-failed (downloadable) and not-generated items distinct.
+    await page.locator('[data-batch-filter="attention"]').tap();
+    assert.equal(await page.locator('[data-batch-filter="attention"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 3);
+    assert.equal(await el("batchItemList").locator(".variant-tile.tile-not-generated").count(), 1);
+    assert.equal(await el("batchItemList").locator("button").count(), 2);
+    const attentionText = await el("batchItemList").innerText();
+    assert.match(attentionText, /#1 封面\.png.*审计未通过.*下载 #1/s);
+    assert.match(attentionText, /#2 封面\.png.*审计未通过.*下载 #2/s);
+    assert.match(attentionText, /#3 第36张\.png.*未生成.*处理失败/s);
+    assert.match(await el("batchFilterNote").innerText(), /^显示 3\/3 项。ZIP 和下载不受筛选影响。\s*显示全部$/);
+
+    // Keyboard activation of "Not generated" preserves focus, original #3, and excludes generated cards from view only.
+    const notGenBtn = page.locator('[data-batch-filter="not-generated"]');
+    await notGenBtn.focus();
+    await notGenBtn.press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.batchFilter), "not-generated");
+    assert.equal(await notGenBtn.getAttribute("aria-pressed"), "true");
+    assert.equal(await page.locator('[data-batch-filter="attention"]').getAttribute("aria-pressed"), "false");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 1);
+    assert.equal(await el("batchItemList").locator("button").count(), 0);
+    assert.match(await el("batchItemList").innerText(), /^#3 第36张\.png/s);
+    assert.doesNotMatch(await el("batchItemList").innerText(), /封面\.png/);
+    assert.match(await el("batchFilterNote").innerText(), /^显示 1\/3 项/);
+
+    // Show all restores the full list and moves focus to the All filter.
+    await el("batchFilterNote").locator("[data-show-all]").tap();
+    assert.equal(await page.evaluate(() => document.activeElement?.dataset?.batchFilter), "all");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 3);
+    assert.ok(await el("batchFilterNote").isHidden());
+
+    // Review failed files keeps the chosen results filter.
+    await el("batchQueueInfo").locator(".queue-failures").tap();
+    assert.equal(await page.locator('[data-batch-filter="all"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 3);
+
+    // A long name stays on one line, keeps its badge visible and exposes the full name.
+    const longName = "订单-" + "超长文件名".repeat(12) + ".png";
+    await select([{...cover, name: longName}, bad]);
+    await run();
+    await page.locator('[data-batch-filter="all"]').tap();
+    const head = el("batchItemList").locator(".variant-tile-head").first();
+    assert.equal(await head.locator(".tile-name").getAttribute("title"), longName);
+    const fits = await head.evaluate(node => {
+      const box = node.getBoundingClientRect(), pill = node.querySelector(".audit-pill").getBoundingClientRect();
+      const name = node.querySelector(".tile-name");
+      return {pillInside: pill.right <= box.right + 0.5 && pill.left >= box.left,
+        oneRow: Math.abs(pill.top - name.getBoundingClientRect().top) < 12, clipped: name.scrollWidth > name.clientWidth};
+    });
+    assert.deepEqual(fits, {pillInside: true, oneRow: true, clipped: true});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    await select([cover, cover, bad]);
+    await run();
+    await notGenBtn.tap();
+
+    // Offline language switch, dark theme at 320px, and ZIP download unchanged by active filter.
+    const beforeOffline = requests.length;
+    await page.context().setOffline(true);
+    await el("studioLanguageBtn").tap();
+    await el("studioThemeBtn").tap();
+    await page.setViewportSize({width: 320, height: 740});
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    assert.equal(await el("batchAuditCounts").innerText(), "Generated images: 0 pass · 0 warn · 2 fail");
+    assert.match(await el("batchMetaText").innerText(), /^2 generated · 1 not generated · /);
+    assert.deepEqual(await page.locator("[data-batch-filter]").allInnerTexts(), ["All 3", "Attention 3", "Not generated 1", "Pass 0"]);
+    assert.match(await el("batchItemList").innerText(), /^#3 第36张\.png\s*Not generated\s*processing_failed/is);
+    assert.match(await el("batchFilterNote").innerText(), /^Showing 1 of 3\. ZIPs and downloads are not filtered\.\s*Show all$/);
+    assert.match(await el("batchBundleInfo").innerText(), /^Successful images: 2 · Audit JSON · Contact sheet$/);
+
+    const zipEvent = page.waitForEvent("download");
+    await el("downloadBatchZipBtn").tap();
+    const zipEntries = JSON.parse(execFileSync("python3", ["-c", `
+import json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    print(json.dumps(z.namelist()))
+`, await (await zipEvent).path()]));
+    assert.equal(zipEntries.length, 2);
+    assert.ok(zipEntries.every(name => !name.includes("36")));
+
+    // Switch back to Attention offline: generated audit-failed items are still downloadable.
+    await page.locator('[data-batch-filter="attention"]').tap();
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 3);
+    assert.equal(await el("batchItemList").locator("button").count(), 2);
+    assert.match(await el("batchItemList").innerText(), /#1 封面\.png.*Audit FAIL.*Download #1/is);
+    assert.equal(requests.length, beforeOffline);
+    await page.context().setOffline(false);
+
+    // Empty state on "Not generated" when all items generated (even though all failed audit).
+    await notGenBtn.tap();
+    await select([cover, cover]);
+    await run();
+    assert.equal(await el("batchItemList").innerText(), "Every image in this batch was generated.");
+    assert.match(await el("batchFilterNote").innerText(), /^Showing 0 of 2\./);
+    // The action keeps one line while the note wraps beside it at 320px.
+    const action = el("batchFilterNote").locator("[data-show-all]");
+    assert.deepEqual(await action.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const lines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top)));
+      return {lines: lines.size, fits: node.scrollWidth <= node.clientWidth};
+    }), {lines: 1, fits: true});
+    await el("studioLanguageBtn").tap();
+    assert.equal(await el("batchItemList").innerText(), "本批图片全部已生成。");
+    await page.locator('[data-batch-filter="attention"]').tap();
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 2);
+    assert.equal(await el("batchItemList").locator("button").count(), 2);
+
+    // Continuation batch preserves original #25 / #26 positions under "Not generated" and "All".
+    await notGenBtn.tap();
+    await select([...Array(24).fill(cover), cover, bad]);
+    await run();
+    await el("batchQueueInfo").locator(".queue-advance").tap();
+    const cont = await run();
+    assert.equal(cont.succeeded, 1);
+    assert.equal(cont.failed, 1);
+    assert.equal(await el("batchItemList").locator(".variant-tile").count(), 1);
+    assert.match(await el("batchItemList").innerText(), /^#26 第36张\.png/s);
+    assert.match(await el("batchFilterNote").innerText(), /^显示 1\/2 项/);
+    await page.locator('[data-batch-filter="all"]').tap();
+    assert.match(await el("batchItemList").innerText(), /#25 封面\.png.*审计未通过.*下载 #25/s);
+    assert.match(await el("batchItemList").innerText(), /#26 第36张\.png.*未生成.*处理失败/s);
+    console.log("Batch outcome badges, not-generated filter, offline ZIP, empty state and continuation passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function main() {
   const binary = process.argv[2] || "target/release/pixelpatch";
   const server = spawn(binary, ["serve", "--port", "0"]);
@@ -7834,6 +8015,7 @@ async function main() {
     }
     console.log(browserType.name(), browser.version());
     await checkBatchResults(browser, url, binary);
+    await checkBatchOutcomeFilter(browser, url);
     await checkQueueDownloadLifecycle(browser, url);
     await checkAsyncBase64Lifecycle(browser, url);
     await checkBatchBundle(browser, url);

@@ -245,6 +245,8 @@ python3 -c 'import json,sys; [print(i["input"], "->", i["error"]) for i in json.
 - **Output mismatch** (`output bytes differ`): keep the old album and rerun the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes, so a mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
 - **Both**: fix the sources first, then rerun once into a new output directory.
 
+In the example below, `--resize 61x47 --fit exact --format png` stands in for your original options. Keep the recipe and encoding options from the failed run.
+
 ```sh
 "$work/source/target/release/pixelpatch" audit --input input --recursive --allow-metadata
 ```
@@ -269,7 +271,7 @@ In **Standalone File Audit**, **Download Audit JSON** saves the standard report.
 
 **Extension mismatch**. Standalone `audit`, `/api/audit` and **Standalone File Audit** add an `extension_mismatch` warning when a readable file decodes as a different supported format than its own name says, for example a PNG named `b.jpg` or a link `c.webp` that points at a PNG. The message names the real format and the current extension, and suggests a rename to an unused name with the correct extension, or a conversion. It never tells you to replace an existing file. Only `png`, `jpg`/`jpeg`, `webp`, `bmp` and `gif` are compared, ignoring case. Names without an extension, other extensions and unreadable files get no such warning. PixelPatch never renames or rewrites the file. The default exit status is unchanged; `--fail-on warn` exits 1. Batch and export-pack outputs are not checked, because PixelPatch writes them in the format their name states.
 
-Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. The image ZIP excludes those files, waiting files, the contact sheet and audit JSON.
+Each run takes up to 24 files. In **Local Multi-File Batch**, choose **Download current batch ZIP** to request the processed images from this run. Images hidden by filters and images with audit warnings or failures are included. Studio lists processing failures separately. The image ZIP excludes those failed files, waiting files, the contact sheet and audit JSON. In a current `main` build, each result card shows one status, **Not generated** or the audit result, and the on-screen quality counts include only generated images. The downloaded audit JSON still lists processing failures. Choose the **Not generated** filter to list the files to fix, and **Show all** to return. Filters never change ZIPs or downloads.
 
 In the pinned preview above, choose **Download complete batch ZIP** to request those images, the audit JSON and the contact sheet when available in one archive. If every image failed, the complete ZIP contains only the audit JSON. Its 64 MiB limit includes all entries, names and ZIP headers. Above that limit, use the image ZIPs or individual downloads and request the report and any contact sheet separately.
 

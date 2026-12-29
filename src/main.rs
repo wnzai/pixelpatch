@@ -876,6 +876,25 @@ impl BatchAuditIssues {
     }
 }
 
+/// One line for an ordinary resume that kept existing outputs. The audit
+/// checks their quality as found, not whether this recipe produced them.
+fn kept_outputs_note(summary: &BatchSummary, report: bool, sheet: bool) -> Option<String> {
+    if summary.verified_existing.is_some() || summary.skipped == 0 {
+        return None;
+    }
+    let attachments = match (report, sheet) {
+        (true, true) => ", so give it unused --audit-report and --contact-sheet paths",
+        (true, false) => ", so give it an unused --audit-report path",
+        (false, true) => ", so give it an unused --contact-sheet path",
+        (false, false) => "",
+    };
+    Some(format!(
+        "  Kept {} existing output(s) unchanged and not compared with this recipe. A passing audit does not show they match.\n  \
+         To compare, --verify-existing recomputes each image. On success it can still write missing images and attachments{attachments}.",
+        summary.skipped
+    ))
+}
+
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     validate_quality(args.quality)?;
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
@@ -897,6 +916,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
+    let sheet_requested = args.contact_sheet.is_some();
     let resume = if args.verify_existing {
         ResumeMode::VerifyExisting
     } else {
@@ -994,6 +1014,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     let diagnostics = issues
         .as_ref()
         .map(|issues| issues.diagnostics(summary.failed));
+    let kept_note = (!args.json)
+        .then(|| kept_outputs_note(&summary, args.audit.audit_report.is_some(), sheet_requested));
+    let kept_note = kept_note.flatten();
 
     if let Some(count) = delivery.withheld_by_gate {
         if args.json {
@@ -1021,6 +1044,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
             if let Some(audit) = &summary.audit {
                 print_audit_human(audit, Some(&summary), args.issues_only);
+            }
+            if let Some(note) = &kept_note {
+                eprintln!("{note}");
             }
         }
         if let Some(issues) = &issues {
@@ -1118,6 +1144,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 "  [ROLLBACK] Not published because the verified batch failed: {} file(s). See [rolled back] paths in the audit.",
                 abort.rolled_back
             );
+        }
+        if let Some(note) = &kept_note {
+            eprintln!("{note}");
         }
         if let Some(issues) = &issues {
             issues.print_recovery(summary.failed, report_path.is_some(), sheet_written);

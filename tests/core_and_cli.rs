@@ -2780,7 +2780,7 @@ fn batch_rerun_counts_existing_outputs_as_skipped_not_failed() {
     assert_eq!((second.succeeded, second.skipped, second.failed), (1, 2, 0));
     assert_eq!(
         second.counts_line(),
-        "1 written · 2 skipped (already exist, pass --overwrite) · 0 failed"
+        "1 written · 2 skipped (kept, not compared with this recipe) · 0 failed"
     );
     assert!(second.bytes_line().starts_with("Total bytes: "));
     assert!(second.items.iter().all(|item| item.error.is_none()));
@@ -2824,7 +2824,7 @@ fn batch_cli_exit_code_ignores_skipped_but_not_failures() {
     let stdout = String::from_utf8_lossy(&rerun.stdout);
     assert!(rerun.status.success(), "{stdout}");
     assert!(
-        stdout.contains("0 written · 1 skipped (already exist, pass --overwrite) · 0 failed"),
+        stdout.contains("0 written · 1 skipped (kept, not compared with this recipe) · 0 failed"),
         "{stdout}"
     );
     // An all-skipped rerun must not print the confusing `0 B -> 0 B`.

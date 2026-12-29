@@ -225,7 +225,29 @@ With `--json`, a quality refusal reports `"error":"quality_gate"`, `"published":
 
 **Export pack quality gate**. The fixed preview and current `main` build support `export-pack --gate-before-publish --fail-on warn` or `--fail-on fail`. This option is absent from v0.5.1. Check `export-pack --help` on your binary. By default, `--fail-on` runs after publication and a failing command can replace the entire pack. With the option, a single variant reaching the threshold stops publication of all variants, the contact sheet and the audit report, even with `--overwrite`. Existing filename conflicts still require a new destination or explicit replacement. On refusal, `--json` reports `"error":"quality_gate"`, `"published":false`, `not_published` and `total_output_bytes: 0`. Variant sizes and `rendered_bytes` describe the rendered candidates. The audit retains each variant’s findings.
 
-**Recover from an output mismatch** by keeping the old album and rerunning the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes. A mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
+**Find the cause of a failed verification**. `--verify-existing` is absent from v0.5.1. In the fixed preview, a failed run reports every discarded image with the same `Not published because the verified batch failed` error, next to the real causes. Current `main` builds separate them. Stderr lists each cause once, the file list marks it `[cause]` and shows discarded images as `[ROLLBACK]` rows, and the audit heading reads `Quality of verified outputs` because it counts only verified files. The final error line gives both counts. It names a single cause with its output path, or lists up to three input paths followed by `(+N more)`. Fix every cause before rerunning, or the next run stops on the one you skipped.
+
+To hide passing and rolled-back rows, set `pp` to a binary built from current `main` and add `--issues-only` to your batch command. The option changes only the terminal view and conflicts with `--json`. The fixed preview rejects it before writing anything.
+
+```sh
+"${pp:?set pp to a current main build}" batch -i input -o out --recursive --verify-existing --issues-only
+```
+
+In JSON, `failed` still counts rolled-back items. Read `verification_abort.errors` and `verification_abort.rolled_back` instead. If you already saved a `--json` run from current `main` as `result.json`, this prints only the causes without running the batch again:
+
+```sh
+python3 -c 'import json,sys; [print(i["input"], "->", i["error"]) for i in json.load(open(sys.argv[1])).get("items", []) if i.get("verification_status") == "error"]' result.json
+```
+
+**Recover by cause**:
+
+- **Processing error**, such as `not a recognized image`: the source or recipe is at fault, so a new output directory fails the same way. Repair, convert or move the file. The read-only audit below lists unreadable sources without writing files, running the recipe or comparing outputs.
+- **Output mismatch** (`output bytes differ`): keep the old album and rerun the same recipe and encoding options with a new `--output-dir` and fresh paths for any requested report and contact sheet. Verification compares the entire encoded file, even when sizes match. Different settings, pixel values, metadata or compression can change the bytes, so a mismatch alone leaves the cause unknown. Compare the new exports with the old files before choosing which to keep.
+- **Both**: fix the sources first, then rerun once into a new output directory.
+
+```sh
+"$work/source/target/release/pixelpatch" audit --input input --recursive --allow-metadata
+```
 
 ```sh
 "$work/source/target/release/pixelpatch" batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png

@@ -225,7 +225,29 @@ cargo build --release --locked --target-dir "$next/target" &&
 
 **套图质量门禁**。固定预览和当前 `main` 构建支持 `export-pack --gate-before-publish --fail-on warn` 或 `--fail-on fail`。正式版 v0.5.1 不含此选项，请用实际程序的 `export-pack --help` 确认。默认的 `--fail-on` 在发布后检查，退出码 1 时整套旧件可能已被替换。启用后，任一规格达到门槛就停止发布所有规格、联系表和审计报告，即使指定了 `--overwrite`。同名冲突仍须改用新目标或明确授权覆盖。拒写时 `--json` 返回 `"error":"quality_gate"`、`"published":false`、`not_published` 和 `total_output_bytes: 0`。各规格大小及 `rendered_bytes` 表示渲染结果，审计保留逐规格原因。
 
-**输出不匹配时恢复**：保留原相册，沿用同一配方和编码参数，指定新的 `--output-dir`，并为需要生成的报告和联系表指定新路径。核验逐字节比较整个编码文件，文件等长也可能不匹配。设置、像素、元数据或压缩方式的变化都可能影响字节，单凭不匹配无法判断原因。对照新旧导出后再决定保留哪一份。
+**查找核验失败的原因**。v0.5.1 不含 `--verify-existing`。固定预览中，核验失败时每张被放弃的图片都报告相同的 `Not published because the verified batch failed`，与真实原因混在一起。当前 `main` 构建会区分两者：stderr 中每个原因只列一次，文件列表标为 `[cause]`，被放弃的图片显示为 `[ROLLBACK]` 行。审计标题显示为 `Quality of verified outputs`，因为它只统计已核验的文件。最后的错误行给出两类计数。只有一个原因时写出它的输出路径，多个原因时最多列出三个输入路径，其余显示为 `(+N more)`。重跑前请处理所有原因，否则下一次仍会停在漏掉的那一项。
+
+如需隐藏通过行和连带回滚行，请把 `pp` 设为当前 `main` 构建的程序，并给批处理命令加上 `--issues-only`。此选项只改变终端显示，并与 `--json` 互斥。固定预览会在写入任何文件前拒绝此选项。
+
+```sh
+"${pp:?set pp to a current main build}" batch -i input -o out --recursive --verify-existing --issues-only
+```
+
+JSON 中的 `failed` 仍包含连带回滚项，请改读 `verification_abort.errors` 和 `verification_abort.rolled_back`。如果已把当前 `main` 的 `--json` 结果保存为 `result.json`，下面的命令无需重跑批处理，只打印原因：
+
+```sh
+python3 -c 'import json,sys; [print(i["input"], "->", i["error"]) for i in json.load(open(sys.argv[1])).get("items", []) if i.get("verification_status") == "error"]' result.json
+```
+
+**按原因恢复**：
+
+- **处理出错**，例如 `not a recognized image`：问题在原图或配方，只换输出目录会再次失败。请修复、转换或移出该文件。下方只读审计会列出无法读取的原图，不写入文件，不执行配方，也不比对输出。
+- **输出不匹配**（`output bytes differ`）：保留原相册，沿用同一配方和编码参数，指定新的 `--output-dir`，并为需要生成的报告和联系表指定新路径。核验逐字节比较整个编码文件，文件等长也可能不匹配。设置、像素、元数据或压缩方式的变化都可能影响字节，单凭不匹配无法判断原因。对照新旧导出后再决定保留哪一份。
+- **两类都有**：先处理原图，再一次性输出到新目录。
+
+```sh
+"$work/source/target/release/pixelpatch" audit --input input --recursive --allow-metadata
+```
 
 ```sh
 "$work/source/target/release/pixelpatch" batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png

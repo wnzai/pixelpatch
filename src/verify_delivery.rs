@@ -324,12 +324,14 @@ fn hash_file(mut file: std::fs::File) -> io::Result<String> {
 }
 
 fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification> {
-    let file = open::report(report).context("cannot open trusted report as a regular file")?;
+    let file = open::report(report)?;
     let report: Report =
-        serde_json::from_reader(BufReader::new(file)).context("invalid delivery report")?;
+        serde_json::from_reader(BufReader::new(file)).with_context(|| format!(
+            "invalid delivery report: --report file `{}`. Check that this is the trusted delivery report outside the received root",
+            report.display()
+        ))?;
     report.validate()?;
-    let root =
-        open::Root::new(root).context("cannot open received root as a non-link directory")?;
+    let root = open::received_root(root)?;
     let mut counts = Counts::default();
     let mut items = Vec::with_capacity(report.total_items);
     for row in report.items {

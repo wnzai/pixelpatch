@@ -263,8 +263,47 @@ def linux_resume(work, destination, env):
     check_cli(latest, latest_bin, env, work)
 
 
+def require_hosted_windows():
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+            and os.environ.get("RUNNER_OS") == "Windows"
+            and os.environ.get("RUNNER_ARCH") == "X64", "Requires a hosted Windows x64 runner")
+
+
+def check_semicolon_examples(shell, env, work, binary, log):
+    """Run only the three exact, validated examples in a disposable runner."""
+    quoted = "& '" + str(binary.resolve()).replace("'", "''") + "'"
+    examples = [line.strip() for line in log.splitlines() if line.startswith("  & ")]
+    require(examples == [quoted + " --version", quoted + " doctor", quoted + " serve --port 7860"],
+            f"Missing or invalid direct invocation: {examples}")
+    # Keep the native server in our job so cleanup affects only this process tree.
+    output = run(shell + ["-Command", """
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+""" + "\n".join(examples[:2]) + """
+if ($LASTEXITCODE -ne 0) { throw 'Direct doctor failed' }
+$job = Start-Job -ScriptBlock { """ + examples[2] + """ }
+try {
+    $url = 'http://127.0.0.1:7860'
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    while (-not ((Receive-Job $job -Keep) -like "*$url*")) {
+        if ($job.State -in 'Failed','Stopped','Completed' -or [DateTime]::UtcNow -gt $until) { throw 'Server failed to start' }
+        Start-Sleep -Milliseconds 100
+    }
+    $sample = Invoke-WebRequest -UseBasicParsing -Uri "$url/api/sample" -TimeoutSec 5
+    if ($sample.StatusCode -ne 200 -or $sample.RawContentLength -le 0) { throw 'Missing sample' }
+    Write-Output "Serve OK $url"
+} finally {
+    Stop-Job $job
+    Remove-Job $job
+}
+"""], env, work)
+    require(f"pixelpatch {RESUME_RELEASE[1:]}" in output and "Serve OK" in output,
+            f"Direct commands failed: {output}")
+
+
 def windows_resolution(work, originals, baseline, earlier, release):
-    """Check command precedence using only a child PATH and -NoModifyPath."""
+    """Isolate command precedence in child processes and check every PATH scope."""
     installer = str(ROOT / "install.ps1")
     target = work / "Pat's new bin $tools & files"
     binary = target / EXE
@@ -287,7 +326,11 @@ function Invoke-WebRequest($Uri, $OutFile) {
 if ($Case -eq 'function') {
     function pixelpatch { throw 'Installer ran an unrelated command' }
 }
-& $Installer -InstallDir $Destination -Version $Tag -NoModifyPath
+if ($Case -eq 'semicolon-default') {
+    & $Installer -InstallDir $Destination -Version $Tag
+} else {
+    & $Installer -InstallDir $Destination -Version $Tag -NoModifyPath
+}
 if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
     $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
 $command = Get-Command pixelpatch -ErrorAction SilentlyContinue
@@ -296,6 +339,10 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
     system = str(Path(os.environ["SystemRoot"]) / "System32")
     cases = [("shadowed", [earlier, target], old), ("first", [target, earlier], binary),
              ("absent", [], None), ("function", [target], None)]
+    # Only the disposable hosted runner may exercise the unflagged installer.
+    if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+        require_hosted_windows()
+        cases.extend([("semicolon-default", [], None), ("semicolon-explicit", [earlier], old)])
     exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
     prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
     for host in ("pwsh", "powershell.exe"):
@@ -306,15 +353,33 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
             # looking in the wrong module directory for Get-FileHash.
             env["PSMODULEPATH"] = str(Path(shell[0]).parent / "Modules")
             env["PATH"] = os.pathsep.join(map(str, [*entries, system]))
-            log = run(shell + ["-File", str(probe), installer, str(target), str(release[0]),
-                               RESUME_RELEASE, label], env, work)
+            folder, cwd = target, work
+            if label.startswith("semicolon-"):
+                # The relative case has no separator in the argument itself.
+                folder = work / "Pat's tools; $tools & files" / "bin"
+                folder.parent.mkdir(exist_ok=True)
+                if label == "semicolon-default":
+                    cwd = folder.parent
+            argument = ".\\bin" if cwd != work else str(folder)
+            log = run(shell + ["-File", str(probe), installer, argument, str(release[0]),
+                               RESUME_RELEASE, label], env, cwd)
             print(f"Isolated Windows PATH {host} {label}:\n{log.strip()}")
-            require(sha(binary.read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
+            require(sha((folder / EXE).read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
                     "The target or earlier copy changed unexpectedly")
             if label != "function":
                 lookup = next(line[8:] for line in log.splitlines() if line.startswith("Lookup: "))
                 require(lookup == "missing" if not expected else expected.samefile(lookup),
                         f"Unexpected resolution: {log}")
+            if label.startswith("semicolon-"):
+                require("Skipped User PATH" in log and "cannot be one PATH entry" in log
+                        and ("-NoModifyPath" in log) == (label == "semicolon-explicit"),
+                        f"Missing reason for skipping PATH: {label}")
+                for wrong in ("Added ", "new terminal", "$env:Path =", "put this directory first",
+                              "  pixelpatch doctor", "  pixelpatch serve"):
+                    require(wrong not in log, f"Unsafe guidance for {label}: {wrong}")
+                check_semicolon_examples(shell, env, work, folder / EXE, log)
+                print(f"{host} {label}: all PATH scopes unchanged, direct version, doctor and serve OK")
+                continue
             if expected == binary:
                 require("resolves to the installed executable" in log and "  pixelpatch doctor" in log
                         and "  pixelpatch serve --port 7860" in log and prepend not in log,
@@ -347,10 +412,7 @@ $ErrorActionPreference = 'Stop'
 
 def windows_defaults(work, originals, baseline, old, new):
     """Exercise persistent user PATH only on a disposable hosted runner."""
-    require(os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("RUNNER_OS") == "Windows"
-            and os.environ.get("RUNNER_ARCH") == "X64", "Requires a hosted Windows x64 runner")
+    require_hosted_windows()
     destination = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PixelPatch" / "bin"
     binary = destination / EXE
     installer = str(ROOT / "install.ps1")

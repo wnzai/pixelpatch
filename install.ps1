@@ -57,7 +57,10 @@ try {
     $Dest = Join-Path $InstallDir "pixelpatch.exe"
     Copy-Item -Path $Exe.FullName -Destination $Dest -Force
 
-    if (-not $NoModifyPath) {
+    # A relative InstallDir can inherit a separator from its parent directory.
+    $Installed = Get-Item -LiteralPath $Dest
+    $HasPathSeparator = $Installed.DirectoryName.Contains(";")
+    if (-not $NoModifyPath -and -not $HasPathSeparator) {
         $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if (-not $UserPath) { $UserPath = "" }
         $Entries = $UserPath -split ";" | Where-Object { $_ -ne "" }
@@ -72,13 +75,12 @@ try {
     & $Dest --version
     Write-Host ""
     # Inspect PowerShell's actual choice without running a competing command.
-    $Installed = Get-Item -LiteralPath $Dest
     $Current = Get-Command pixelpatch -ErrorAction SilentlyContinue
     # Normalize both sides: a runner or terminal may use an 8.3 path such as RUNNER~1.
     $Resolved = if ($Current -and $Current.CommandType -eq "Application") {
         Get-Item -LiteralPath $Current.Path -ErrorAction SilentlyContinue
     }
-    if ($Resolved -and $Resolved.FullName -ieq $Installed.FullName) {
+    if (-not $HasPathSeparator -and $Resolved -and $Resolved.FullName -ieq $Installed.FullName) {
         Write-Host "Current session: pixelpatch resolves to the installed executable."
         Write-Host "Next steps:"
         Write-Host "  pixelpatch doctor"
@@ -98,8 +100,8 @@ try {
         Write-Host "  & '$QuotedExe' doctor"
         Write-Host "  & '$QuotedExe' serve --port 7860"
         Write-Host ""
-        if ($Installed.DirectoryName.Contains(";")) {
-            Write-Host "A directory containing ';' cannot be one PATH entry. Use the full path above."
+        if ($HasPathSeparator) {
+            Write-Host "Skipped User PATH: a directory containing ';' cannot be one PATH entry. Use the full path above."
         } else {
             Write-Host "To put this directory first for this session only, then check command precedence:"
             Write-Host "  `$env:Path = '$QuotedDir;' + `$env:Path"
@@ -107,7 +109,7 @@ try {
         }
         if ($NoModifyPath) {
             Write-Host "User PATH was not changed (-NoModifyPath)."
-        } else {
+        } elseif (-not $HasPathSeparator) {
             Write-Host "In a new terminal, check Get-Command pixelpatch. Earlier PATH entries can still take precedence."
         }
     }

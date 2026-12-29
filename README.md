@@ -115,6 +115,8 @@ Get-Command pixelpatch
 
 For a custom `-InstallDir`, use the full-path commands printed by the installer. If an alias or function wins, keep using the full path. Changing PATH only affects executable lookup.
 
+If the absolute installation directory contains a semicolon (`;`), Windows would split it into multiple PATH entries. The installer still installs the executable, skips the User PATH update and prints quoted commands to run it directly. Use those commands even in a new terminal, or choose a directory without a semicolon to use PATH.
+
 ### 2. Run a full local pipeline in 30 seconds
 
 ```sh

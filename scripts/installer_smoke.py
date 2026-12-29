@@ -710,8 +710,6 @@ def check_windows_diagnosis(log, label, expected):
 def windows_resolution(work, originals, baseline, earlier, release):
     """Isolate command precedence in child processes and check every PATH scope."""
     installer = str(ROOT / "install.ps1")
-    target = work / "Pat's new bin $tools & files"
-    binary = target / EXE
     old = earlier / EXE
     old_hash = sha(old.read_bytes())
     probe = work / "resolution.ps1"
@@ -799,19 +797,25 @@ $command = Get-Command pixelpatch -ErrorAction SilentlyContinue
 if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 'Lookup: missing' }
 """)
     system = str(Path(os.environ["SystemRoot"]) / "System32")
-    cases = [("directory", [], None), ("shadowed", [earlier, target], old),
-             ("first", [target, earlier], binary),
-             ("absent", [], None), ("function", [target], None)]
-    # Only the disposable hosted runner may exercise the unflagged installer.
-    if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
-        require_hosted_windows()
-        cases.extend([("semicolon-default", [], None), ("semicolon-explicit", [earlier], old)])
-    exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
-    prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
     for host in ("pwsh", "powershell.exe"):
+        # Each shell needs a fresh junction and its own protected contents.
+        # Never remove an existing reparse point to reset the next fixture.
+        sandbox = work / f"resolution-{host}"
+        sandbox.mkdir()
+        target = sandbox / "Pat's new bin $tools & files"
+        binary = target / EXE
+        cases = [("directory", [], None), ("shadowed", [earlier, target], old),
+                 ("first", [target, earlier], binary),
+                 ("absent", [], None), ("function", [target], None)]
+        # Only the disposable hosted runner may exercise the unflagged installer.
+        if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+            require_hosted_windows()
+            cases.extend([("semicolon-default", [], None), ("semicolon-explicit", [earlier], old)])
+        exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
+        prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
         shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
         if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
-            check_relative_install(shell, work, probe, installer, release)
+            check_relative_install(shell, sandbox, probe, installer, release)
         for label, entries, expected in cases:
             env = os.environ.copy()
             # A runner launched under pwsh can leave Windows PowerShell 5.1
@@ -821,7 +825,7 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
             folder, cwd = target, work
             if label.startswith("semicolon-"):
                 # The relative case has no separator in the argument itself.
-                folder = work / "Pat's tools; $tools & files" / "bin"
+                folder = sandbox / "Pat's tools; $tools & files" / "bin"
                 folder.parent.mkdir(exist_ok=True)
                 if label == "semicolon-default":
                     cwd = folder.parent

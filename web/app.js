@@ -87,6 +87,8 @@
     historyStatusMeta: document.getElementById("historyStatusMeta"),
     historyList: document.getElementById("historyList"),
     fileInput: document.getElementById("fileInput"),
+    editorTextInput: document.getElementById("editorTextInput"),
+    loadEditorTextBtn: document.getElementById("loadEditorTextBtn"),
     recipeFileInput: document.getElementById("recipeFileInput"),
     sampleBtn: document.getElementById("sampleBtn"),
     openFileBtn: document.getElementById("openFileBtn"),
@@ -395,7 +397,8 @@
     const isPack = toast.owner === state.pack?.data;
     let protectedAreas = essential;
     let controls = essential;
-    const isRecipe = toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn;
+    const isRecipe = toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn
+      || toast.trigger === els.loadEditorTextBtn;
     if (isRecipe) {
       // Touch can leave focus elsewhere. Keep both saves clear in History
       // and the toolbar clear when scrolling back to the top.
@@ -1173,6 +1176,12 @@
     els.saveRecipeFileBtn.addEventListener("click", event => saveAppliedRecipe(event.currentTarget));
     els.saveRecipeIdBtn.addEventListener("click", event => saveAppliedRecipe(event.currentTarget));
 
+    els.loadEditorTextBtn.addEventListener("click", () => els.editorTextInput.click());
+    els.editorTextInput.addEventListener("change", event => {
+      const file = event.target.files?.[0];
+      event.target.value = "";
+      if (file) loadEditorText(file);
+    });
     els.loadRecipeFileBtn.addEventListener("click", () => els.recipeFileInput.click());
     els.recipeFileInput.addEventListener("change", (e) => {
       const file = e.target.files?.[0];
@@ -2183,16 +2192,43 @@
     });
   }
 
-  function restoreText(text) {
+  async function loadEditorText(file) {
+    const seq = ++state.importSeq;
+    const revision = state.processSeq;
+    const current = () => seq === state.importSeq && revision === state.processSeq;
+    let text;
+    try {
+      const bytes = await file.arrayBuffer();
+      // Preserve even a leading U+FEFF saved from the editor. Invalid bytes
+      // must not silently become replacement characters on the next save.
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch {
+      if (current()) showToast(message("Could not read this file as UTF-8 text. Try another file."),
+        null, els.loadEditorTextBtn, "UTF-8 read failed. Try another file.");
+      return;
+    }
+    if (!current()) return;
+    // The textarea exposes LF line endings. Reopening the same text should
+    // not add a recovery entry or rewrite a tab draft.
+    if (text.replace(/\r\n?/g, "\n") !== els.recipeJsonArea.value) restoreText(text, true);
+    showToast(message("Text loaded locally. Apply JSON to update the preview."),
+      null, els.loadEditorTextBtn, "Text loaded locally. Not applied.");
+  }
+
+  function restoreText(text, fromFile = false) {
+    // A previous recovery can be the editor baseline without being applied.
+    // Preserve that text too before replacing it with a local file.
+    if (fromFile) state.editorText = JSON.stringify(state.recipe, null, 2);
     saveDraft();
     state.importSeq++;
     // While tracking a tab draft, keep the synced recipe as the baseline so
     // a later recipe change also preserves restored text in numbered drafts.
-    if (!tabDraft.enabled && tabDraft.pending === null) state.editorText = text;
+    if (!fromFile && !tabDraft.enabled && tabDraft.pending === null) state.editorText = text;
     els.recipeJsonArea.value = text;
     saveTabDraft();
     renderEditorDiffers();
     els.recipeJsonArea.focus();
+    if (fromFile) return;
     showToast(state.savedDrafts.length
       ? message("Loaded into the editor. Your edits are saved under Restore draft.")
       : message("Recipe loaded into the editor. Apply it to update the preview."));

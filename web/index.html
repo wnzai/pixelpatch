@@ -92,6 +92,7 @@
 
         <span class="topbar-sep" aria-hidden="true"></span>
         <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" hidden />
+        <input type="file" id="editorTextInput" accept=".txt,text/plain" hidden />
         <input type="file" id="recipeFileInput" accept="application/json,.json" hidden />
         <button type="button" class="btn-ghost" id="sampleBtn" aria-label="Load deterministic studio sample image">Sample</button>
         <button type="button" class="btn-ghost" id="openFileBtn" aria-label="Open local image file">Open</button>
@@ -669,6 +670,7 @@
                 <button type="button" class="btn-ghost btn-sm" id="saveEditorTextBtn">Save editor text (.txt)</button>
               </div>
               <div class="json-actions">
+                <button type="button" class="btn-ghost btn-sm" id="loadEditorTextBtn">Load text (.txt)</button>
                 <button type="button" class="btn-secondary btn-sm" id="applyJsonBtn">Validate &amp; Apply JSON</button>
                 <button type="button" class="btn-ghost btn-sm hidden" id="restoreRecipeBtn">Restore previous recipe</button>
               </div>

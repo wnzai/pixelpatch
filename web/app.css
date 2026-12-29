@@ -2092,6 +2092,7 @@ kbd {
 }
 
 .json-drawer textarea {
+  display: block;
   width: 100%;
   height: 176px;
   font-family: var(--font-mono);
@@ -2128,7 +2129,7 @@ kbd {
 }
 
 .recipe-id {
-  margin-top: 8px;
+  margin-top: 4px;
   font-size: 12px;
   line-height: 1.5;
 }
@@ -2147,6 +2148,10 @@ kbd {
 .recipe-id p {
   color: var(--ink-secondary);
   margin: 0 0 8px;
+}
+
+#loadEditorTextBtn {
+  min-height: 44px;
 }
 
 .json-actions {

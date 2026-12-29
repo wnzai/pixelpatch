@@ -767,9 +767,16 @@ fn lock_directory(
 pub struct Transaction {
     directories: Vec<PathBuf>,
     staging: HashMap<PathBuf, Staging>,
-    reserved: HashMap<PathBuf, PathBuf>,
+    reserved: HashMap<PathBuf, Reservation>,
     ready: Vec<Staged>,
     committed: bool,
+}
+
+struct Reservation {
+    source: PathBuf,
+    // Never publish earlier items after an unsuccessful write. Unused
+    // reservations are normal when a batch skips an undecodable input.
+    attempted: bool,
 }
 
 struct Staged {
@@ -848,8 +855,14 @@ impl OutputPlan {
                 }
                 return Err(PixelPatchError::path_io("reserve", &path, e));
             }
-            tx.reserved.insert(path.clone(), staged);
-            names.insert(file_id(&tx.reserved[&path])?, path);
+            tx.reserved.insert(
+                path.clone(),
+                Reservation {
+                    source: staged,
+                    attempted: false,
+                },
+            );
+            names.insert(file_id(&tx.reserved[&path].source)?, path);
         }
         Ok(tx)
     }
@@ -857,14 +870,35 @@ impl OutputPlan {
 
 impl Transaction {
     pub fn stage(&mut self, path: &Path, bytes: impl AsRef<[u8]>) -> Result<()> {
-        let source = self.reserved.get(path).ok_or_else(|| invalid_name(path))?;
+        self.stage_with(path, |file| Ok(file.write_all(bytes.as_ref())?))
+    }
+
+    /// Write into the already reserved file. Only a completed and synced
+    /// write may acquire a backup and join the publication list.
+    pub(crate) fn stage_with<T>(
+        &mut self,
+        path: &Path,
+        write: impl FnOnce(&mut fs::File) -> Result<T>,
+    ) -> Result<T> {
+        let reservation = self
+            .reserved
+            .get_mut(path)
+            .ok_or_else(|| invalid_name(path))?;
+        reservation.attempted = true;
+        let source = &reservation.source;
         let mut file = fs::OpenOptions::new()
             .write(true)
+            .truncate(true)
             .open(source)
             .map_err(|e| PixelPatchError::path_io("stage", path, e))?;
-        file.write_all(bytes.as_ref())
-            .map_err(|e| PixelPatchError::path_io("write", path, e))?;
-        let backup = if let Some(meta) = metadata(path)? {
+        let value = write(&mut file).map_err(|err| match err {
+            PixelPatchError::Io(cause) => PixelPatchError::path_io("write", path, cause),
+            other => other,
+        })?;
+        file.flush()
+            .map_err(|e| PixelPatchError::path_io("flush", path, e))?;
+        let existing = metadata(path)?;
+        if let Some(meta) = &existing {
             // Windows refuses to remove read-only files, including staged
             // copies and backup links. Fail before creating either.
             #[cfg(windows)]
@@ -877,6 +911,10 @@ impl Transaction {
             }
             file.set_permissions(meta.permissions())
                 .map_err(|e| PixelPatchError::path_io("set permissions for", path, e))?;
+        }
+        file.sync_all()
+            .map_err(|e| PixelPatchError::path_io("flush", path, e))?;
+        let backup = if existing.is_some() {
             let backup = source
                 .parent()
                 .unwrap()
@@ -892,15 +930,19 @@ impl Transaction {
         };
         self.ready.push(Staged {
             destination: path.to_owned(),
-            source: self.reserved.remove(path).unwrap(),
+            source: self.reserved.remove(path).unwrap().source,
             backup,
         });
-        file.sync_all()
-            .map_err(|e| PixelPatchError::path_io("flush", path, e))?;
-        Ok(())
+        Ok(value)
     }
 
     pub fn commit(mut self) -> Result<()> {
+        if let Some((path, _)) = self.reserved.iter().find(|(_, entry)| entry.attempted) {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "incomplete staged write for `{}`",
+                path.display()
+            )));
+        }
         // Mark every parent before the first rename. After a crash, a retry
         // cannot assume a non-idempotent edit is safe in any of these folders.
         for staging in self.staging.values_mut() {
@@ -947,8 +989,8 @@ impl Transaction {
 
 impl Drop for Transaction {
     fn drop(&mut self) {
-        for source in self.reserved.values() {
-            let _ = fs::remove_file(source);
+        for reservation in self.reserved.values() {
+            let _ = fs::remove_file(&reservation.source);
         }
         for item in &self.ready {
             let _ = fs::remove_file(&item.source);
@@ -1046,6 +1088,71 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_sheet_blocks_publication_and_a_shorter_retry_has_no_tail() {
+        let tmp = tempfile::tempdir().unwrap();
+        let photo = tmp.path().join("old.jpg");
+        let fresh = tmp.path().join("new/photo.jpg");
+        let sheet = tmp.path().join("sheet.png");
+        let report = tmp.path().join("report.json");
+        fs::write(&photo, b"original").unwrap();
+        fs::write(&sheet, b"previous sheet").unwrap();
+        fs::write(&report, b"previous report").unwrap();
+        let original = file_id(&sheet).unwrap();
+        for retry in [false, true] {
+            let mut plan = OutputPlan::default();
+            for path in [&photo, &fresh, &report, &sheet] {
+                plan.output(path, "test", true).unwrap();
+            }
+            let mut tx = plan.prepare().unwrap();
+            tx.stage(&photo, b"updated").unwrap();
+            tx.stage(&fresh, b"new").unwrap();
+            tx.stage(&report, b"new report").unwrap();
+            let failure = tx
+                .stage_with(&sheet, |file| {
+                    file.write_all(b"partial PNG data that is longer than the retry")?;
+                    Err::<(), _>(std::io::Error::other("injected sheet failure").into())
+                })
+                .unwrap_err();
+            assert!(failure.to_string().contains(&sheet.display().to_string()));
+            assert!(failure.to_string().contains("injected sheet failure"));
+            assert_eq!(tx.ready.len(), 3);
+            assert!(
+                !tx.reserved[&sheet]
+                    .source
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("old/sheet.png")
+                    .exists()
+            );
+            assert_eq!(fs::read(&sheet).unwrap(), b"previous sheet");
+            if retry {
+                let count = tx
+                    .stage_with(&sheet, |file| {
+                        file.write_all(b"short")?;
+                        Ok(5)
+                    })
+                    .unwrap();
+                assert_eq!(count, 5);
+                tx.commit().unwrap();
+                assert_eq!(fs::read(&sheet).unwrap(), b"short");
+                assert_eq!(fs::read(&photo).unwrap(), b"updated");
+                assert_eq!(fs::read(&report).unwrap(), b"new report");
+                assert_eq!(fs::read(&fresh).unwrap(), b"new");
+                assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 4);
+            } else {
+                assert!(tx.commit().is_err());
+                assert_eq!(file_id(&sheet).unwrap(), original);
+                assert_eq!(fs::read(&photo).unwrap(), b"original");
+                assert_eq!(fs::read(&report).unwrap(), b"previous report");
+                assert_eq!(fs::read(&sheet).unwrap(), b"previous sheet");
+                assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 3);
+            }
+        }
+    }
+
+    #[test]
     fn publish_failure_restores_old_files_and_removes_new_outputs() {
         let tmp = tempfile::tempdir().unwrap();
         let old = tmp.path().join("old.png");
@@ -1058,9 +1165,10 @@ mod tests {
             plan.output(path, "test", true).unwrap();
         }
         let mut tx = plan.prepare().unwrap();
-        for path in [&old, &new, &last] {
-            tx.stage(path, b"replacement").unwrap();
-        }
+        tx.stage_with(&old, |file| Ok(file.write_all(b"replacement")?))
+            .unwrap();
+        tx.stage(&new, b"replacement").unwrap();
+        tx.stage(&last, b"replacement").unwrap();
         // Force the third rename to fail after two successful publications.
         fs::remove_file(&tx.ready[2].source).unwrap();
         assert!(tx.commit().is_err());

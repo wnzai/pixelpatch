@@ -1,0 +1,158 @@
+//! Only open ordinary files. Walk from the supplied directory without
+//! following a link, including one introduced between inspection and open.
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+use super::Status;
+
+pub(super) struct Root {
+    #[cfg(unix)]
+    dir: File,
+    #[cfg(windows)]
+    dir: std::path::PathBuf,
+    #[cfg(windows)]
+    _lock: File,
+}
+
+impl Root {
+    pub(super) fn new(path: &Path) -> io::Result<Self> {
+        // Rebuilding removes a trailing slash that would otherwise cause
+        // symlink_metadata to follow a final directory link.
+        let path = path.components().collect::<std::path::PathBuf>();
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, open};
+            let fd = open(
+                &path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            Ok(Self { dir: fd.into() })
+        }
+        #[cfg(windows)]
+        {
+            let lock = checked_handle(&path, true)?;
+            Ok(Self {
+                dir: path,
+                _lock: lock,
+            })
+        }
+    }
+
+    #[cfg(unix)]
+    fn open_regular(dir: &File, name: &std::ffi::OsStr) -> Result<File, Status> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
+        // Reject devices and FIFOs before opening. Recheck the open descriptor
+        // as well, so a replacement cannot redirect us to a link or block here.
+        let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink != 1 {
+            return Err(Status::UnsafePath);
+        }
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+        let file = File::from(openat(dir, name, flags, Mode::empty()).map_err(io::Error::from)?);
+        let meta = fstat(&file).map_err(io::Error::from)?;
+        if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile
+            || meta.st_nlink != 1
+            || meta.st_ino != stat.st_ino
+            || meta.st_dev != stat.st_dev
+        {
+            return Err(Status::UnsafePath);
+        }
+        Ok(file)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn image(&self, path: &str) -> Result<File, Status> {
+        use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
+        let (parents, leaf) = path.rsplit_once('/').unwrap_or(("", path));
+        let mut parent = None;
+        for name in parents.split('/').filter(|name| !name.is_empty()) {
+            let dir = parent.as_ref().unwrap_or(&self.dir);
+            let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
+            if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+                return Err(Status::UnsafePath);
+            }
+            let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+            parent = Some(File::from(
+                openat(dir, name, flags, Mode::empty()).map_err(io::Error::from)?,
+            ));
+        }
+        Self::open_regular(parent.as_ref().unwrap_or(&self.dir), leaf.as_ref())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn image(&self, path: &str) -> Result<File, Status> {
+        let mut current = self.dir.clone();
+        // Keep each ancestor open without FILE_SHARE_DELETE until the leaf
+        // has been opened, preventing a junction substitution on the walk.
+        let mut ancestors = Vec::new();
+        let mut parts = path.split('/').peekable();
+        while let Some(name) = parts.next() {
+            current.push(name);
+            let directory = parts.peek().is_some();
+            let file = checked_handle(&current, directory)?;
+            if !directory {
+                return Ok(file);
+            }
+            ancestors.push(file);
+        }
+        Err(Status::UnsafePath)
+    }
+}
+
+#[cfg(windows)]
+fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
+    use std::os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetFileInformationByHandle,
+    };
+    let file = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.is_dir() != directory
+        || (!directory && !meta.is_file())
+    {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    if !directory {
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the live File owns the handle and info is writable for the call.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if info.nNumberOfLinks != 1 {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+    }
+    Ok(file)
+}
+
+pub(super) fn report(path: &Path) -> io::Result<File> {
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let dir = Root::new(parent)?;
+    #[cfg(unix)]
+    {
+        Root::open_regular(&dir.dir, name).map_err(|status| match status {
+            Status::Missing => io::ErrorKind::NotFound.into(),
+            Status::UnsafePath => io::ErrorKind::InvalidInput.into(),
+            _ => io::ErrorKind::PermissionDenied.into(),
+        })
+    }
+    #[cfg(windows)]
+    {
+        checked_handle(&dir.dir.join(name), false)
+    }
+}

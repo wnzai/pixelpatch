@@ -1,3 +1,5 @@
+mod verify_delivery;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -44,6 +46,25 @@ enum Commands {
     Apply(ApplyArgs),
     /// Process all supported images in a directory using one deterministic recipe.
     Batch(BatchArgs),
+    /// Check only the listed files offline against a trusted batch delivery report.
+    ///
+    /// Compares encoded bytes in read-only mode. A match does not prove quality,
+    /// recipe or origin. Extra files are ignored. Exit 0 means all entries matched,
+    /// Exit 1 means at least one could not be confirmed. Exit 2 means an invalid
+    /// report or root. Use output_relative_path, never the input id. Linked files,
+    /// special files and path traversal are rejected. Missing evidence and not_written
+    /// cannot pass. Matching kept_unverified files may predate the current recipe.
+    VerifyDelivery {
+        /// Trusted batch --audit-report created with --include-delivery.
+        #[arg(long)]
+        report: PathBuf,
+        /// Received output directory. Use the same directory layout as the sender.
+        #[arg(long)]
+        root: PathBuf,
+        /// Print verification results as JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Export multiple sized variants from one image using a built-in export template.
     ExportPack(ExportPackArgs),
     /// Build a deterministic visual contact sheet PNG from a directory of images.
@@ -506,6 +527,9 @@ async fn run() -> anyhow::Result<()> {
     match cli.command {
         Commands::Apply(args) => cmd_apply(args).await,
         Commands::Batch(args) => cmd_batch(args).await,
+        Commands::VerifyDelivery { report, root, json } => {
+            std::process::exit(verify_delivery::command(&report, &root, json))
+        }
         Commands::ExportPack(args) => cmd_export_pack(args).await,
         Commands::ContactSheet(args) => cmd_contact_sheet(args),
         Commands::Audit(args) => cmd_audit(args),

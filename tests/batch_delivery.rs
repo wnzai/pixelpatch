@@ -85,13 +85,19 @@ fn published(root: &Path, report: &str, extra: &str, code: i32) -> Value {
         .iter()
         .zip(summary["items"].as_array().unwrap())
     {
-        let path = root.join(processing["output"].as_str().unwrap());
+        let actual = root.join(processing["output"].as_str().unwrap());
+        if row["delivery"] == "not_written" {
+            assert_eq!(row.get("output_relative_path"), Some(&Value::Null));
+        } else {
+            let reported = row["output_relative_path"].as_str().unwrap();
+            assert_eq!(root.join("out").join(reported), actual);
+        }
         if row["delivery"] == "not_written" || row["bytes"] == 0 {
             assert_eq!(row.get("sha256"), Some(&Value::Null), "{row}");
         } else {
             assert_eq!(
                 row["sha256"],
-                fingerprint(&fs::read(path).unwrap()),
+                fingerprint(&fs::read(actual).unwrap()),
                 "{row}"
             );
         }
@@ -131,11 +137,25 @@ fn delivery_requires_a_batch_report_and_explains_missing_fields() {
         "quality only",
         "unknown",
         "sha256",
+        "output_relative_path",
+        "input identifier",
+        "output directory",
+        "file kept at the time",
+        "current recipe",
+        "losslessly",
         "trusted report",
         "origin",
         "recipe",
     ] {
         assert!(text.contains(term), "{text}");
+    }
+    let help = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for explanation in [
+        "id is the input identifier. Resolve output_relative_path under the output directory using / between components.",
+        "It is null for not_written or when the path cannot be represented losslessly.",
+        "For kept_unverified, sha256 describes the file kept at the time. A match does not prove origin or agreement with the current recipe",
+    ] {
+        assert!(help.contains(explanation), "{help}");
     }
     let audit = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
         .args(["audit", "--help"])
@@ -157,6 +177,11 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
     );
     assert!(summary["audit"]["items"][0].get("delivery").is_none());
     assert!(summary["audit"]["items"][0].get("sha256").is_none());
+    assert!(
+        summary["audit"]["items"][0]
+            .get("output_relative_path")
+            .is_none()
+    );
     assert!(summary["audit"].get("delivery_counts").is_none());
     let image = fs::read(root.join("out/photo.png")).unwrap();
     fs::remove_file(root.join("out/photo.png")).unwrap();
@@ -172,6 +197,14 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
         let decoded: AuditSummary = serde_json::from_value(summary["audit"].clone()).unwrap();
         assert_eq!(serde_json::to_vec_pretty(&decoded).unwrap(), legacy);
         let mut audit = summary["audit"].clone();
+        assert_eq!(
+            audit["items"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("output_relative_path")
+                .unwrap(),
+            "photo.png"
+        );
         assert_eq!(
             audit["items"][0]
                 .as_object_mut()
@@ -299,7 +332,9 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|item| item.get("delivery").is_none() && item.get("sha256").is_none())
+            .all(|item| item.get("delivery").is_none()
+                && item.get("sha256").is_none()
+                && item.get("output_relative_path").is_none())
     );
     assert_eq!(snapshot(root), before);
 
@@ -335,7 +370,9 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row.get("delivery").is_none() && row.get("sha256").is_none())
+            .all(|row| row.get("delivery").is_none()
+                && row.get("sha256").is_none()
+                && row.get("output_relative_path").is_none())
     );
     assert_eq!(snapshot(root), before);
     fs::remove_file(root.join("out/a.png")).unwrap();
@@ -369,7 +406,9 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|item| item.get("delivery").is_none() && item.get("sha256").is_none())
+            .all(|item| item.get("delivery").is_none()
+                && item.get("sha256").is_none()
+                && item.get("output_relative_path").is_none())
     );
     assert_eq!(snapshot(root), before);
 }
@@ -497,6 +536,11 @@ fn delivery_hashes_encoded_jpeg_and_the_unrelated_existing_output() {
     );
     let diagnostic: Value = serde_json::from_slice(&mismatch.stdout).unwrap();
     assert!(diagnostic["audit"]["items"][0].get("sha256").is_none());
+    assert!(
+        diagnostic["audit"]["items"][0]
+            .get("output_relative_path")
+            .is_none()
+    );
     assert_eq!(snapshot(root), before);
 }
 
@@ -525,4 +569,131 @@ fn kept_digest_depends_on_output_decode_even_when_the_source_is_broken() {
     let mut after = snapshot(root);
     after.remove(Path::new("existing.json"));
     assert_eq!(before, after);
+}
+
+#[test]
+fn delivery_paths_locate_converted_outputs_beside_stale_pngs() {
+    for (format, ext, absolute) in [("jpeg", "jpg", true), ("webp", "webp", false)] {
+        let dir = album(&["a/photo.png", "b/photo.png", "多 层/子 #1/photo.png"]);
+        let root = dir.path();
+        let dest = root.join("private output");
+        fs::write(
+            root.join("src/b/photo.png"),
+            generate_sample_png_bytes(104, 72).unwrap(),
+        )
+        .unwrap();
+        let output_root = if absolute {
+            dest.as_path()
+        } else {
+            Path::new("./private output")
+        };
+        for folder in ["a", "b", "多 层/子 #1"] {
+            let png = Path::new(folder).join("photo.png");
+            fs::create_dir_all(dest.join(folder)).unwrap();
+            fs::copy(root.join("src").join(&png), dest.join(&png)).unwrap();
+        }
+        for (report, mode, expected) in [
+            ("new.json", None, "written"),
+            ("kept.json", None, "kept_unverified"),
+            ("verified.json", Some("--verify-existing"), "verified"),
+        ] {
+            let mut run = Command::new(env!("CARGO_BIN_EXE_pixelpatch"));
+            run.current_dir(root)
+                .args(["batch", "-i", "src", "-o"])
+                .arg(output_root)
+                .args([
+                    "--recursive",
+                    "--grayscale",
+                    "--format",
+                    format,
+                    "--include-delivery",
+                    "--json",
+                    "--audit-report",
+                    report,
+                ]);
+            if let Some(flag) = mode {
+                run.arg(flag);
+            }
+            let output = run.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let audit: Value =
+                serde_json::from_slice(&fs::read(root.join(report)).unwrap()).unwrap();
+            let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(summary["audit"], audit);
+            let rows = audit["items"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            for (row, folder) in rows.iter().zip(["a", "b", "多 层/子 #1"]) {
+                assert_eq!(
+                    row["id"].as_str().unwrap().replace('\\', "/"),
+                    format!("{folder}/photo.png")
+                );
+                assert_eq!(row["filename"], format!("photo.{ext}"));
+                assert_eq!(row["delivery"], expected);
+                let relative = row["output_relative_path"].as_str().unwrap();
+                assert_eq!(relative, format!("{folder}/photo.{ext}"));
+                let actual = fs::read(dest.join(relative)).unwrap();
+                let stale = fs::read(dest.join(folder).join("photo.png")).unwrap();
+                assert_eq!(row["sha256"], fingerprint(&actual));
+                assert_ne!(row["sha256"], fingerprint(&stale));
+                assert_eq!(
+                    stale,
+                    fs::read(root.join("src").join(folder).join("photo.png")).unwrap()
+                );
+            }
+            assert_ne!(rows[0]["sha256"], rows[1]["sha256"]);
+            assert!(!audit.to_string().contains("private output"));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn delivery_paths_preserve_literal_backslashes() {
+    let dir = album(&[r"a\b/照 片.png", "a/b/照 片.png"]);
+    let root = dir.path();
+    let result = batch(
+        root,
+        "--include-delivery --audit-report paths.json --json",
+        0,
+    );
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let audit: Value = serde_json::from_slice(&fs::read(root.join("paths.json")).unwrap()).unwrap();
+    assert_eq!(summary["audit"], audit);
+    let rows = audit["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["output_relative_path"], "a/b/照 片.png");
+    assert_eq!(rows[1]["output_relative_path"], r"a\b/照 片.png");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn delivery_does_not_guess_non_utf8_output_paths() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = album(&["a/b/照 片.png"]);
+    let root = dir.path();
+    let invalid = std::ffi::OsStr::from_bytes(b"bad-\xff.png");
+    fs::copy(
+        root.join("src/a/b/照 片.png"),
+        root.join("src").join(invalid),
+    )
+    .unwrap();
+    let result = batch(
+        root,
+        "--include-delivery --audit-report paths.json --json",
+        0,
+    );
+    let summary: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let audit: Value = serde_json::from_slice(&fs::read(root.join("paths.json")).unwrap()).unwrap();
+    assert_eq!(summary["audit"], audit);
+    let rows = audit["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1].get("output_relative_path"), Some(&Value::Null));
+    assert_eq!(
+        rows[1]["sha256"],
+        fingerprint(&fs::read(root.join("out").join(invalid)).unwrap())
+    );
 }

@@ -10,7 +10,7 @@ use crate::audit::{
     AuditPolicy, AuditSummary, FailOnThreshold, audit_decoded_bytes, audit_existing_source,
     audit_failed_item, audit_processed_item_with_bytes, summarize_audit,
 };
-use crate::contact_sheet::{ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES};
+use crate::contact_sheet::{BatchSheet, MAX_CONTACT_SHEET_TILES};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes_with_step};
@@ -482,10 +482,7 @@ pub fn run_batch_observing_errors(
     let mut total_after = 0usize;
     let mut sheet = if options.contact_sheet.is_some() {
         let capacity = files.len().min(MAX_CONTACT_SHEET_TILES);
-        Some(ContactSheetBuilder::new(
-            &ContactSheetOptions::for_batch(capacity),
-            capacity,
-        )?)
+        Some(BatchSheet::new(capacity)?)
     } else {
         None
     };
@@ -560,7 +557,7 @@ pub fn run_batch_observing_errors(
             }
             if let Some(builder) = &mut sheet {
                 sheet_candidates += 1;
-                builder.add_image(&img);
+                builder.add_image(&img)?;
             }
             let mut audit = audit_decoded_bytes(
                 rel_display,
@@ -634,7 +631,7 @@ pub fn run_batch_observing_errors(
                 ));
                 if let Some(builder) = &mut sheet {
                     sheet_candidates += 1;
-                    builder.add_image(&processed.image);
+                    builder.add_image(&processed.image)?;
                 }
                 items.push(BatchItemResult {
                     verification_status: None,
@@ -744,11 +741,11 @@ pub fn run_batch_observing_errors(
         if let (Some(sheet_path), Some(builder)) = (&options.contact_sheet, sheet)
             && sheet_candidates > 0
         {
-            let sheet = builder.finish()?;
-            tx.stage(sheet_path, &sheet.encoded_png)?;
+            let (png, tiles) = builder.finish()?;
+            tx.stage(sheet_path, &png)?;
             contact_sheet_written = Some(sheet_path.display().to_string());
-            contact_sheet_tiles = Some(sheet.tiles);
-            let omitted = sheet_candidates.saturating_sub(sheet.tiles);
+            contact_sheet_tiles = Some(tiles);
+            let omitted = sheet_candidates.saturating_sub(tiles);
             if omitted > 0 {
                 contact_sheet_omitted = Some(omitted);
             }

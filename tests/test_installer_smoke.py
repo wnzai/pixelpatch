@@ -1,6 +1,8 @@
 """Exercise the POSIX installer and smoke assertions with isolated local fixtures."""
 import contextlib
 import io
+import json
+from unittest.mock import patch
 import hashlib
 import os
 from pathlib import Path
@@ -10,6 +12,131 @@ import tempfile
 import unittest
 
 from scripts import installer_smoke as smoke
+
+
+class DeliveryUpgradeChecks(unittest.TestCase):
+    def test_release_inputs_are_paired_and_strict(self):
+        for tag, commit in [("v0.6.0", ""), ("", "a" * 40), ("v0.5.1", "a" * 40),
+                            ("v0.6.0-rc1", "a" * 40), ("v0.6.0\n", "a" * 40),
+                            ("v0.6.0", "abc123"), ("v0.6.0", "g" * 40)]:
+            with self.subTest(tag=tag, commit=commit), patch.dict(os.environ,
+                    PIXELPATCH_EXPECTED_TAG=tag, PIXELPATCH_EXPECTED_COMMIT=commit):
+                with self.assertRaises(RuntimeError):
+                    smoke.release_expectations()
+
+    def test_pinned_upgrade_rejects_stale_and_wrong_latest_before_install(self):
+        for latest in ("v0.5.1", "v0.6.1"):
+            with self.subTest(latest=latest), patch.dict(os.environ,
+                    PIXELPATCH_EXPECTED_TAG="v0.6.0", PIXELPATCH_EXPECTED_COMMIT="a" * 40), \
+                    patch.object(smoke, "latest_tag", return_value=latest), \
+                    patch.object(smoke, "install") as install:
+                with self.assertRaisesRegex(RuntimeError, "Public latest"):
+                    smoke.latest_upgrade(Path("."), Path("bin"), {})
+                install.assert_not_called()
+
+    def test_same_public_latest_explicitly_skips(self):
+        with patch.object(smoke, "latest_tag", return_value="v0.5.1"), \
+                patch.object(smoke, "install") as install, contextlib.redirect_stdout(io.StringIO()) as log:
+            smoke.latest_upgrade(Path("."), Path("bin"), {})
+            install.assert_not_called()
+            self.assertIn("SKIP in-place delivery upgrade", log.getvalue())
+
+    def test_default_windows_install_omits_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            (work / smoke.EXE).write_bytes(b"exe")
+            expected = (work / "archive", "digest", smoke.sha(b"exe"))
+            with patch.object(smoke, "WINDOWS", True), \
+                    patch.object(smoke, "run", return_value="SHA-256 verified: digest") as run:
+                smoke.install(None, work, work, expected)
+                args = run.call_args.args[0]
+                self.assertNotIn("-Version", args)
+                self.assertIn("-NoModifyPath", args)
+                self.assertIn(work.as_posix(), [Path(arg).as_posix() for arg in args])
+
+    def test_report_faults(self):
+        outputs = {"a.png": "a" * 64, "b.png": "b" * 64}
+        for fault in ("none", "duplicate", "hash", "delivery", "count", "rewrite", "json"):
+            with self.subTest(fault=fault):
+                report = {"delivery_counts": dict(verified=2, written=0, kept_unverified=0, not_written=0),
+                          "items": [dict(output_relative_path=k, delivery="verified", sha256=v)
+                                    for k, v in outputs.items()]}
+                result = dict(total_files=2, succeeded=0, skipped=2, failed=0, audit=report)
+                row = report["items"][0]
+                if fault == "duplicate":
+                    row["output_relative_path"] = "b.png"
+                elif fault == "hash":
+                    row["sha256"] = outputs["b.png"]
+                elif fault == "delivery":
+                    row["delivery"] = "kept_unverified"
+                elif fault == "count":
+                    report["delivery_counts"]["verified"] = 1
+                elif fault == "rewrite":
+                    result.update(succeeded=1, skipped=1)
+                elif fault == "json":
+                    result["audit"] = {}
+                else:
+                    smoke.check_delivery(report, result, outputs)
+                    continue
+                with self.assertRaises(RuntimeError):
+                    smoke.check_delivery(report, result, outputs)
+
+    def test_in_place_upgrade_and_attachment_faults(self):
+        for fault in ("none", "prior.png", "prior.json", "saved.json", "published/a.png",
+                      "missing capability", "verification failure", "wrong version", "wrong commit", "absent commit"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory)
+                dest = work / "delivery bin"
+                for name in ("saved.json", "a.png"):
+                    (work / name).write_bytes(b"old")
+                digest = smoke.sha(b"old")
+                installs = []
+
+                def install(tag, destination, cwd, expected):
+                    installs.append((tag, destination))
+                    if tag is None and (work / fault).is_file():
+                        (work / fault).write_bytes(b"changed")
+                    return {}
+
+                def run(args, env, cwd):
+                    if args[1] == "version":
+                        return json.dumps(dict(version="0.6.1" if fault == "wrong version" else "0.6.0",
+                                               build_commit={"wrong commit": "b" * 40,
+                                                             "absent commit": None}.get(fault, "a" * 40),
+                                               capabilities=[] if fault == "missing capability"
+                                               else ["batch --include-delivery", "verify-delivery",
+                                                     "verify-delivery --issues-only"]))
+                    if args[1] == "verify-delivery":
+                        self.assertIn("--issues-only", args)
+                        if fault == "verification failure":
+                            raise RuntimeError("different")
+                        return "matched"
+                    if "--verify-existing" not in args:
+                        (work / "published").mkdir()
+                        for name in ("published/a.png", "prior.json", "prior.png"):
+                            (work / name).write_bytes(b"old")
+                        return json.dumps(dict(succeeded=1, failed=0))
+                    self.assertIn("--include-delivery", args)
+                    report = dict(delivery_counts=dict(verified=1, written=0, kept_unverified=0, not_written=0),
+                                  items=[dict(output_relative_path="a.png", delivery="verified", sha256=digest)])
+                    (work / "delivery.json").write_text(json.dumps(report))
+                    return json.dumps(dict(total_files=1, skipped=1, succeeded=0, failed=0, audit=report))
+
+                with patch.dict(os.environ, PIXELPATCH_EXPECTED_TAG="v0.6.0",
+                                PIXELPATCH_EXPECTED_COMMIT="a" * 40), \
+                        patch.object(smoke, "latest_tag", return_value="v0.6.0"), \
+                        patch.object(smoke, "install", install), patch.object(smoke, "reference"), \
+                        patch.object(smoke, "check_cli"), patch.object(smoke, "run", run), \
+                        patch.object(smoke, "process_images", return_value={"a.png": digest}), \
+                        contextlib.redirect_stdout(io.StringIO()) as log:
+                    if fault == "none":
+                        smoke.latest_upgrade(work, dest, {"a.png": digest})
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            smoke.latest_upgrade(work, dest, {"a.png": digest})
+                    self.assertEqual("PASS public in-place upgrade" in log.getvalue(), fault == "none")
+                    self.assertIn("build_commit=", log.getvalue())
+                    self.assertEqual(installs, [("v0.5.1", dest), (None, dest)])
 
 
 class RestrictedLogChecks(unittest.TestCase):

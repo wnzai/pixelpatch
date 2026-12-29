@@ -527,6 +527,16 @@ section[id], main[id] {
   overflow-wrap: anywhere;
 }
 
+.install-note.hero-after {
+  margin-top: 12px;
+}
+
+.install-note a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 .preview-link {
   display: inline-block;
   text-decoration: underline;

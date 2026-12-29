@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PixelPatch — Local image repair CLI and browser studio</title>
-  <meta name="description" content="Repair images locally with PixelPatch. Review offline recipes, compress to a size limit, export multiple sizes and audit files from the CLI or browser." />
+  <meta name="description" content="Repair images locally with PixelPatch. Review offline recipes, compress each image to a KB budget (1 KB = 1,024 bytes), export multi-size packs and ZIPs, audit files, and verify batch deliveries offline." />
   <link rel="canonical" href="https://wnzai.github.io/pixelpatch/" />
   <link rel="alternate" hreflang="en" href="https://wnzai.github.io/pixelpatch/" />
   <link rel="alternate" hreflang="zh-CN" href="https://wnzai.github.io/pixelpatch/?lang=zh" />
@@ -16,17 +16,17 @@
   <meta property="og:locale:alternate" content="zh_CN" />
   <meta property="og:site_name" content="PixelPatch" />
   <meta property="og:title" content="PixelPatch — Local image repair CLI and browser studio" />
-  <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-rotate, non-destructive history, export packs, quality audit gates, and zero pixel uploads." />
+  <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-rotate, non-destructive history, export packs, quality audit gates, offline delivery verification, and no external image uploads." />
   <meta property="og:url" content="https://wnzai.github.io/pixelpatch/" />
   <meta property="og:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="PixelPatch v0.5.1 studio showing a split comparison, a recipe suggestion and undo history." />
+  <meta property="og:image:alt" content="PixelPatch v0.6.0 studio showing a split comparison, a recipe suggestion and undo history." />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PixelPatch — Local image repair CLI and browser studio" />
-  <meta name="twitter:description" content="6.06 MiB local build on macOS arm64. Zero image uploads. Reproducible JSON recipes. Target-KB compression, export packs, quality audit gates &amp; contact sheets." />
+  <meta name="twitter:description" content="6.49 MiB local build on macOS arm64. No external image uploads. Reproducible JSON recipes. Target-KB compression, export packs, quality audit gates &amp; offline delivery verification." />
   <meta name="twitter:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
-  <meta name="twitter:image:alt" content="PixelPatch v0.5.1 studio showing a split comparison, a recipe suggestion and undo history." />
+  <meta name="twitter:image:alt" content="PixelPatch v0.6.0 studio showing a split comparison, a recipe suggestion and undo history." />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32x32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png" />
@@ -41,13 +41,13 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "PixelPatch",
-    "softwareVersion": "v0.5.1",
+    "softwareVersion": "v0.6.0",
     "applicationCategory": "MultimediaApplication",
     "operatingSystem": "macOS, Linux, Windows",
     "url": "https://wnzai.github.io/pixelpatch/",
-    "downloadUrl": "https://github.com/wnzai/pixelpatch/releases/tag/v0.5.1",
+    "downloadUrl": "https://github.com/wnzai/pixelpatch/releases/tag/v0.6.0",
     "license": "https://github.com/wnzai/pixelpatch/blob/main/LICENSE-MIT",
-    "description": "Local-first deterministic Rust image repair CLI and zero-upload browser studio with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-orientation, export packs, and quality audit gates.",
+    "description": "Local-first deterministic Rust image repair CLI and loopback browser studio with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-orientation, export packs, quality audit gates, and offline delivery verification.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -71,7 +71,7 @@
           <rect x="17" y="17" width="9" height="9" rx="2" fill="var(--brand-fg)" />
         </svg>
         <span class="brand-text">PixelPatch</span>
-        <span class="version-tag">v0.5.1</span>
+        <span class="version-tag">v0.6.0</span>
         <span class="sr-only" data-i18n="nav.home"> home</span>
       </a>
 
@@ -148,11 +148,11 @@
           <div class="hero-copy">
             <div class="eyebrow">
               <span class="dot" aria-hidden="true"></span>
-              <span class="eyebrow-text" data-i18n="hero.eyebrow">PURE RUST · ZERO PIXEL UPLOADS</span>
+              <span class="eyebrow-text" data-i18n="hero.eyebrow">PURE RUST · LOCAL PIXEL PROCESSING</span>
             </div>
             <h1 data-i18n="hero.title">AI suggests.<br />Rust applies.</h1>
             <p class="lead" data-i18n="hero.lead">
-              Repair product photos, clean up scans and crop portraits. Paste or drop an image, review a recipe in English or Chinese and export it within a size limit. PixelPatch processes every pixel locally.
+              Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, compress each image to a KB budget, export complete ZIPs, and verify received batches offline. Pixels are processed on your machine.
             </p>
 
             <div class="hero-install" id="install">
@@ -168,45 +168,38 @@
               <p class="install-note" id="installNote">
                 Detects macOS (arm64/x86_64) or Linux (x86_64), verifies SHA-256, and installs to ~/.local/bin. Prebuilt community binaries are unsigned.
               </p>
-              <p class="install-note" data-i18n="hero.preview">
-                These commands install a release. The fixed preview includes complete batch ZIPs, complete export-pack ZIPs, offline local suggestions, pre-publication guards and tab drafts; the release does not.
-              </p>
-              <a class="install-note preview-link" id="heroPreviewLink" href="https://github.com/wnzai/pixelpatch/blob/main/README.md#try-fixed-preview-features" target="_blank" rel="noopener" data-i18n="hero.previewLink">Open the fixed preview guide</a>
-              <p class="install-note" id="upgradeNote" data-i18n="hero.upgrade">
-                <strong>Upgrading:</strong> Close PixelPatch and rerun the installer. For Cargo, append <code>--force</code>. Saved <code>version: 1</code> recipes still work.
-              </p>
-              <p class="install-note" id="firstRunNote" data-i18n="hero.firstRun">
-                <strong>First run:</strong> run <code>pixelpatch doctor</code> or <code>pixelpatch serve</code> (if <code>pixelpatch</code> is not found, add <code>~/.local/bin</code> to <code>PATH</code> as printed by the installer).
-              </p>
             </div>
 
             <div class="hero-links">
-              <a class="btn-solid btn-lg cta-primary" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.5.1" target="_blank" rel="noopener" data-i18n="hero.download">Download v0.5.1</a>
+              <a class="btn-solid btn-lg cta-primary" href="https://github.com/wnzai/pixelpatch/releases/tag/v0.6.0" target="_blank" rel="noopener" data-i18n="hero.download">Download v0.6.0</a>
               <a class="btn-outline btn-lg cta-secondary" href="#compare" data-i18n="hero.tryCompare">Inspect Outputs</a>
               <a class="btn-outline btn-lg cta-secondary" id="heroDocsLink" href="https://github.com/wnzai/pixelpatch/blob/main/README.md" target="_blank" rel="noopener" data-i18n="hero.docs">Docs</a>
             </div>
+            <p class="install-note hero-after" id="upgradeNote" data-i18n="hero.upgrade">
+              Upgrading? Rerun the installer, then check <code>pixelpatch doctor</code>. <a id="heroUpgradeLink" href="https://github.com/wnzai/pixelpatch/blob/main/README.md#1-install">Upgrade notes</a>
+            </p>
           </div>
 
           <aside class="hero-spec" aria-label="Measured highlights">
             <div class="spec-row">
               <span class="spec-k" data-i18n="spec.binaryK">macOS arm64 local build</span>
-              <strong class="spec-v">6.06 MiB</strong>
+              <strong class="spec-v">6.49 MiB</strong>
               <span class="spec-d" data-i18n="spec.binaryD">CLI + embedded Studio + audit engine</span>
             </div>
             <div class="spec-row">
               <span class="spec-k" data-i18n="spec.speedK">1080p · local build</span>
-              <strong class="spec-v">148.23 ms</strong>
-              <span class="spec-d" data-i18n="spec.speedD">marketplace-square · 57.2 MiB RSS</span>
+              <strong class="spec-v">138.24 ms</strong>
+              <span class="spec-d" data-i18n="spec.speedD">marketplace-square · 57.3 MiB RSS</span>
             </div>
             <div class="spec-row">
               <span class="spec-k" data-i18n="spec.auditK">Audit · local build</span>
-              <strong class="spec-v">11.40 ms</strong>
+              <strong class="spec-v">9.26 ms</strong>
               <span class="spec-d" data-i18n="spec.auditD">3 files · read-only quality checks</span>
             </div>
             <div class="spec-row">
-              <span class="spec-k" data-i18n="spec.privacyK">Pixel uploads</span>
+              <span class="spec-k" data-i18n="spec.privacyK">External image uploads</span>
               <strong class="spec-v">0 bytes</strong>
-              <span class="spec-d" data-i18n="spec.privacyD">127.0.0.1 memory · EXIF auto-rotated &amp; stripped</span>
+              <span class="spec-d" data-i18n="spec.privacyD">Default 127.0.0.1 binding · EXIF auto-rotated &amp; stripped</span>
             </div>
           </aside>
         </div>
@@ -237,12 +230,12 @@
               loading="eager"
               fetchpriority="high"
               decoding="async"
-              alt="Real PixelPatch v0.5.1 studio workflow: paste via Cmd+V, type Chinese intent to dehaze and create a white-padded square without cropping, review suggestion, apply in Rust, and export"
+              alt="Real PixelPatch v0.6.0 studio workflow: paste via Cmd+V, type Chinese intent to dehaze and create a white-padded square without cropping, review suggestion, apply in Rust, and export"
             />
             <script>(function(){try{if(document.documentElement.getAttribute("data-theme")==="dark"){document.getElementById("heroShotImg").src="assets/studio-demo-dark.webp";}}catch(e){}})();</script>
           </div>
           <figcaption class="frame-caption" id="heroShotCaption">
-            Real recording of <code>pixelpatch serve</code> (v0.5.1): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.
+            Real recording of <code>pixelpatch serve</code> (v0.6.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.
           </figcaption>
         </figure>
       </div>
@@ -290,28 +283,28 @@
               <button type="button" class="preset-card active" data-compare="marketplace-square" aria-pressed="true">
                 <div class="preset-card-top">
                   <code>marketplace-square</code>
-                  <span class="preset-ms">67.7 ms</span>
+                  <span class="preset-ms">62.4 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.mktDesc">1080×1080 white padded catalog square without cropping product edges</span>
               </button>
               <button type="button" class="preset-card" data-compare="clean-product" aria-pressed="false">
                 <div class="preset-card-top">
                   <code>clean-product</code>
-                  <span class="preset-ms">61.5 ms</span>
+                  <span class="preset-ms">57.7 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.cleanDesc">Auto-level, +0.16 EV lift, crisp micro-contrast &amp; unsharp mask</span>
               </button>
               <button type="button" class="preset-card" data-compare="document-scan" aria-pressed="false">
                 <div class="preset-card-top">
                   <code>document-scan</code>
-                  <span class="preset-ms">56.3 ms</span>
+                  <span class="preset-ms">52.6 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.docDesc">High-legibility monochrome scan cleanup for dim paper photos</span>
               </button>
               <button type="button" class="preset-card" data-compare="social-avatar" aria-pressed="false">
                 <div class="preset-card-top">
                   <code>social-avatar</code>
-                  <span class="preset-ms">24.7 ms</span>
+                  <span class="preset-ms">21.0 ms</span>
                 </div>
                 <span class="preset-desc" data-i18n="preset.avatarDesc">1:1 center-crop &amp; Lanczos3 512px resize with tonal polish</span>
               </button>
@@ -329,7 +322,7 @@
                 </div>
                 <div>
                   <span class="tel-k" data-i18n="compare.time">Rust time</span>
-                  <strong class="tel-v" id="compareTime">67.7 ms</strong>
+                  <strong class="tel-v" id="compareTime">62.4 ms</strong>
                 </div>
               </div>
               <div class="tel-cmd">
@@ -347,40 +340,40 @@
       <div class="container">
         <div class="section-head-split">
           <div>
-            <span class="kicker" data-i18n="devices.kicker">EMBEDDED ZERO-UPLOAD STUDIO</span>
+            <span class="kicker" data-i18n="devices.kicker">EMBEDDED LOOPBACK STUDIO</span>
             <h2 data-i18n="devices.title">The local studio on desktop and mobile</h2>
           </div>
-          <p class="section-sub" data-i18n="devices.sub">Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch between English and Chinese without losing the preview or history. If a crop fails on a new image, restore the previous recipe in History. Numbered drafts keep unfinished JSON until you reload or close the page.</p>
+          <p class="section-sub" data-i18n="devices.sub">Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch EN/中文 without losing preview or history. Download complete batch or export-pack ZIPs (fixed 64 MiB cap including file names and ZIP headers, separate from per-image KB budgets), filter <strong>Not generated</strong> items, enable opt-in tab drafts with <code>.txt</code> load/save, export recipe IDs, or inspect files with positioned audit JSON and extension-mismatch warnings.</p>
         </div>
 
         <div class="device-mac-row">
           <div class="device-card">
             <div class="device-card-head">
               <span class="device-label" data-i18n="devices.macLight">macOS Desktop · Light Studio (1440px)</span>
-              <span class="mono-muted">v0.5.1</span>
+              <span class="mono-muted">v0.6.0</span>
             </div>
-            <img src="assets/mac-studio-light.png" width="1536" height="1020" alt="PixelPatch v0.5.1 light desktop studio inside a macOS window frame" loading="lazy" decoding="async" />
+            <img src="assets/mac-studio-light.png" width="1536" height="1020" alt="PixelPatch v0.6.0 light desktop studio inside a macOS window frame" loading="lazy" decoding="async" />
           </div>
           <div class="device-card">
             <div class="device-card-head">
               <span class="device-label" data-i18n="devices.macDark">macOS Desktop · Obsidian Dark (1440px)</span>
               <span class="mono-muted">?theme=dark</span>
             </div>
-            <img src="assets/mac-studio-dark.png" width="1536" height="1020" alt="PixelPatch v0.5.1 obsidian dark desktop studio inside a macOS window frame" loading="lazy" decoding="async" />
+            <img src="assets/mac-studio-dark.png" width="1536" height="1020" alt="PixelPatch v0.6.0 obsidian dark desktop studio inside a macOS window frame" loading="lazy" decoding="async" />
           </div>
         </div>
 
         <div class="device-phones-row">
           <figure class="phone-card">
-            <img src="assets/iphone-compare.png" width="940" height="1920" alt="PixelPatch v0.5.1 390px mobile studio showing before and after split comparison inside an iPhone frame" loading="lazy" decoding="async" />
+            <img src="assets/iphone-compare.png" width="940" height="1920" alt="PixelPatch v0.6.0 390px mobile studio showing before and after split comparison inside an iPhone frame" loading="lazy" decoding="async" />
             <figcaption data-i18n="devices.phoneCompare">390px Mobile · Split Compare &amp; Telemetry</figcaption>
           </figure>
           <figure class="phone-card">
-            <img src="assets/iphone-xhs-targetkb.png" width="940" height="1920" alt="PixelPatch v0.5.1 390px mobile studio showing a 1080×1440 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB cap inside an iPhone frame" loading="lazy" decoding="async" />
+            <img src="assets/iphone-xhs-targetkb.png" width="940" height="1920" alt="PixelPatch v0.6.0 390px mobile studio showing a 1080×1440 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB cap inside an iPhone frame" loading="lazy" decoding="async" />
             <figcaption data-i18n="devices.phoneXhs">3:4 · 1080×1440 · 407.4 KB (-66.2%)</figcaption>
           </figure>
           <figure class="phone-card">
-            <img src="assets/iphone-export.png" width="940" height="1920" alt="PixelPatch v0.5.1 390px mobile studio dark mode showing export pack contact sheet and quality audit cards inside an iPhone frame" loading="lazy" decoding="async" />
+            <img src="assets/iphone-export.png" width="940" height="1920" alt="PixelPatch v0.6.0 390px mobile studio dark mode showing export pack contact sheet and quality audit cards inside an iPhone frame" loading="lazy" decoding="async" />
             <figcaption data-i18n="devices.phoneExport">390px Mobile · Export Pack &amp; Audit Gate</figcaption>
           </figure>
         </div>
@@ -393,8 +386,8 @@
         <div class="section-head">
           <span class="kicker" data-i18n="pipeline.kicker">TRANSPARENT CONTRACT</span>
           <h2 data-i18n="pipeline.title">Review the recipe before applying it</h2>
-          <p class="section-sub" data-i18n="pipeline.sub">Pass text directly to <code>suggest</code> or use <code>--prompt</code>. For <code>apply</code>, <code>batch</code> and <code>export-pack</code>, pass text with <code>--prompt</code>. Xiaohongshu 3:4 defaults to 1080×1440 and Douyin 9:16 to 1080×1920. Explicit dimensions take priority.</p>
-          <p class="section-sub" data-i18n="devices.xhsSample">The 1200×800 <code>pixelpatch sample</code> image yields a 1080×1440 JPEG (76,711 bytes) with the 500 KB Xiaohongshu prompt. Studio and CLI outputs match byte for byte.</p>
+          <p class="section-sub" data-i18n="pipeline.sub">Pass text directly to <code>suggest</code> or use <code>--prompt</code>, and add <code>--local-only</code> to ignore <code>PIXELPATCH_AI_*</code> for one call. For <code>apply</code>, <code>batch</code> and <code>export-pack</code>, pass text with <code>--prompt</code>. Xiaohongshu 3:4 defaults to 1080×1440 and Douyin 9:16 to 1080×1920. Explicit dimensions take priority.</p>
+          <p class="section-sub" data-i18n="devices.xhsSample">Running the Xiaohongshu 3:4 &lt;=500 KB prompt in Studio and CLI produces byte-identical 1080×1440 JPEGs (407.4 KB / -66.2% on the 1200×800 product shot; 76,711 bytes on <code>pixelpatch sample</code>).</p>
         </div>
 
         <div lang="zh-CN" class="intent-pills" role="group" aria-label="Sample repair intents">
@@ -439,7 +432,7 @@
         <div class="section-head">
           <span class="kicker" data-i18n="bench.kicker">MEASURED PERFORMANCE</span>
           <h2 id="benchTitle" data-i18n="bench.title">1080p processing on Apple Silicon</h2>
-          <p class="section-sub" data-i18n="bench.sub">Local v0.5.1 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.100.1, 6,358,800 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.</p>
+          <p class="section-sub" data-i18n="bench.sub">Local v0.6.0 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.101.0, 6,807,312 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.</p>
         </div>
 
         <div class="table-wrap" tabindex="0" role="region" aria-labelledby="benchTitle">
@@ -458,50 +451,50 @@
                 <td class="cell-workload" data-col="workload"><code>clean-product</code></td>
                 <td data-col="io">760×500 → 760×500 PNG</td>
                 <td data-col="size">128.0 KB → 144.6 KB</td>
-                <td class="cell-time" data-col="time"><strong>43.82 ms</strong><br />24.63 ms</td>
+                <td class="cell-time" data-col="time"><strong>43.99 ms</strong><br />22.60 ms</td>
                 <td data-col="mem">11.6 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>clean-product</code></td>
                 <td data-col="io">1920×1080 → 1920×1080 PNG</td>
                 <td data-col="size">401.1 KB → 433.0 KB</td>
-                <td class="cell-time" data-col="time"><strong>153.08 ms</strong><br />132.55 ms</td>
-                <td data-col="mem">37.5 MiB</td>
+                <td class="cell-time" data-col="time"><strong>138.03 ms</strong><br />118.01 ms</td>
+                <td data-col="mem">37.6 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>marketplace-square</code></td>
                 <td data-col="io" data-i18n="bench.ioMkt">1920×1080 → 1080×1080 white PNG</td>
                 <td data-col="size">401.1 KB → 202.0 KB (-49.6%)</td>
-                <td class="cell-time" data-col="time"><strong>148.23 ms</strong><br />127.93 ms</td>
-                <td data-col="mem">57.2 MiB</td>
+                <td class="cell-time" data-col="time"><strong>138.24 ms</strong><br />117.43 ms</td>
+                <td data-col="mem">57.3 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>document-scan</code></td>
                 <td data-col="io" data-i18n="bench.ioDoc">1920×1080 → 1920×1080 mono PNG</td>
                 <td data-col="size">401.1 KB → 414.2 KB</td>
-                <td class="cell-time" data-col="time"><strong>141.22 ms</strong><br />120.07 ms</td>
-                <td data-col="mem">37.4 MiB</td>
+                <td class="cell-time" data-col="time"><strong>147.84 ms</strong><br />116.33 ms</td>
+                <td data-col="mem">37.5 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>social-avatar</code></td>
                 <td data-col="io">1920×1080 → 512×512 PNG</td>
                 <td data-col="size">401.1 KB → 106.9 KB (-73.3%)</td>
-                <td class="cell-time" data-col="time"><strong>53.59 ms</strong><br />32.90 ms</td>
-                <td data-col="mem">37.0 MiB</td>
+                <td class="cell-time" data-col="time"><strong>52.36 ms</strong><br />30.22 ms</td>
+                <td data-col="mem">37.2 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload"><code>export-pack</code> + <code>audit</code></td>
                 <td data-col="io" data-i18n="bench.ioPack">1920×1080 → 3 sizes + sheet + JSON</td>
                 <td data-col="size"><code>ecommerce-pack</code> + <code>ecommerce</code></td>
-                <td class="cell-time" data-col="time"><strong>473.36 ms</strong><br />430.70 ms</td>
-                <td data-col="mem">104.7 MiB</td>
+                <td class="cell-time" data-col="time"><strong>456.45 ms</strong><br />399.09 ms</td>
+                <td data-col="mem">106.9 MiB</td>
               </tr>
               <tr>
                 <td class="cell-workload" data-col="workload" data-i18n="bench.wkAudit"><code>audit</code> (standalone)</td>
                 <td data-col="io" data-i18n="bench.ioAudit">3-file folder → quality JSON</td>
                 <td data-col="size" data-i18n="bench.szAudit">Read-only (no re-encode)</td>
-                <td class="cell-time" data-col="time"><strong>11.40 ms</strong><br />—</td>
-                <td data-col="mem">8.9 MiB</td>
+                <td class="cell-time" data-col="time"><strong>9.26 ms</strong><br />—</td>
+                <td data-col="mem">9.0 MiB</td>
               </tr>
             </tbody>
           </table>
@@ -515,12 +508,13 @@
         <div class="privacy-grid">
           <div class="privacy-card">
             <span class="kicker" data-i18n="privacy.kicker">PRIVACY &amp; SECURITY</span>
-            <h2 data-i18n="privacy.title">Your photos never leave localhost</h2>
+            <h2 data-i18n="privacy.title">Your photos stay on your machine by default</h2>
             <ul class="plain-list">
-              <li data-i18n="privacy.p1"><strong>Zero pixel uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in local Rust memory.</li>
+              <li data-i18n="privacy.p1"><strong>No external image uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in Rust memory on the machine running PixelPatch. Studio sends images only to the <code>pixelpatch serve</code> process, which listens on <code>127.0.0.1</code> by default. A non-loopback <code>--host</code> sends images to that address.</li>
               <li data-i18n="privacy.p2"><strong>Metadata and animation</strong> — <code>--keep-metadata</code> preserves metadata on unchanged same-format files. Re-encoding strips it and warns when this option is set. Animated inputs yield the first frame with a warning when re-encoded.</li>
-              <li data-i18n="privacy.p3"><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback.</li>
+              <li data-i18n="privacy.p3"><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions to that endpoint, never image bytes, with automatic offline fallback. Use <code>suggest --local-only</code> or Studio's local-rules switch to bypass it.</li>
               <li data-i18n="privacy.p4"><strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.</li>
+              <li data-i18n="privacy.p5"><strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Write the report outside the output folder and send it over a separate trusted channel. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received</code> with <code>--issues-only</code> or <code>--json</code> (not both), offline and read-only. Entries without a usable path or digest (<code>no_basis</code>) cannot pass. Studio ZIPs carry no delivery report. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).</li>
             </ul>
           </div>
           <div class="privacy-card">
@@ -528,11 +522,11 @@
             <h2 data-i18n="scope.title">Clear boundaries, no hype</h2>
             <ul class="plain-list">
               <li data-i18n="scope.s1"><strong>Unsupported edits</strong> — <code>suggest</code> returns <code>unsupported_hints</code> for review. Executing a wholly unsupported request such as <code>证件照换蓝底</code> fails.</li>
-              <li data-i18n="scope.s2"><strong>Output checks</strong> — Format and extension mismatches or conflicting image and recipe paths fail. In-place batches require <code>--overwrite</code>, reject hard-linked inputs and discard staged edits on processing errors. On resume, skipped outputs are checked for size growth against the current source. Warnings can trigger <code>--fail-on warn</code> even when all files are skipped. Recursive batches reject nested output directories. WebP export is lossless. Windows locks coordinate processes on one machine. If publication stops midway, preserve the recovery directory and verify originals before retrying.</li>
+              <li data-i18n="scope.s2"><strong>Kept outputs &amp; pre-publication guards</strong> — Ordinary resume keeps existing outputs unchanged without comparing them to the current recipe (<code>kept_unverified</code>); a passing audit does not prove kept files match. Use <code>batch --verify-existing</code> to recompute and compare bytes before publishing, <code>--issues-only</code> to focus terminal output on findings, <code>--fail-on-incomplete-publish</code> to stop on partial-publication markers, and <code>--gate-before-publish</code> with <code>--fail-on warn|fail</code> on <code>batch</code> or <code>export-pack</code> to withhold outputs before commit. Format/extension mismatches, hard-link conflicts, and nested recursive output directories are rejected. WebP export is lossless.</li>
               <li data-i18n="scope.s3"><strong>Unsigned community binaries:</strong> Prebuilt macOS/Windows/Linux release artifacts are currently unsigned and verified by SHA-256; you can also build locally with <code>cargo install</code>.</li>
             </ul>
             <figure class="honest-figure">
-              <img src="assets/studio-unsupported-hint.png" width="1216" height="760" alt="PixelPatch v0.5.1 Studio showing honest unsupported_hints warning when asked for blue ID photo background replacement" loading="lazy" decoding="async" />
+              <img src="assets/studio-unsupported-hint.png" width="1216" height="760" alt="PixelPatch v0.6.0 Studio showing honest unsupported_hints warning when asked for blue ID photo background replacement" loading="lazy" decoding="async" />
               <figcaption data-i18n="scope.figCap">Real Studio response to <code>证件照换蓝底</code>: explicit <code>unsupported_hints</code> notice, disabled Apply button, untouched pixels.</figcaption>
             </figure>
           </div>

@@ -13,8 +13,46 @@ from urllib.parse import urlsplit
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# Verified by running both preview guides. See RELEASING.md before changing this.
-VERIFIED_PREVIEW_REVISION = "fb46aa3ac531c3dfb7cf41885e61c45253c94a0d"
+# Public copy checked for release-mode wording. The release documents what
+# it ships; there is no pinned preview build alongside it.
+GUIDES = ("README.md", "README.zh-CN.md")
+SITE = ("site/index.html", "site/app.js")
+PUBLIC_COPY = (*GUIDES, *SITE, "web/index.html")
+PREVIEW_HEADINGS = {
+    "README.md": "## Try fixed preview features",
+    "README.zh-CN.md": "## 试用固定预览功能",
+}
+PREVIEW_MARKERS = (
+    "#try-fixed-preview-features", "#试用固定预览功能", "fixed preview", "Fixed preview",
+    "固定预览", '"hero.preview"', "hero.previewLink", "heroPreviewLink",
+)
+# Shell variables from the removed preview walkthrough.
+PREVIEW_VARIABLES = ("$work/", '"$work', "$next/", '"$next')
+MAIN_ONLY = re.compile(r"current `main`|当前 `main`")
+PINNED_COMMIT = re.compile(r"\b[0-9a-f]{40}\b|git checkout --detach")
+_TAG = r"`?v?\d+\.\d+\.\d+`?"
+# A release guide describes its own features. Claims that a release or a
+# version lacks something are leftovers from preview-era copy.
+MISSING_FEATURE = (
+    re.compile(rf"\b(?:[Tt]he |This )?(?:{_TAG} )?release (?:lacks|does not (?:include|support|have))"),
+    re.compile(rf"\b{_TAG}(?: release)? lacks\b"),
+    re.compile(rf"\b(?:is |are )?absent from (?:the )?(?:{_TAG}|release)"),
+    re.compile(rf"正式版\s*(?:{_TAG})?\s*(?:不含|没有|不支持)"),
+    re.compile(rf"(?<![\w.]){_TAG}\s*(?:不含|没有|不支持)"),
+)
+RELEASE_LINK = re.compile(r"releases/(?:tag|download)/(v\d+\.\d+\.\d+)")
+CARGO_TAG = re.compile(r"--tag (v\d+\.\d+\.\d+)")
+BARE_VERSION = re.compile(r"(?<![\w.])0\.\d+\.\d+(?![\w.])")
+# Studio sends images to the local `serve` process, the bind address is
+# configurable, and an AI endpoint can receive text. Privacy copy must say
+# where images go instead of promising zero uploads or zero requests.
+UNCONDITIONAL_PRIVACY = re.compile(
+    r"(?i)zero[- ](?:pixel |image |byte )?uploads?|zero pixels uploaded|\b0 bytes uploaded"
+    r"|zero bytes leaving|zero network requests|never leave localhost|uploading a single byte"
+    r"|零(?:像素|字节)?上传|0 字节上传|零字节离开|无任何外网请求|永远停留在 localhost"
+)
+KB_UNIT = {"README.md": "1 KB as 1,024 bytes", "README.zh-CN.md": "1 KB = 1024 字节"}
+ISSUES_ONLY_SCOPE = ("`--issues-only` on `batch` only", "`--issues-only` 仅用于 `batch`")
 
 
 def read_text(rel: str) -> str:
@@ -190,116 +228,125 @@ def check_web_assets_and_bindings(errors: list[str]) -> None:
 
 
 def check_install_guides(version: str, errors: list[str]) -> None:
-    command = f"cargo install --git https://github.com/wnzai/pixelpatch --tag v{version} --locked"
-    site = read_text("site/app.js")
-    site_html = read_text("site/index.html")
-    if command not in site:
-        errors.append("[site/app.js] expected the tagged Cargo install command")
-
-    previews = []
-    local_suggestions = []
-    for rel in ("README.md", "README.zh-CN.md"):
-        text = read_text(rel)
-        if command not in text:
+    """Release mode: install commands and downloads name this version only."""
+    tag = f"v{version}"
+    command = f"cargo install --git https://github.com/wnzai/pixelpatch --tag {tag} --locked"
+    for rel in (*GUIDES, "site/app.js"):
+        if command not in read_text(rel):
             errors.append(f"[{rel}] expected the tagged Cargo install command")
-        sections = re.split(r"(?m)^## ", text)
-        preview = next((s for s in sections if re.match(r"[^\n]*fixed preview", s, re.IGNORECASE) or re.match(r"[^\n]*固定预览", s)), "")
-        if not preview:
-            previews.append(None)
-            continue
+    for rel in PUBLIC_COPY:
+        text = read_text(rel)
+        for found in sorted(set(RELEASE_LINK.findall(text) + CARGO_TAG.findall(text)) - {tag}):
+            errors.append(f"[{rel}] download or install points at {found}, expected {tag}")
+    html = read_text("site/index.html")
+    app = read_text("site/app.js")
+    url = f"https://github.com/wnzai/pixelpatch/releases/tag/{tag}"
+    for needle in (f'"softwareVersion": "{tag}"', f'"downloadUrl": "{url}"', f'href="{url}"'):
+        if needle not in html:
+            errors.append(f"[site/index.html] expected {needle}")
+    if app.count(f'"hero.download": ') != 2 or app.count(tag) < 2 or (
+            f'"hero.download": "Download {tag}"' not in app or f'"hero.download": "下载 {tag}"' not in app):
+        errors.append(f"[site/app.js] expected bilingual download labels for {tag}")
+    check_release_copy(version, errors)
 
-        block = re.search(r"```sh\n(.*?)\n```", preview, re.DOTALL)
-        code = block[1] if block else ""
-        previews.append(code)
-        # Only the separate main checkout can demonstrate the new flag.
-        local = re.search(r"```sh\n(next=\$\(mktemp -d\).*?)\n```", preview, re.DOTALL)
-        local_code = local[1] if local else ""
-        local_suggestions.append(local_code)
-        reuse = re.search(r"(?:If you already ran|如果已执行).*?```sh\n(\"\$work/source/target/release/pixelpatch\" suggest .*?)\n```", preview, re.DOTALL)
-        reuse_code = reuse[1] if reuse else ""
-        reuse_expected = '\"$work/source/target/release/pixelpatch\" suggest \"提亮\" --local-only --json'
-        if reuse_code != reuse_expected:
-            errors.append(f"[{rel}] expected fixed-preview binary reuse command")
-        if ("Only choose the isolated path below" not in preview and
-                "只有尚未构建固定预览" not in preview):
-            errors.append(f"[{rel}] expected guidance before isolated local-only path")
-        if "--local-only" in preview:
-            binary = '"$next/target/release/pixelpatch"'
-            steps = [
-                "next=$(mktemp -d) &&",
-                'git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$next/source" &&',
-                'cd "$next/source" &&',
-                'git checkout --detach fb46aa3ac531c3dfb7cf41885e61c45253c94a0d &&',
-                'cargo build --release --locked --target-dir "$next/target" &&',
-                f"{binary} suggest --help | grep -F -- '--local-only' &&",
-                f'{binary} suggest "提亮" --local-only --json',
-            ]
-            if local_code.splitlines() != steps:
-                errors.append(f"[{rel}] expected an isolated fixed preview build and local-only capability check")
-        pinned = preview.replace(local_code, "", 1) if local_code else preview
-        if (pinned.count("cargo build") != 1 or text.count("./target/release/pixelpatch serve") != 1
-                or text.count("git checkout --detach") != 2):
-            errors.append(f"[{rel}] use only the pinned preview build and server")
-        controls = {
-            "README.md": ("Local Multi-File Batch", "Run & Audit", "Download complete batch ZIP"),
-            "README.zh-CN.md": ("本地批处理", "处理并审计", "下载本批完整 ZIP"),
-        }[rel]
-        if not all(control in preview for control in controls) or "$work/input/a/cover.png" not in preview:
-            errors.append(f"[{rel}] expected a Studio batch check for the complete ZIP")
-        steps = (
-            "work=$(mktemp -d)", 'git clone --no-checkout https://github.com/wnzai/pixelpatch.git "$work/source"',
-            'cd "$work/source"', "cargo build --release --locked --target-dir target",
-            "./target/release/pixelpatch batch --help", "grep -F -- '--verify-existing'",
-            './target/release/pixelpatch batch -i "$work/input" -o "$work/out" --recursive',
-            "grep -F -- '[skipped] a/cover.png'", "grep -F -- '[written] b/cover.png'",
-            "./target/release/pixelpatch serve --port 0",
-        )
-        checkouts = [line.strip() for line in code.splitlines() if "git checkout" in line]
-        if checkouts != [f"git checkout --detach {VERIFIED_PREVIEW_REVISION} &&"]:
-            errors.append(f"[{rel}] expected verified preview revision {VERIFIED_PREVIEW_REVISION}")
-        if not all(step in code for step in steps) or "cargo install" in code:
-            errors.append(f"[{rel}] expected an isolated, pinned main build and capability checks")
-    if previews[0] != previews[1]:
-        errors.append("README preview commands must match across languages")
-    if len(set(local_suggestions)) > 1:
-        errors.append("README local-only commands must match across languages")
-    if bool(previews[0]) != ('"hero.preview"' in site):
-        errors.append("Site release notice and README previews disagree")
-    site_html = read_text("site/index.html")
-    if previews[0] and (site.count('"hero.preview"') != 2 or
-                        'data-i18n="hero.preview"' not in site_html):
-        errors.append("Expected a bilingual site release notice and HTML fallback")
-    if 'id="heroPreviewLink"' not in site_html or 'README.md#try-fixed-preview-features' not in site_html:
-        errors.append("Expected English fixed preview guide link")
-    if 'heroPreviewLink.href' not in site or 'README.zh-CN.md#试用固定预览功能' not in site:
-        errors.append("Expected language-specific fixed preview guide links")
-    expected_preview_switch = 'activeLang === "zh"\n        ? "https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#试用固定预览功能"\n        : "https://github.com/wnzai/pixelpatch/blob/main/README.md#try-fixed-preview-features"'
-    if expected_preview_switch not in site:
-        errors.append("Expected language-specific fixed preview guide link mapping")
-    hero_terms = ("complete batch ZIP", "complete export-pack ZIP", "offline local suggestions",
-                  "pre-publication guards", "tab drafts")
-    hero_zh_terms = ("完整批次 ZIP", "完整套图 ZIP", "离线本地建议", "写前保护", "标签页草稿")
-    if not all(term in site for term in hero_terms) or not all(term in site_html for term in hero_terms) or not all(term in site for term in hero_zh_terms):
-        errors.append("Site bilingual hero preview feature list is incomplete")
-    expected_headings = {
-        "README.md": "## Try fixed preview features",
-        "README.zh-CN.md": "## 试用固定预览功能",
-    }
-    for rel, heading in expected_headings.items():
+
+def check_release_copy(version: str, errors: list[str]) -> None:
+    """Reject preview-era copy that a version bump alone would leave behind."""
+    for rel in PUBLIC_COPY:
         text = read_text(rel)
-        if len(re.findall(r"(?m)^" + re.escape(heading) + r"$", text)) != 1:
-            errors.append(f"[{rel}] expected exact fixed preview heading")
-    if "#try-fixed-preview-features" not in read_text("site/index.html") or "#试用固定预览功能" not in site:
-        errors.append("Site fixed preview links must match both guide headings")
-    for rel in ("README.md", "README.zh-CN.md"):
+        heading = PREVIEW_HEADINGS.get(rel)
+        if heading and re.search(r"(?m)^" + re.escape(heading), text):
+            errors.append(f"[{rel}] remove the fixed preview section")
+        for marker in PREVIEW_MARKERS:
+            if marker in text:
+                errors.append(f"[{rel}] preview reference remains: {marker}")
+        for variable in PREVIEW_VARIABLES:
+            if variable in text:
+                errors.append(f"[{rel}] preview shell variable remains: {variable}")
+        if PINNED_COMMIT.search(text):
+            errors.append(f"[{rel}] pinned commit or detached checkout remains")
+        for line_no, line in enumerate(text.splitlines(), 1):
+            if MAIN_ONLY.search(line):
+                errors.append(f"[{rel}:{line_no}] describes a feature as main-only")
+            if any(pattern.search(line) for pattern in MISSING_FEATURE):
+                errors.append(f"[{rel}:{line_no}] says a release lacks a feature")
+            for found in sorted(set(BARE_VERSION.findall(line)) - {version}):
+                errors.append(f"[{rel}:{line_no}] stale version {found} (expected {version})")
+
+
+def _option(args: list[str], *names: str) -> str | None:
+    for i, arg in enumerate(args[:-1]):
+        if arg in names:
+            return args[i + 1]
+    return None
+
+
+def _inside(path: str, root: str) -> bool:
+    path, root = (str(pathlib.PurePosixPath(p.removeprefix("./"))) for p in (path, root))
+    return root == "." or path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def check_delivery_handoff(rel: str, text: str, errors: list[str]) -> None:
+    """The trusted report travels apart from a folder used only for this delivery."""
+    outputs: dict[str, int] = {}
+    delivery: list[tuple[int, str]] = []
+    fenced = False
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        plain = re.sub(r"<[^>]+>", " ", line.replace("`", " "))
+        if "[--issues-only] [--json]" in plain:
+            errors.append(f"[{rel}:{line_no}] verify-delivery lists --issues-only and --json as combinable")
+        spans = [line] if fenced else re.findall(r"`([^`]+)`|<code>(.*?)</code>", line)
+        for span in spans:
+            span = span if isinstance(span, str) else "".join(span)
+            match = re.search(r"pixelpatch\s.*", span.split("#")[0])
+            if not match:
+                continue
+            args = match.group(0).split()
+            if args[1:2] == ["verify-delivery"]:
+                report, root = _option(args, "--report"), _option(args, "--root")
+                if report and root and _inside(report, root):
+                    errors.append(f"[{rel}:{line_no}] verify-delivery reads its report from inside --root {root}")
+                if "--issues-only" in args and "--json" in args:
+                    errors.append(f"[{rel}:{line_no}] verify-delivery combines --issues-only and --json")
+            if args[1:2] == ["batch"]:
+                out = _option(args, "-o", "--output-dir")
+                if not out:
+                    continue
+                out = str(pathlib.PurePosixPath(out.removeprefix("./")))
+                outputs[out] = outputs.get(out, 0) + 1
+                if "--include-delivery" in args:
+                    delivery.append((line_no, out))
+                    report = _option(args, "--audit-report")
+                    if report and _inside(report, out):
+                        errors.append(f"[{rel}:{line_no}] delivery report is written inside the output folder {out}")
+    # A delivery folder shared with another example ships files its report omits.
+    for line_no, out in delivery:
+        if outputs[out] > 1:
+            errors.append(f"[{rel}:{line_no}] delivery output folder {out} is reused by another batch example")
+
+
+def check_public_copy(errors: list[str]) -> None:
+    """Privacy scope, delivery handoff, flag matrix and KB unit in public copy."""
+    for rel in (*GUIDES, *SITE):
         text = read_text(rel)
-        if "--local-only" in text:
-            declaration = ("fixed preview and current `main` build support `--local-only`"
-                           if rel == "README.md" else "固定预览和当前 `main` 构建支持 `--local-only`")
-            if declaration not in text:
-                errors.append(f"[{rel}] local-only must mention the fixed preview")
-            if "only the current `main` build supports `--local-only`" in text or "仅当前 `main` 构建支持 `--local-only`" in text:
-                errors.append(f"[{rel}] local-only must mention the fixed preview")
+        for line_no, line in enumerate(text.splitlines(), 1):
+            for found in sorted(set(m.group(0) for m in UNCONDITIONAL_PRIVACY.finditer(line))):
+                errors.append(f"[{rel}:{line_no}] unconditional privacy claim: {found}")
+            cells = line.split("|")
+            if (line.startswith("|") and "`--issues-only`" in line
+                    and re.search(r"`(?:audit|export-pack)\b", line)
+                    and "verify-delivery" not in line
+                    and not any(scope in line for scope in ISSUES_ONLY_SCOPE)
+                    and len(cells) > 3):
+                errors.append(f"[{rel}:{line_no}] matrix offers --issues-only beside audit/export-pack "
+                              "without limiting it to batch")
+        check_delivery_handoff(rel, text, errors)
+    for rel, unit in KB_UNIT.items():
+        if unit not in read_text(rel):
+            errors.append(f"[{rel}] state the KB unit: {unit}")
 
 
 def check_version_consistency(version: str, errors: list[str]) -> None:
@@ -333,6 +380,7 @@ def main() -> int:
     check_web_assets_and_bindings(errors)
     check_version_consistency(version, errors)
     check_install_guides(version, errors)
+    check_public_copy(errors)
 
     if errors:
         print(f"Asset & consistency check FAILED ({len(errors)} issue(s)):", file=sys.stderr)

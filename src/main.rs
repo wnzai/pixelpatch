@@ -49,7 +49,8 @@ enum Commands {
     /// Check only the listed files offline against a trusted batch delivery report.
     ///
     /// Compares encoded bytes in read-only mode. A match does not prove quality,
-    /// recipe or origin. Extra files are ignored. Exit 0 means all entries matched,
+    /// recipe or origin. Extra files are ignored. Exit 0 means only that all listed
+    /// bytes matched, even if the report contains quality warnings or failures.
     /// Exit 1 means at least one could not be confirmed. Exit 2 means an invalid
     /// report or root. Use output_relative_path, never the input id. Linked files,
     /// special files and path traversal are rejected. Missing evidence and not_written
@@ -61,7 +62,11 @@ enum Commands {
         /// Received output directory. Use the same directory layout as the sender.
         #[arg(long)]
         root: PathBuf,
-        /// Print verification results as JSON.
+        /// Group unconfirmed items by action and hide byte matches in the terminal.
+        /// Verification, counts and exit codes are unchanged.
+        #[arg(long, conflicts_with = "json")]
+        issues_only: bool,
+        /// Print complete verification results as JSON.
         #[arg(long)]
         json: bool,
     },
@@ -527,9 +532,12 @@ async fn run() -> anyhow::Result<()> {
     match cli.command {
         Commands::Apply(args) => cmd_apply(args).await,
         Commands::Batch(args) => cmd_batch(args).await,
-        Commands::VerifyDelivery { report, root, json } => {
-            std::process::exit(verify_delivery::command(&report, &root, json))
-        }
+        Commands::VerifyDelivery {
+            report,
+            root,
+            json,
+            issues_only,
+        } => std::process::exit(verify_delivery::command(&report, &root, json, issues_only)),
         Commands::ExportPack(args) => cmd_export_pack(args).await,
         Commands::ContactSheet(args) => cmd_contact_sheet(args),
         Commands::Audit(args) => cmd_audit(args),

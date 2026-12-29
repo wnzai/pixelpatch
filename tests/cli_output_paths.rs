@@ -1474,6 +1474,86 @@ fn verify_existing_abort_omits_truncation_details_above_sheet_limit() {
 }
 
 #[test]
+fn verify_existing_checks_every_block_before_publishing_missing_images() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --verify-existing --json";
+    fs::write(
+        root.join("src/b.png"),
+        generate_sample_png_bytes(512, 384).unwrap(),
+    )
+    .unwrap();
+    succeed(root, base);
+    let complete = snapshot(root);
+    let existing = root.join("out/b.png");
+    let bytes = fs::read(&existing).unwrap();
+    assert!(bytes.len() > 3 * 16 * 1024);
+    // a.png sorts before b.png, so its replacement is staged before the
+    // mismatch. The helper checks rollback in both JSON and human modes.
+    fs::remove_file(root.join("out/a.png")).unwrap();
+    let reject_bytes = |changed: &[u8]| {
+        fs::write(&existing, changed).unwrap();
+        let data = assert_cancelled_delivery(root, 0, 2);
+        let error = data["items"][1]["error"].as_str().unwrap();
+        let sizes = format!(
+            "output bytes differ (existing {} B, recomputed {} B)",
+            changed.len(),
+            bytes.len()
+        );
+        assert!(error.contains(&sizes), "{error}");
+    };
+    for index in [0, bytes.len() / 2, bytes.len() - 1] {
+        let mut changed = bytes.clone();
+        changed[index] ^= 1;
+        reject_bytes(&changed);
+    }
+    reject_bytes(&bytes[..bytes.len() - 1]);
+    let mut longer = bytes.clone();
+    longer.push(0);
+    reject_bytes(&longer);
+
+    fs::write(&existing, &bytes).unwrap();
+    let retry: serde_json::Value = serde_json::from_str(&succeed(root, base)).unwrap();
+    assert_eq!(retry["verified_existing"], 1);
+    assert_eq!(retry["succeeded"], 1);
+    assert_eq!(snapshot(root), complete);
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_existing_unreadable_output_keeps_the_missing_image_unpublished() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --verify-existing --json --audit-report report.json --contact-sheet sheet.png";
+    succeed(root, "batch -i src -o out");
+    fs::remove_file(root.join("out/a.png")).unwrap();
+    let existing = root.join("out/b.png");
+    let before = snapshot(root);
+    let permissions = existing.metadata().unwrap().permissions();
+    fs::set_permissions(&existing, fs::Permissions::from_mode(0o000)).unwrap();
+    // Root can still open a mode-000 file. The injected reader test also
+    // covers failures on privileged runners and non-Unix hosts.
+    let denied = fs::File::open(&existing).is_err();
+    let result = denied.then(|| run(root, base));
+    fs::set_permissions(&existing, permissions).unwrap();
+    if let Some(result) = result {
+        assert_eq!(result.status.code(), Some(1));
+        let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(data["succeeded"], 0);
+        assert_eq!(data["verified_existing"], 0);
+        let error = data["items"][1]["error"].as_str().unwrap();
+        assert!(
+            error.contains("read existing output `out/b.png`"),
+            "{error}"
+        );
+        assert!(!error.contains("output bytes differ"));
+        assert_eq!(snapshot(root), before);
+    }
+}
+
+#[test]
 fn verify_existing_cancels_staged_outputs_on_any_error() {
     let dir = fixture();
     let root = dir.path();

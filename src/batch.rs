@@ -1,3 +1,4 @@
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -572,16 +573,41 @@ pub fn run_batch_with_gate(
 }
 
 fn verify_existing(path: &Path, expected: &[u8]) -> Result<()> {
-    let actual = std::fs::read(path)
-        .map_err(|err| PixelPatchError::path_io("read existing output", path, err))?;
-    if actual != expected {
+    let read_error = |err| PixelPatchError::path_io("read existing output", path, err);
+    let file = std::fs::File::open(path).map_err(read_error)?;
+    let size = file.metadata().map_err(read_error)?.len();
+    if !matches_encoded(file, size, expected).map_err(read_error)? {
         return Err(PixelPatchError::BatchConflict(format!(
             "output bytes differ (existing {} B, recomputed {} B). Verification compares encoded bytes and cannot determine the cause. Keep the old files and retry with a new --output-dir and fresh --audit-report and --contact-sheet paths if used",
-            actual.len(),
+            size,
             expected.len()
         )));
     }
     Ok(())
+}
+
+const VERIFY_CHUNK: usize = 16 * 1024;
+
+fn matches_encoded(mut file: impl Read, size: u64, mut expected: &[u8]) -> io::Result<bool> {
+    if size != expected.len() as u64 {
+        return Ok(false);
+    }
+    // Metadata is just a fast rejection. Even after a matching final chunk,
+    // confirm EOF rather than trusting the length observed before the read.
+    let mut buf = [0; VERIFY_CHUNK];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => return Ok(expected.is_empty()),
+            Ok(n) => {
+                let Some(rest) = expected.strip_prefix(&buf[..n]) else {
+                    return Ok(false);
+                };
+                expected = rest;
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
 }
 
 impl BatchSummary {
@@ -645,4 +671,44 @@ pub fn scan_images(root: &Path, recursive: bool) -> Result<Vec<PathBuf>> {
     }
     files.sort();
     Ok(files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_checks_the_stream_even_if_the_reported_size_matches() {
+        for len in [0, VERIFY_CHUNK, 3 * VERIFY_CHUNK + 7] {
+            let bytes: Vec<u8> = (0..len).map(|i| i as u8).collect();
+            let size = len as u64;
+            assert!(matches_encoded(bytes.as_slice(), size, &bytes).unwrap());
+            // The first read stops at one byte. The remainder is not aligned
+            // with the comparison buffer, including at the last read.
+            if len > 0 {
+                let short = bytes[..1].chain(&bytes[1..]);
+                assert!(matches_encoded(short, size, &bytes).unwrap());
+                assert!(!matches_encoded(&bytes[..len - 1], size, &bytes).unwrap());
+            }
+            let longer = bytes.as_slice().chain(&[42][..]);
+            assert!(!matches_encoded(longer, size, &bytes).unwrap());
+        }
+    }
+
+    #[test]
+    fn verification_rejects_size_before_reading_and_propagates_late_errors() {
+        struct Broken;
+        impl Read for Broken {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("read failed"))
+            }
+        }
+
+        assert!(!matches_encoded(Broken, u64::MAX, b"x").unwrap());
+        assert!(!matches_encoded(Broken, 0, b"x").unwrap());
+        // A failed EOF probe is not a match, even after every expected byte.
+        let reader = b"x".as_slice().chain(Broken);
+        let err = matches_encoded(reader, 1, b"x").unwrap_err();
+        assert_eq!(err.to_string(), "read failed");
+    }
 }

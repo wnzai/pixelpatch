@@ -4,6 +4,8 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
+use anyhow::Context;
+
 use super::Status;
 
 pub(super) struct Root {
@@ -111,13 +113,19 @@ impl Root {
     }
 
     #[cfg(unix)]
-    fn open_regular(dir: &File, name: &std::ffi::OsStr) -> Result<File, Status> {
+    fn open_regular(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
         // Reject devices and FIFOs before opening. Recheck the open descriptor
         // as well, so a replacement cannot redirect us to a link or block here.
         let stat = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io::Error::from)?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile || stat.st_nlink != 1 {
-            return Err(Status::UnsafePath);
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Symlink => return Err(rejected("symbolic link or junction")),
+            FileType::RegularFile if stat.st_nlink > 1 => {
+                return Err(rejected("multiple hard links"));
+            }
+            FileType::RegularFile if stat.st_nlink == 1 => {}
+            FileType::RegularFile => return Err(rejected("unconfirmed link count")),
+            _ => return Err(rejected("not a regular file")),
         }
         let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
         let file = File::from(openat(dir, name, flags, Mode::empty()).map_err(io::Error::from)?);
@@ -127,7 +135,7 @@ impl Root {
             || meta.st_ino != stat.st_ino
             || meta.st_dev != stat.st_dev
         {
-            return Err(Status::UnsafePath);
+            return Err(rejected("entry changed during verification"));
         }
         Ok(file)
     }
@@ -149,6 +157,7 @@ impl Root {
             ));
         }
         Self::open_regular(parent.as_ref().unwrap_or(&self.dir), leaf.as_ref())
+            .map_err(Status::from)
     }
 
     #[cfg(windows)]
@@ -171,6 +180,14 @@ impl Root {
     }
 }
 
+fn rejected(reason: &str) -> io::Error {
+    let original = io::Error::from(io::ErrorKind::InvalidInput);
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!("{original} ({reason})"),
+    )
+}
+
 #[cfg(windows)]
 fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
     use std::os::windows::{
@@ -187,11 +204,15 @@ fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
         .open(path)?;
     let meta = file.metadata()?;
-    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || meta.is_dir() != directory
-        || (!directory && !meta.is_file())
-    {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(rejected("reparse point (possible link or junction)"));
+    }
+    if meta.is_dir() != directory || (!directory && !meta.is_file()) {
+        return Err(rejected(if directory {
+            "not a directory"
+        } else {
+            "not a regular file"
+        }));
     }
     if !directory {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
@@ -200,31 +221,96 @@ fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
             return Err(io::Error::last_os_error());
         }
         if info.nNumberOfLinks != 1 {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            return Err(rejected(if info.nNumberOfLinks > 1 {
+                "multiple hard links"
+            } else {
+                "unconfirmed link count"
+            }));
         }
     }
     Ok(file)
 }
 
-pub(super) fn report(path: &Path) -> io::Result<File> {
-    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+// Inspect only the rejected directory entry on Unix. Rebuild it just like
+// Root::new so a trailing slash cannot turn lstat into a target lookup.
+// Windows already checked the reparse attributes on its opened handle.
+fn directory_reason(path: &Path, error: &io::Error) -> &'static str {
+    #[cfg(unix)]
+    if error.kind() == io::ErrorKind::NotADirectory
+        || error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error())
+    {
+        let entry = path.components().collect::<std::path::PathBuf>();
+        if let Ok(meta) = std::fs::symlink_metadata(entry) {
+            if meta.is_symlink() {
+                return "The final entry is a symbolic link or junction. ";
+            }
+            if !meta.is_dir() {
+                return "This is not a directory. ";
+            }
+        }
+    }
+    #[cfg(windows)]
+    let _ = path;
+    match error.kind() {
+        io::ErrorKind::NotFound => "Directory not found. ",
+        io::ErrorKind::PermissionDenied => "Permission denied. ",
+        _ => "",
+    }
+}
+
+pub(super) fn received_root(path: &Path) -> anyhow::Result<Root> {
+    Root::new(path).map_err(|error| {
+        let reason = directory_reason(path, &error);
+        anyhow::Error::new(error).context(format!(
+            "cannot open received root as a non-link directory: --root `{}`. \
+             {reason}Check access and independently confirm the real received directory. Pass its path directly to --root",
+            path.display()
+        ))
+    })
+}
+
+pub(super) fn report(path: &Path) -> anyhow::Result<File> {
+    let context = || {
+        format!(
+            "cannot open trusted report as a regular file: --report file `{}`. \
+             Check access and independently confirm the trusted original report. \
+             Pass a regular file with one hard link in its real parent directory outside the received root",
+            path.display()
+        )
+    };
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
+        .with_context(context)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let dir = Root::new(parent)?;
+    let dir = Root::new(parent).map_err(|error| {
+        let reason = directory_reason(parent, &error);
+        anyhow::Error::new(error).context(format!(
+            "cannot open trusted report as a regular file: --report parent directory `{}` for `{}`. \
+             {reason}Check access and independently confirm the real parent directory and trusted regular report outside the received root",
+            parent.display(),
+            path.display()
+        ))
+    })?;
     #[cfg(unix)]
-    {
-        Root::open_regular(&dir.dir, name).map_err(|status| match status {
-            Status::Missing => io::ErrorKind::NotFound.into(),
-            Status::UnsafePath => io::ErrorKind::InvalidInput.into(),
-            _ => io::ErrorKind::PermissionDenied.into(),
+    let file = Root::open_regular(&dir.dir, name).map_err(|err| {
+        // Keep specific rejections from the no-follow inspection. Raw OS
+        // errors retain the report reader's original status mapping.
+        if err.get_ref().is_some() && err.kind() == io::ErrorKind::InvalidInput {
+            return err;
+        }
+        io::Error::from(match Status::from(err) {
+            Status::Missing => io::ErrorKind::NotFound,
+            Status::UnsafePath => io::ErrorKind::InvalidInput,
+            _ => io::ErrorKind::PermissionDenied,
         })
-    }
+    });
     #[cfg(windows)]
-    {
-        checked_handle(&dir.dir.join(name), false)
-    }
+    let file = checked_handle(&dir.dir.join(name), false);
+    file.with_context(context)
 }
 
 #[cfg(unix)]

@@ -56,11 +56,19 @@ enum Commands {
     /// Use output_relative_path, never the input id. Linked files,
     /// special files and path traversal are rejected. Missing evidence and not_written
     /// cannot pass. Matching kept_unverified files may predate the current recipe.
+    ///
+    /// These link checks apply to the root itself, the report and its direct
+    /// parent. Higher ancestors use normal OS path resolution. Independently
+    /// confirm the real directories and trusted report before retrying.
+    /// Example: pixelpatch verify-delivery --root ./received --report ./receipts/delivery.json --reject-extra
     VerifyDelivery {
         /// Trusted batch --audit-report created with --include-delivery.
+        /// Use a single-link regular file outside the root. The file and its
+        /// immediate parent must not be symlinks or junctions.
         #[arg(long)]
         report: PathBuf,
         /// Received output directory. Use the same directory layout as the sender.
+        /// Pass the real directory directly, without a final symlink or junction.
         #[arg(long)]
         root: PathBuf,
         /// Also check the whole root recursively, including hidden files, non-images

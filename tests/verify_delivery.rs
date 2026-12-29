@@ -1231,6 +1231,9 @@ fn strict_invalid_inputs_still_exit_two_before_inspecting_the_tree() {
         "report itself",
         "Empty directories",
         "exit 1",
+        "Higher ancestors",
+        "./receipts/delivery.json",
+        "immediate parent",
     ] {
         assert!(help.contains(term), "{help}");
     }
@@ -1397,4 +1400,248 @@ fn strict_many_unlisted_files_are_complete_sorted_and_repeatable() {
             .count(),
         1026
     );
+}
+
+fn entry_diagnostic(dir: &Path, report: &str, root: &str, expected: &str, cause: &str) {
+    for mode in ["", "--issues-only", "--json"] {
+        let mut args = vec!["verify-delivery", "--report", report, "--root", root];
+        if !mode.is_empty() {
+            args.extend(["--reject-extra", mode]);
+        }
+        let output = cli(dir, &args, 2);
+        let message = if mode == "--json" {
+            assert!(output.stderr.is_empty());
+            let v: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), 2);
+            assert_eq!(v["all_matched"], false);
+            v["error"].as_str().unwrap().to_owned()
+        } else {
+            assert!(output.stdout.is_empty());
+            String::from_utf8(output.stderr).unwrap()
+        };
+        assert!(message.contains(expected), "{message}");
+        assert_eq!(
+            message.contains("link or junction"),
+            cause == "link or junction",
+            "{message}"
+        );
+        assert!(message.to_ascii_lowercase().contains(cause), "{message}");
+        if expected.starts_with("--report") {
+            assert!(!message.contains("--root"), "{message}");
+        }
+        assert!(!message.contains("private-target"), "{message}");
+        assert!(
+            message.contains("Check") || message.contains("confirm"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn entry_failures_identify_the_option_without_guessing_link_causes() {
+    let temp = album();
+    let dir = temp.path();
+    fs::write(dir.join("wrong.json"), b"{").unwrap();
+    fs::copy(dir.join("audit.json"), dir.join("standalone.json")).unwrap();
+    fs::hard_link(dir.join("standalone.json"), dir.join("two.json")).unwrap();
+    let before = inventory(dir);
+    for (report, root, expected, cause) in [
+        (
+            "missing/a.json",
+            "gone",
+            "--report parent directory `missing`",
+            "directory not found",
+        ),
+        (
+            "absent.json",
+            "gone",
+            "--report file `absent.json`",
+            "check access",
+        ),
+        (
+            "wrong.json",
+            "gone",
+            "--report file `wrong.json`",
+            "invalid delivery report",
+        ),
+        (
+            "received",
+            "gone",
+            "--report file `received`",
+            "not a regular file",
+        ),
+        (
+            "two.json",
+            "gone",
+            "--report file `two.json`",
+            "multiple hard links",
+        ),
+        (
+            "audit.json",
+            "gone/",
+            "--root `gone/`",
+            "directory not found",
+        ),
+        (
+            "audit.json",
+            "wrong.json",
+            "--root `wrong.json`",
+            "not a directory",
+        ),
+    ] {
+        entry_diagnostic(dir, report, root, expected, cause);
+    }
+    assert_eq!(inventory(dir), before);
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn linked_entries_explain_the_exact_boundary_and_recover_with_trusted_paths() {
+    let tmp = album();
+    let dir = tmp.path();
+    for name in ["a/photo.png", "b/photo.png"] {
+        fs::remove_file(dir.join("received").join(name)).unwrap();
+    }
+    let album = "private-target photos";
+    let receipts = "private-target receipts";
+    fs::rename(dir.join("received"), dir.join(album)).unwrap();
+    fs::create_dir(dir.join(receipts)).unwrap();
+    fs::rename(
+        dir.join("audit.json"),
+        dir.join(receipts).join("trusted.json"),
+    )
+    .unwrap();
+    for (name, target) in [("send", album), ("receipts", receipts)] {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, dir.join(name)).unwrap();
+        #[cfg(windows)]
+        assert!(
+            Command::new("cmd.exe")
+                .current_dir(dir)
+                .args(["/d", "/c", "mklink", "/J", name, target])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+    let trusted = format!("{receipts}/trusted.json");
+    let before = inventory(dir);
+    entry_diagnostic(
+        dir,
+        "receipts/trusted.json",
+        "send",
+        "--report parent directory `receipts`",
+        "link or junction",
+    );
+    for path in ["send", "send/", "send/.", "./send/"] {
+        entry_diagnostic(
+            dir,
+            &trusted,
+            path,
+            &format!("--root `{path}`"),
+            "link or junction",
+        );
+    }
+    entry_diagnostic(
+        dir,
+        "receipts/",
+        "send",
+        "--report file `receipts/`",
+        "link or junction",
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&trusted, dir.join("alias.json")).unwrap();
+        entry_diagnostic(
+            dir,
+            "alias.json",
+            "send",
+            "--report file `alias.json`",
+            "link or junction",
+        );
+        fs::remove_file(dir.join("alias.json")).unwrap();
+    }
+    cli(
+        dir,
+        &[
+            "verify-delivery",
+            "--report",
+            &trusted,
+            "--root",
+            album,
+            "--reject-extra",
+        ],
+        0,
+    );
+    assert_eq!(inventory(dir), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn report_fifo_and_denied_access_are_distinct_from_link_rejection() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = album();
+    let dir = tmp.path();
+    assert!(
+        Command::new("mkfifo")
+            .current_dir(dir)
+            .arg("pipe.json")
+            .status()
+            .unwrap()
+            .success()
+    );
+    entry_diagnostic(
+        dir,
+        "pipe.json",
+        "received",
+        "--report file `pipe.json`",
+        "not a regular file",
+    );
+    let path = dir.join("audit.json");
+    let permissions = fs::metadata(&path).unwrap().permissions();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&path).is_err() {
+        entry_diagnostic(
+            dir,
+            "audit.json",
+            "received",
+            "--report file `audit.json`",
+            "permission denied",
+        );
+    }
+    fs::set_permissions(path, permissions).unwrap();
+}
+
+#[test]
+fn higher_directory_aliases_keep_their_existing_os_resolution() {
+    let tmp = album();
+    let dir = tmp.path();
+    fs::create_dir_all(dir.join("real/reports")).unwrap();
+    fs::rename(dir.join("received"), dir.join("real/images")).unwrap();
+    fs::rename(dir.join("audit.json"), dir.join("real/reports/list.json")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("real", dir.join("alias")).unwrap();
+    #[cfg(windows)]
+    assert!(
+        Command::new("cmd.exe")
+            .current_dir(dir)
+            .args(["/d", "/c", "mklink", "/J", "alias", "real"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let before = inventory(dir);
+    cli(
+        dir,
+        &[
+            "verify-delivery",
+            "--root",
+            "alias/images/",
+            "--report",
+            "alias/reports/list.json",
+            "--issues-only",
+        ],
+        0,
+    );
+    assert_eq!(before, inventory(dir));
 }

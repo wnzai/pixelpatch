@@ -148,7 +148,15 @@ fn mixed_failure_keeps_one_note_and_processing_error() {
     let result = batch(root, &["--issues-only"]);
     let (stdout, stderr) = text(&result);
     assert_eq!(result.status.code(), Some(1), "{stdout}{stderr}");
-    assert!(stderr.contains("[FAIL] src/z.png -> "), "{stderr}");
+    // The CLI prints the input path with the platform separator.
+    let failed = format!("  [FAIL] {} -> ", Path::new("src").join("z.png").display());
+    assert_eq!(stderr.matches(&failed).count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "{failed}invalid parameter `input`: not a recognized image"
+        )),
+        "{stderr}"
+    );
     assert_eq!(stderr.matches(KEPT).count(), 1, "{stderr}");
     assert!(root.join("out/b.png").is_file());
 }

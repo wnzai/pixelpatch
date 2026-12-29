@@ -1709,7 +1709,115 @@ fn verified_resume_names_all_occupied_auxiliary_paths_and_recovers() {
 }
 
 #[test]
-fn verified_auxiliary_conflicts_keep_path_protections_and_default_help() {
+fn ordinary_batch_preflight_lists_only_occupied_attachments() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = ["batch", "-i", "src", "-o", "out", "--grayscale"];
+    let sheet = "旧 sheet 'v1'.png";
+    let report = "旧 report `v1`.json";
+    let next_sheet = "new sheet.png";
+    let next_report = "new report.json";
+    let run = |sheet: &str, report: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(base)
+            .args(["--contact-sheet", sheet, "--audit-report", report])
+            .output()
+            .unwrap()
+    };
+    let initial = run(sheet, report);
+    assert!(
+        initial.status.success(),
+        "{}",
+        String::from_utf8_lossy(&initial.stderr)
+    );
+    // Keep a decodable image whose bytes an overwrite would replace.
+    fs::copy(root.join("src/a.png"), root.join("out/a.png")).unwrap();
+    fs::remove_file(root.join("out/b.png")).unwrap();
+    let before = snapshot(root);
+    for (sheet_path, report_path, sheet_conflict, report_conflict) in [
+        (sheet, report, true, true),
+        (next_sheet, report, false, true),
+        (sheet, next_report, true, false),
+    ] {
+        let result = run(sheet_path, report_path);
+        assert_eq!(result.status.code(), Some(1));
+        assert!(result.stdout.is_empty());
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(
+            error.contains("--contact-sheet `旧 sheet 'v1'.png` already exists"),
+            sheet_conflict,
+            "{error}"
+        );
+        assert_eq!(
+            error.contains(r"--audit-report `旧 report \x60v1\x60.json` already exists"),
+            report_conflict,
+            "{error}"
+        );
+        assert!(
+            error.contains("choose new paths only for the listed options"),
+            "{error}"
+        );
+        assert!(
+            error.contains("--overwrite also rewrites existing batch images"),
+            "{error}"
+        );
+        assert!(!error.contains("pass --overwrite"), "{error}");
+        assert_eq!(snapshot(root), before);
+    }
+
+    let result = run(next_sheet, next_report);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let after = snapshot(root);
+    for (path, entry) in before {
+        assert_eq!(after[&path], entry, "{}", path.display());
+    }
+    assert!(root.join("out/b.png").is_file());
+    assert!(root.join(next_sheet).is_file() && root.join(next_report).is_file());
+    assert!(
+        after
+            .keys()
+            .all(|path| !path.to_string_lossy().contains(".pixelpatch-"))
+    );
+
+    // Explicit overwrite still replaces an existing batch image and both attachments.
+    let old_sheet = fs::read(root.join(sheet)).unwrap();
+    let old_report = fs::read(root.join(report)).unwrap();
+    let old_image = fs::read(root.join("out/a.png")).unwrap();
+    let overwritten = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(base)
+        .args([
+            "--brightness",
+            "0.3",
+            "--overwrite",
+            "--contact-sheet",
+            sheet,
+            "--audit-report",
+            report,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        overwritten.status.success(),
+        "{}",
+        String::from_utf8_lossy(&overwritten.stderr)
+    );
+    assert_ne!(fs::read(root.join(sheet)).unwrap(), old_sheet);
+    assert_ne!(fs::read(root.join(report)).unwrap(), old_report);
+    assert_ne!(fs::read(root.join("out/a.png")).unwrap(), old_image);
+    assert_eq!(
+        snapshot(root)[Path::new("src/a.png")],
+        after[Path::new("src/a.png")]
+    );
+}
+
+#[test]
+fn batch_auxiliary_conflicts_keep_path_protections() {
     let dir = fixture();
     let root = dir.path();
     succeed(
@@ -1720,7 +1828,46 @@ fn verified_auxiliary_conflicts_keep_path_protections_and_default_help() {
         reject(
             root,
             &format!("batch -i src -o out {flag}"),
-            &["already exists", "pass --overwrite to replace"],
+            &[
+                "already exists",
+                "choose new paths only for the listed options",
+            ],
+        );
+    }
+    let ordinary = "batch -i src -o out";
+    reject(
+        root,
+        &format!("{ordinary} --contact-sheet fresh.png --audit-report fresh.png"),
+        &["fresh.png", "multiple files"],
+    );
+    fs::create_dir(root.join("directory.png")).unwrap();
+    reject(
+        root,
+        &format!("{ordinary} --contact-sheet directory.png --audit-report audit.json"),
+        &["contact sheet `directory.png` is a directory"],
+    );
+    reject(
+        root,
+        &format!("{ordinary} --contact-sheet sheet.png --audit-report directory.png"),
+        &["--contact-sheet `sheet.png` already exists"],
+    );
+    reject(
+        root,
+        &format!("{ordinary} --contact-sheet fresh.png --audit-report directory.png"),
+        &["--audit-report `directory.png` is a directory"],
+    );
+    reject(
+        root,
+        &format!("{ordinary} --audit-report src/b.png"),
+        &["src/b.png", "conflicts"],
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("audit.json", root.join("linked.json")).unwrap();
+        reject(
+            root,
+            &format!("{ordinary} --audit-report linked.json"),
+            &["--audit-report `linked.json` is a symbolic link"],
         );
     }
     reject(
@@ -2278,10 +2425,10 @@ fn ordinary_resume_retries_with_fresh_attachment_paths() {
     fs::write(root.join("src/c.png"), valid_source).unwrap();
     let before = snapshot(root);
     for (flags, conflict) in [
-        (options, "contact sheet already exists"),
+        (options, "--contact-sheet `original.png` already exists"),
         (
             "--audit-report original.json --contact-sheet next.png",
-            "--audit-report already exists",
+            "--audit-report `original.json` already exists",
         ),
     ] {
         let retry = run(root, &format!("{base} {flags}"));

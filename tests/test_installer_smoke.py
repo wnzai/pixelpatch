@@ -17,6 +17,28 @@ import unittest
 from scripts import installer_smoke as smoke
 
 
+class WindowsRetryDiagnosis(unittest.TestCase):
+    def test_collision_and_retry_have_distinct_diagnostics(self):
+        # A protected target can have a long, wrapped error and a successful
+        # retry with no command on PATH. Neither label implies shadowing.
+        for newline in ("\n", "\r\n"):
+            with self.subTest(newline=newline):
+                prefix = newline.join(["Protected directory (pinned): old bin with spaces",
+                                       "  pixelpatch.exe is a directory. Retry the same command.",
+                                       "Installed to alternate bin/pixelpatch.exe",
+                                       "User PATH was not changed (-NoModifyPath).", "Lookup: missing"])
+                missing = prefix + newline + "Current session: pixelpatch was not found on PATH."
+                shadow = prefix + newline + "Current session: another command takes precedence: old.exe"
+                smoke.check_windows_diagnosis(missing, "directory", None)
+                smoke.check_windows_diagnosis(missing, "absent", None)
+                smoke.check_windows_diagnosis(shadow, "shadowed", Path("old.exe"))
+                smoke.check_windows_diagnosis(shadow, "function", None)
+                for wrong in (shadow, missing.replace("User PATH was not changed", "Added PATH"),
+                              missing.replace("Current session:", "function output:")):
+                    with self.assertRaisesRegex(RuntimeError, "Wrong diagnosis"):
+                        smoke.check_windows_diagnosis(wrong, "directory", None)
+
+
 class DeliveryUpgradeChecks(unittest.TestCase):
     def test_release_inputs_are_paired_and_strict(self):
         for tag, commit in [("v0.6.0", ""), ("", "a" * 40), ("v0.5.1", "a" * 40),

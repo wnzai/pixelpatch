@@ -696,6 +696,17 @@ def check_relative_install(shell, work, probe, installer, release):
         """], env, work)
 
 
+def check_windows_diagnosis(log, label, expected):
+    # A collision retry and an absent CLI both have an empty search path.
+    # Functions take precedence even though they have no executable file.
+    shadowed = expected is not None or label == "function"
+    reason = ("Current session: another command takes precedence:" if shadowed
+              else "Current session: pixelpatch was not found on PATH.")
+    require(any(line.startswith(reason) for line in log.splitlines())
+            and "User PATH was not changed (-NoModifyPath)." in log.splitlines(),
+            f"Wrong diagnosis: {label} (expected {reason})\n{log}")
+
+
 def windows_resolution(work, originals, baseline, earlier, release):
     """Isolate command precedence in child processes and check every PATH scope."""
     installer = str(ROOT / "install.ps1")
@@ -738,9 +749,10 @@ if ($Case -eq 'directory') {
             if ($source -eq 'custom') { $options.Repo = 'example/repo' }
             if ($env:PIXELPATCH_TEST_HOSTED_DEFAULTS -ne 'true') { $options.NoModifyPath = $true }
             $reason = ''
-            $output = @()
+            # Retain messages already emitted even when the installer throws.
+            $output = [System.Text.StringBuilder]::new()
             try {
-                $output = & $Installer @options 6>&1
+                & $Installer @options 6>&1 | ForEach-Object { [void]$output.AppendLine([string]$_) }
             } catch {
                 $reason = $_.Exception.Message
             }
@@ -845,8 +857,7 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
                 continue
             require("  pixelpatch doctor" not in log and "  pixelpatch serve" not in log,
                     "Bare next steps select a different command or no command")
-            reason = "not found on PATH" if label == "absent" else "another command takes precedence"
-            require(reason in log and "User PATH was not changed" in log, f"Wrong diagnosis: {label}")
+            check_windows_diagnosis(log, label, expected)
             if label == "shadowed":
                 require(str(old) in log, "Missing the actual command path")
             for command in [exe + " --version", exe + " doctor", exe + " serve --port 7860", prepend]:

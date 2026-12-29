@@ -1848,11 +1848,6 @@ fn batch_auxiliary_conflicts_keep_path_protections() {
     );
     reject(
         root,
-        &format!("{ordinary} --contact-sheet sheet.png --audit-report directory.png"),
-        &["--contact-sheet `sheet.png` already exists"],
-    );
-    reject(
-        root,
         &format!("{ordinary} --contact-sheet fresh.png --audit-report directory.png"),
         &["--audit-report `directory.png` is a directory"],
     );
@@ -1885,6 +1880,87 @@ fn batch_auxiliary_conflicts_keep_path_protections() {
         root,
         "batch -i src -o out --verify-existing --audit-report src/b.png",
         &["src/b.png"],
+    );
+}
+
+#[test]
+fn ordinary_batch_reports_later_unsafe_attachment_after_occupied_sheet() {
+    let dir = fixture();
+    let root = dir.path();
+    let base = "batch -i src -o out --grayscale";
+    succeed(
+        root,
+        &format!("{base} --contact-sheet sheet.png --audit-report audit.json"),
+    );
+    fs::remove_file(root.join("out/b.png")).unwrap();
+    fs::create_dir(root.join("directory.json")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("audit.json", root.join("linked.json")).unwrap();
+
+    let unsafe_reports = [
+        ("directory.json", "is a directory"),
+        ("src/a.png", "conflicts with"),
+        #[cfg(unix)]
+        ("linked.json", "is a symbolic link"),
+    ];
+    let before = snapshot(root);
+    fs::create_dir(root.join("unsafe.png")).unwrap();
+    let first_only = run(root, &format!("{base} --contact-sheet unsafe.png"));
+    let first_with_occupied = run(
+        root,
+        &format!("{base} --contact-sheet unsafe.png --audit-report audit.json"),
+    );
+    assert_eq!(first_only.status.code(), Some(1));
+    assert_eq!(first_with_occupied.stderr, first_only.stderr);
+    fs::remove_dir(root.join("unsafe.png")).unwrap();
+    assert_eq!(snapshot(root), before);
+    for (report, reason) in unsafe_reports {
+        let run = |sheet: &str, extra: &str| {
+            let result = run(
+                root,
+                &format!("{base} --contact-sheet {sheet} --audit-report {report} {extra}"),
+            );
+            assert_eq!(result.status.code(), Some(1));
+            assert!(result.stdout.is_empty());
+            assert_eq!(snapshot(root), before);
+            String::from_utf8(result.stderr).unwrap()
+        };
+        let mixed = run("sheet.png", "");
+        let unsafe_only = run("new.png", "");
+        assert!(unsafe_only.contains(reason), "{unsafe_only}");
+        assert!(
+            mixed.starts_with(
+                "error: batch configuration error: --contact-sheet `sheet.png` already exists"
+            ),
+            "{mixed}"
+        );
+        let original = unsafe_only.trim_end().strip_prefix("error: ").unwrap();
+        let additional = format!("Additional destination error: {original}");
+        assert!(mixed.lines().any(|line| line == additional), "{mixed}");
+        assert!(mixed.contains("Resolve both destination errors"), "{mixed}");
+        assert!(!mixed.contains("only for the listed options"), "{mixed}");
+        assert!(!mixed.contains("--overwrite"), "{mixed}");
+        assert_eq!(run("sheet.png", "--overwrite"), unsafe_only);
+    }
+
+    let text = succeed(
+        root,
+        &format!("{base} --contact-sheet new.png --audit-report new.json"),
+    );
+    assert!(
+        text.contains("1 written") && text.contains("1 skipped"),
+        "{text}"
+    );
+    let after = snapshot(root);
+    for (path, entry) in before {
+        assert_eq!(after[&path], entry, "{}", path.display());
+    }
+    assert!(root.join("out/b.png").is_file());
+    assert!(root.join("new.png").is_file() && root.join("new.json").is_file());
+    assert!(
+        after
+            .keys()
+            .all(|path| !path.to_string_lossy().contains(".pixelpatch-"))
     );
 }
 

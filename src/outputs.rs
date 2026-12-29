@@ -203,8 +203,12 @@ impl OutputPlan {
                 }
                 Ok(false) => {}
                 Err(err) if occupied.is_empty() => return Err(err),
-                // Preserve the earlier error if the later path fails a safety check.
-                Err(_) => break,
+                Err(err) => {
+                    return Err(PixelPatchError::BatchConflict(format!(
+                        "{}\nAdditional destination error: {err}\nResolve both destination errors before retrying.",
+                        occupied.join("; ")
+                    )));
+                }
             }
         }
         if !occupied.is_empty() {

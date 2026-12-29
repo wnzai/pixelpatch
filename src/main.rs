@@ -812,31 +812,34 @@ impl BatchAuditIssues {
         issues
     }
 
-    fn diagnostics(&self) -> String {
-        let mut detail = format!(
-            "{} skipped output read/decode error(s), {} decoded images failed quality checks",
-            self.unreadable_outputs, self.quality_failures
-        );
-        if self.quality_failures > 0 {
-            detail.push_str(&format!(
-                " ({} skipped outputs, {} new results)",
-                self.skipped_quality_failures,
-                self.quality_failures - self.skipped_quality_failures
-            ));
+    fn diagnostics(&self, processing_failures: usize) -> String {
+        let mut details = Vec::new();
+        for (label, count) in [
+            ("processing failures", processing_failures),
+            ("skipped output read/decode errors", self.unreadable_outputs),
+            ("source comparison errors", self.source_comparison_errors),
+        ] {
+            if count > 0 {
+                details.push(format!("{label}: {count}"));
+            }
         }
-        if self.source_comparison_errors > 0 {
-            detail.push_str(&format!(
-                ", {} source comparison error(s)",
-                self.source_comparison_errors
+        if self.quality_failures > 0 {
+            let skipped = self.skipped_quality_failures;
+            let new = self.quality_failures - skipped;
+            let breakdown = match (skipped, new) {
+                (0, new) => format!("new: {new}"),
+                (skipped, 0) => format!("skipped: {skipped}"),
+                (skipped, new) => format!("skipped: {skipped}, new: {new}"),
+            };
+            details.push(format!(
+                "quality failures: {} ({breakdown})",
+                self.quality_failures
             ));
         }
         if self.quality_warnings > 0 {
-            detail.push_str(&format!(
-                ", {} decoded image(s) with quality warnings",
-                self.quality_warnings
-            ));
+            details.push(format!("quality warnings: {}", self.quality_warnings));
         }
-        detail
+        details.join(" · ")
     }
 
     fn print_recovery(&self) {
@@ -924,8 +927,16 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         },
     )?;
     let summary = delivery.summary;
-    let issues =
-        (!args.json && !args.verify_existing).then(|| BatchAuditIssues::from_summary(&summary));
+    let issues = (!args.json
+        && !args.verify_existing
+        && (summary.failed > 0
+            || summary.audit.as_ref().is_some_and(|audit| {
+                audit.failed > 0 || fail_on.is_some_and(|gate| gate.triggers(audit.overall_status))
+            })))
+    .then(|| BatchAuditIssues::from_summary(&summary));
+    let diagnostics = issues
+        .as_ref()
+        .map(|issues| issues.diagnostics(summary.failed));
 
     if let Some(count) = delivery.withheld_by_gate {
         if args.json {
@@ -935,15 +946,15 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             diagnostic["not_published"] = serde_json::json!(count);
             println!("{}", serde_json::to_string_pretty(&diagnostic)?);
         } else {
-            println!(
-                "Batch not published: {count} withheld, {} skipped, {} failed",
-                summary.skipped, summary.failed
-            );
-            if let Some(issues) = &issues {
+            if let Some(diagnostics) = &diagnostics {
                 println!(
-                    "  {} processing failure(s), {}",
-                    summary.failed,
-                    issues.diagnostics()
+                    "Batch not published: 0 written · {count} withheld · {} skipped · {diagnostics}",
+                    summary.skipped
+                );
+            } else {
+                println!(
+                    "Batch not published: {count} withheld, {} skipped, {} failed",
+                    summary.skipped, summary.failed
                 );
             }
             for item in &summary.items {
@@ -957,11 +968,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         }
         if let Some(issues) = &issues {
             issues.print_recovery();
+        }
+        if let Some(diagnostics) = &diagnostics {
             bail!(
-                "quality audit gate triggered --fail-on {}: {}, {} processing failure(s). 0 new images written, {count} withheld. No outputs published.",
-                args.audit.fail_on.as_deref().unwrap_or_default(),
-                issues.diagnostics(),
-                summary.failed
+                "quality audit gate triggered --fail-on {}: {diagnostics} · 0 written · {count} withheld",
+                args.audit.fail_on.as_deref().unwrap_or_default()
             );
         }
         bail!(
@@ -977,21 +988,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 "Batch not published: {} direct error(s), {} rolled back, {} verified",
                 abort.errors, abort.rolled_back, summary.skipped
             );
-        } else if let Some(issues) = &issues
-            && (summary.failed > 0
-                || summary.audit.as_ref().is_some_and(|audit| {
-                    audit.failed > 0
-                        || fail_on.is_some_and(|gate| gate.triggers(audit.overall_status))
-                }))
-        {
+        } else if let Some(diagnostics) = &diagnostics {
             println!(
-                "Batch complete: {} written · {} skipped · {} failed in {:.2} ms",
-                summary.succeeded, summary.skipped, summary.failed, summary.total_duration_ms
-            );
-            println!(
-                "  {} processing failure(s), {}",
-                summary.failed,
-                issues.diagnostics()
+                "Batch complete: {} written · {} skipped · {diagnostics} in {:.2} ms",
+                summary.succeeded, summary.skipped, summary.total_duration_ms
             );
         } else {
             println!(
@@ -1094,11 +1094,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 abort.rolled_back
             );
         }
-        if let Some(issues) = &issues {
+        if let Some(diagnostics) = &diagnostics {
             bail!(
-                "batch completed with {} failed file(s). {}. {} new images written.",
-                summary.failed,
-                issues.diagnostics(),
+                "batch completed with errors: {diagnostics} · {} written",
                 summary.succeeded
             );
         }
@@ -1121,11 +1119,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             FailOnThreshold::Warn => "warn",
             FailOnThreshold::Fail => "fail",
         };
-        if let Some(issues) = &issues {
+        if let Some(diagnostics) = &diagnostics {
             bail!(
-                "quality audit gate `{}` triggered --fail-on {threshold}: {}. {} new images written.",
+                "quality audit gate `{}` triggered --fail-on {threshold}: {diagnostics} · {} written",
                 audit.policy_id,
-                issues.diagnostics(),
                 summary.succeeded
             );
         }

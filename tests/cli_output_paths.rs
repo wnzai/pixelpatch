@@ -2104,20 +2104,25 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     assert_eq!(guarded.status.code(), Some(1));
     let text = String::from_utf8_lossy(&guarded.stdout).replace('\\', "/");
     let err = String::from_utf8_lossy(&guarded.stderr);
-    assert!(
-        text.contains("1 skipped output read/decode error"),
-        "{text}"
+    let audit_issues =
+        "skipped output read/decode errors: 1 · quality failures: 4 (skipped: 1, new: 3)";
+    assert_eq!(
+        text.lines().next().unwrap(),
+        format!("Batch not published: 0 written · 3 withheld · 2 skipped · {audit_issues}")
     );
     assert!(text.contains("[skipped] bad/cover.png"));
+    assert!(text.contains("out/bad/cover.png"), "{text}");
     assert!(text.contains("[skipped] good/cover.png"));
     assert!(!text.contains("pass --overwrite") && !text.contains("[written]"));
-    assert!(
-        err.contains("0 new images written") && err.contains("3 withheld"),
-        "{err}"
+    assert_eq!(
+        text.matches("skipped output read/decode errors:").count(),
+        1
     );
-    assert!(
-        err.contains("4 decoded images failed quality checks (1 skipped outputs, 3 new results)"),
-        "{err}"
+    assert_eq!(
+        err.lines().last().unwrap(),
+        format!(
+            "error: quality audit gate triggered --fail-on fail: {audit_issues} · 0 written · 3 withheld"
+        )
     );
     assert!(
         err.contains("Check permissions") && err.contains("move only damaged outputs"),
@@ -2139,13 +2144,18 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     let result = run(root, &format!("{gate} --issues-only"));
     assert_eq!(result.status.code(), Some(1));
     let err = String::from_utf8_lossy(&result.stderr);
+    let text = String::from_utf8_lossy(&result.stdout);
     assert!(
-        err.contains("3 new images written") && err.contains("1 skipped output read/decode error"),
-        "{err}"
+        text.lines().next().unwrap().starts_with(&format!(
+            "Batch complete: 3 written · 2 skipped · {audit_issues} in "
+        )),
+        "{text}"
     );
-    assert!(
-        err.contains("4 decoded images failed quality checks (1 skipped outputs, 3 new results)"),
-        "{err}"
+    assert_eq!(
+        err.lines().last().unwrap(),
+        format!(
+            "error: quality audit gate `balanced` triggered --fail-on fail: {audit_issues} · 3 written"
+        )
     );
     assert!(root.join("out/missing/cover.png").is_file());
     let after = snapshot(root);
@@ -2158,8 +2168,11 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
     let bad = run(root, &format!("{base} --issues-only"));
     assert_eq!(bad.status.code(), Some(1));
     let text = String::from_utf8_lossy(&bad.stdout);
+    let mixed = "processing failures: 1 · skipped output read/decode errors: 1";
     assert!(
-        text.contains("1 failed") && text.contains("1 skipped output read/decode error"),
+        text.lines().next().unwrap().starts_with(&format!(
+            "Batch complete: 0 written · 5 skipped · {mixed} in "
+        )),
         "{text}"
     );
     let paths = text.replace('\\', "/");
@@ -2167,12 +2180,31 @@ fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
         paths.contains("[skipped] bad/cover.png") && !paths.contains("[skipped] good/cover.png")
     );
     assert!(!text.contains("pass --overwrite"));
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("z.png"));
+    let err = String::from_utf8_lossy(&bad.stderr);
+    assert!(err.contains("z.png"));
+    assert_eq!(
+        err.lines().last().unwrap(),
+        format!("error: batch completed with errors: {mixed} · 0 written")
+    );
     assert_eq!(snapshot(root), before);
     fs::remove_file(root.join("src/z.png")).unwrap();
 
     let text = succeed(root, base);
-    assert!(text.contains("1 skipped output read/decode error") && text.contains("0 failed"));
+    assert!(
+        text.lines().next().unwrap().starts_with(
+            "Batch complete: 0 written · 5 skipped · skipped output read/decode errors: 1 in "
+        ),
+        "{text}"
+    );
+    fs::remove_file(root.join("out/missing/cover.png")).unwrap();
+    let single = run(root, &format!("{base} --fail-on fail"));
+    assert_eq!(single.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&single.stderr);
+    assert_eq!(
+        err.lines().last().unwrap(),
+        "error: quality audit gate `balanced` triggered --fail-on fail: skipped output read/decode errors: 1 · 1 written"
+    );
+    assert!(root.join("out/missing/cover.png").is_file());
     fs::rename(root.join("out/bad/cover.png"), root.join("backup.png")).unwrap();
     assert!(succeed(root, base).contains("1 written"));
     let after = snapshot(root);

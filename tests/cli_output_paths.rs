@@ -3069,3 +3069,66 @@ fn collision_sources_distinguish_non_utf8_names() {
         r"`out/\xff.png`",
     );
 }
+
+#[test]
+fn a_recipe_at_the_output_is_not_reported_as_a_second_image() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("in")).unwrap();
+    fs::create_dir_all(root.join("out")).unwrap();
+    fs::write(root.join("in/a.jpg"), real_jpeg()).unwrap();
+    let recipe = fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/examples/clean-product.json"
+    ))
+    .unwrap();
+    fs::write(root.join("out/a.png"), &recipe).unwrap();
+    for flags in ["--overwrite", "", "--verify-existing", "--json"] {
+        let before = snapshot(root);
+        let args = format!("batch -i in -o out --format png -r out/a.png {flags}");
+        let result = run(root, &args);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        let error = String::from_utf8(result.stderr).unwrap();
+        #[cfg(windows)]
+        let error = error.replace('\\', "/");
+        assert!(
+            error.contains(
+                "multiple files would overwrite `out/a.png` (image): the output for input \
+                 `in/a.jpg` is the recipe `out/a.png` that this batch reads"
+            ),
+            "{args:?} {error}"
+        );
+        for wrong in [
+            "inputs `",
+            "--recursive",
+            "rename one copy",
+            "and `out/a.png`",
+        ] {
+            assert!(!error.contains(wrong), "{args:?} {error}");
+        }
+        assert_eq!(snapshot(root), before, "{args:?}");
+    }
+    // Recovery: a different output directory keeps the recipe and the photo.
+    let photo = fs::read(root.join("in/a.jpg")).unwrap();
+    succeed(root, "batch -i in -o new --format png -r out/a.png");
+    assert!(root.join("new/a.png").is_file());
+    assert_eq!(fs::read(root.join("out/a.png")).unwrap(), recipe);
+    assert_eq!(fs::read(root.join("in/a.jpg")).unwrap(), photo);
+}
+
+#[test]
+fn in_place_sibling_names_only_the_pair_that_maps_there() {
+    // In place, `a.jpg` maps onto the input `a.png`, whose own job writes
+    // the same file. The other input `b.png` maps elsewhere and is not named.
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::write(root.join("src/a.jpg"), real_jpeg()).unwrap();
+    let error = image_collision(
+        root,
+        "batch -i src -o src --format png --overwrite",
+        ["src/a.jpg", "src/a.png"],
+        "`src/a.png`",
+    );
+    assert!(!error.contains("b.png"), "{error}");
+}

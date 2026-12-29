@@ -124,6 +124,11 @@ pub struct OutputPlan {
     outputs: HashMap<PathBuf, PathBuf>,
     // The input whose image job reserved each output key.
     image_inputs: HashMap<PathBuf, PathBuf>,
+    // Planned image output for each image input, as spelled by the caller.
+    // A recipe or other non-image input never appears here.
+    image_jobs: HashMap<PathBuf, PathBuf>,
+    // Inputs read as a recipe, keyed like `inputs`.
+    recipes: HashSet<PathBuf>,
     directories: HashMap<PathBuf, PathBuf>,
     checked_overwrites: HashSet<PathBuf>,
     batch_destinations: HashSet<PathBuf>,
@@ -158,6 +163,30 @@ impl OutputPlan {
             .entry(file_id(path)?)
             .or_insert_with(|| path.to_owned());
         Ok(())
+    }
+
+    /// Register a recipe file the command reads. Same checks as `input`.
+    pub(crate) fn recipe(&mut self, path: &Path) -> Result<()> {
+        self.input(path)?;
+        let resolved = fs::canonicalize(path)
+            .map_err(|e| PixelPatchError::path_io("resolve input", path, e))?;
+        self.recipes.insert(key(&resolved));
+        Ok(())
+    }
+
+    /// Record that `input` is an image whose job will write `output`, before
+    /// any reservation. Only affects which diagnostic a conflict reports.
+    pub(crate) fn image_job(&mut self, input: &Path, output: &Path) {
+        self.image_jobs.insert(input.to_owned(), output.to_owned());
+    }
+
+    // True only when `other` is an image input whose own job writes the same
+    // file, as when converting `a.jpg` in place next to `a.png`.
+    fn maps_here(&self, other: &Path, key_here: &Path) -> bool {
+        self.image_jobs
+            .get(other)
+            .and_then(|planned| fs::canonicalize(planned).ok())
+            .is_some_and(|planned| key(&planned) == key_here)
     }
 
     /// Only a matching image job can replace its own input. A hard link
@@ -376,8 +405,14 @@ impl OutputPlan {
                 // Another input already owns this name and also maps to it.
                 if let Some(input) = input
                     && input != other
+                    && self.maps_here(other, &key)
                 {
                     return Err(duplicate_image(other, input, other, path));
+                }
+                if let Some(input) = input
+                    && self.recipes.contains(&key)
+                {
+                    return Err(overwrites_recipe(input, path, other));
                 }
                 return Err(duplicate(path, other, label));
             }
@@ -468,6 +503,17 @@ fn duplicate_image(first: &Path, second: &Path, earlier: &Path, path: &Path) -> 
          --overwrite cannot keep both and is not recommended here",
         diagnostic_path(first),
         diagnostic_path(second)
+    ))
+}
+
+fn overwrites_recipe(input: &Path, path: &Path, recipe: &Path) -> PixelPatchError {
+    PixelPatchError::BatchConflict(format!(
+        "multiple files would overwrite `{}` (image): the output for input `{}` is the \
+         recipe `{}` that this batch reads. Nothing was written. Choose an output \
+         directory that does not contain the recipe, or move the recipe elsewhere",
+        diagnostic_path(path),
+        diagnostic_path(input),
+        diagnostic_path(recipe)
     ))
 }
 

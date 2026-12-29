@@ -435,9 +435,9 @@ pub fn run_batch_observing_errors(
         plan.input(file)?;
     }
     if let Some(path) = recipe_path {
-        plan.input(path)?;
+        plan.recipe(path)?;
     }
-    let mut jobs = Vec::with_capacity(files.len());
+    let mut jobs: Vec<PathBuf> = Vec::with_capacity(files.len());
     for input in &files {
         let rel = input.strip_prefix(&options.input_dir).map_err(|_| {
             PixelPatchError::BatchConflict(format!(
@@ -452,8 +452,11 @@ pub fn run_batch_observing_errors(
         } else if OutputFormat::from_path(&output).is_none() {
             output.set_extension("png");
         }
-        plan.image(&output, input, options.overwrite, true)?;
+        plan.image_job(input, &output);
         jobs.push(output);
+    }
+    for (input, output) in files.iter().zip(&jobs) {
+        plan.image(output, input, options.overwrite, true)?;
     }
     if verify {
         plan.verified_auxiliaries(options.contact_sheet.as_deref(), report_path)?;

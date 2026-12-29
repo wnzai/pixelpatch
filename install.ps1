@@ -90,8 +90,13 @@ try {
     $ShaPath = Join-Path $TmpDir "$Asset.sha256"
 
     Write-Host "Downloading PixelPatch $Tag ($Target)..."
-    Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $ZipPath
-    Invoke-WebRequest -Uri "$BaseUrl/$Asset.sha256" -OutFile $ShaPath
+    # Windows PowerShell 5.1 can try to read an inaccessible console buffer
+    # when rendering download progress. Use a child scope even under irm | iex.
+    & {
+        $ProgressPreference = 'SilentlyContinue'
+        Invoke-WebRequest -Uri "$BaseUrl/$Asset" -OutFile $ZipPath
+        Invoke-WebRequest -Uri "$BaseUrl/$Asset.sha256" -OutFile $ShaPath
+    }
 
     $ExpectedHash = ((Get-Content $ShaPath -Raw).Trim() -split "\s+")[0].ToLowerInvariant()
     $ActualHash = (Get-FileHash $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()

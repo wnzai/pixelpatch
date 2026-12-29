@@ -354,8 +354,19 @@ def metadata_deadlines(work, destination, command, env, latest, package):
             source = source.replace('"$Releases/latest"', '"' + endpoint + '/latest"')
             source = source.replace("https://github.com/$Repo/releases/download/$Tag", endpoint + "/files")
             source = source.replace("Invoke-WebRequest -Uri", "Invoke-WebRequest -UseBasicParsing -Uri")
-            args = [command[0], "-NoProfile", "-NonInteractive", "-File", str(work / "delay.ps1"),
-                    "-InstallDir", str(destination), "-NoModifyPath"]
+            # Dot-source like the documented pipeline so a leaked preference is visible.
+            wrapper = work / "captured download.ps1"
+            wrapper.write_text(r"""param($Installer, $Destination)
+$ProgressPreference = 'Continue'
+try {
+    . $Installer -InstallDir $Destination -NoModifyPath
+} finally {
+    if ($ProgressPreference -ne 'Continue') { throw 'Download progress preference leaked' }
+    Write-Host "Caller progress restored: $ProgressPreference"
+}
+""")
+            args = [command[0], "-NoProfile", "-NonInteractive", "-File", str(wrapper),
+                    str(work / "delay.ps1"), str(destination)]
         else:
             source = source.replace("https://api.github.com/repos/${REPO}/releases/latest", endpoint + "/api")
             source = source.replace('"$releases/latest"', '"' + endpoint + '/latest"')
@@ -391,6 +402,9 @@ def metadata_deadlines(work, destination, command, env, latest, package):
             result = subprocess.run(args, env=isolated, cwd=work, capture_output=True, text=True,
                                     encoding="utf-8", errors="replace", timeout=45)
             elapsed = time.monotonic() - start
+            if WINDOWS:
+                require("Caller progress restored: Continue" in result.stdout,
+                        f"Caller preference check failed: {result}")
             require(requests[:2] == ["/api", "/latest"], f"Unexpected metadata sequence: {requests}")
             if mode == "both":
                 require(result.returncode and "Cannot resolve a stable release" in result.stderr
@@ -424,7 +438,7 @@ def redirect_upgrade(work, previous, latest, package):
         driver = work / "redirect driver.ps1"
         driver.write_text(r"""param($Installer, $Destination)
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+$ProgressPreference = 'Continue'
 Write-Host "Host $($PSVersionTable.PSVersion), SHA-256 via $((Get-Command Get-FileHash).Source)"
 function Get-ReleaseMetadata($Url, [switch]$HeadersOnly) {
     if ($HeadersOnly) {
@@ -436,6 +450,7 @@ function Get-ReleaseMetadata($Url, [switch]$HeadersOnly) {
     throw 'Simulated API 403'
 }
 function Invoke-WebRequest($Uri, $OutFile) {
+    if ($ProgressPreference -ne 'SilentlyContinue') { throw 'Download progress not scoped' }
     $url = "$env:PP_BASE/download/$env:PP_TAG/" + [IO.Path]::GetFileName($env:PP_ARCHIVE)
     if ($Uri -ceq $url) { Copy-Item -LiteralPath $env:PP_ARCHIVE -Destination $OutFile }
     elseif ($Uri -ceq "$url.sha256") {
@@ -443,7 +458,11 @@ function Invoke-WebRequest($Uri, $OutFile) {
         else { Copy-Item -LiteralPath "$env:PP_ARCHIVE.sha256" -Destination $OutFile }
     } else { throw "Unexpected asset URL: $Uri" }
 }
-& $Installer -InstallDir $Destination -NoModifyPath
+try {
+    . $Installer -InstallDir $Destination -NoModifyPath
+} finally {
+    if ($ProgressPreference -ne 'Continue') { throw 'Caller progress preference changed' }
+}
 """)
         commands = [[shell, "-NoProfile", "-NonInteractive", "-File", str(driver),
                      str(fixture), str(destination)] for shell in ("powershell.exe", "pwsh")]

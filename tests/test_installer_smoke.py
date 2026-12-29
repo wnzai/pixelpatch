@@ -126,6 +126,7 @@ class DeliveryUpgradeChecks(unittest.TestCase):
                                 PIXELPATCH_EXPECTED_COMMIT="a" * 40), \
                         patch.object(smoke, "latest_tag", return_value="v0.6.0"), \
                         patch.object(smoke, "install", install), patch.object(smoke, "reference"), \
+                        patch.object(smoke, "redirect_upgrade"), \
                         patch.object(smoke, "check_cli"), patch.object(smoke, "run", run), \
                         patch.object(smoke, "process_images", return_value={"a.png": digest}), \
                         contextlib.redirect_stdout(io.StringIO()) as log:
@@ -174,6 +175,44 @@ class PosixPathChecks(unittest.TestCase):
         Path(str(archive) + ".sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
         self.env = {"HOME": str(self.home), "TMPDIR": str(self.home),
                     "PIXELPATCH_LOCAL_ARCHIVE": str(archive), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
+    def test_public_redirect_with_local_fixture(self):
+        # Exercise the same redirect matrix as native CI without a network or published binaries.
+        archive = Path(self.env.pop("PIXELPATCH_LOCAL_ARCHIVE"))
+        target = subprocess.check_output(
+            ["sh", "-c", (smoke.ROOT / "install.sh").read_text().split("resolve_version()")[0]
+             + "\ndetect_target"], env=self.env, text=True)
+        renamed = self.home / f"pixelpatch-v0.6.0-{target}.tar.gz"
+        archive.rename(renamed)
+        Path(str(archive) + ".sha256").rename(Path(str(renamed) + ".sha256"))
+        archive = renamed
+        prior = self.home / "previous"
+        prior.write_bytes(b"old executable")
+        digest = smoke.sha(archive.read_bytes())
+        executable = smoke.sha((self.home / "pixelpatch").read_bytes())
+
+        def seed(tag, destination, work, package):
+            destination.mkdir()
+            (destination / smoke.EXE).write_bytes(prior.read_bytes())
+            return dict(self.env, PIXELPATCH_INSTALL_DIR=str(destination), PIXELPATCH_VERSION=tag)
+
+        with patch.object(smoke, "install", seed), patch.object(smoke, "check_cli"):
+            smoke.redirect_upgrade(self.home, (None, None, smoke.sha(prior.read_bytes())),
+                                   "v0.6.0", (archive, digest, executable))
+
+    def test_latest_rejects_invalid_repository_before_lookup(self):
+        curl = self.other / "curl"
+        curl.write_text("#!/bin/sh\ntouch called\nexit 22\n")
+        curl.chmod(0o755)
+        self.env.pop("PIXELPATCH_LOCAL_ARCHIVE")
+        self.env["PATH"] = str(self.other) + os.pathsep + self.env["PATH"]
+        for repo in ("owner/..", "owner/repo?x", "owner/thing/extra", "owner/name\nmore"):
+            with self.subTest(repo=repo):
+                result = subprocess.run(["sh", str(smoke.ROOT / "install.sh")], cwd=self.home,
+                                        env=dict(self.env, PIXELPATCH_REPO=repo), capture_output=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(b"PIXELPATCH_VERSION=", result.stderr)
+                self.assertFalse((self.home / "called").exists())
 
     def shell(self, *args):
         result = subprocess.run(["/bin/sh", *args], cwd=self.home, env=self.env,

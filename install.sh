@@ -54,9 +54,38 @@ resolve_version() {
     return
   fi
 
+  recovery="Cannot resolve a stable release. Choose a stable tag from https://github.com/$REPO/releases and retry, for example: curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | PIXELPATCH_VERSION=v0.6.0 sh"
+  printf '%s\n' "$REPO" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$' &&
+    [ "${REPO#*/}" != "." ] && [ "${REPO#*/}" != ".." ] || err "$recovery"
+  case "$REPO" in *[[:cntrl:]]*) err "$recovery" ;; esac
+
   api_url="https://api.github.com/repos/${REPO}/releases/latest"
-  tag="$(curl -fsSL "$api_url" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-  [ -n "$tag" ] || err "failed to resolve latest release tag from $api_url"
+  stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+  if api_code="$(curl -q -fsS -o "$tmpdir/latest.json" -w '%{http_code}' "$api_url")" &&
+    [ "$api_code" = 200 ]; then
+    tag="$(sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$tmpdir/latest.json" | head -n 1)"
+    if printf '%s\n' "$tag" | grep -Eq "$stable"; then
+      printf '%s' "$tag"
+      return
+    fi
+  fi
+
+  # Read the first response only. Never follow an unverified Location or parse HTML.
+  releases="https://github.com/$REPO/releases"
+  printf 'Latest API unavailable. Checking %s/latest\n' "$releases" >&2
+  code="$(curl -q -sS -D "$tmpdir/latest.headers" -o /dev/null -w '%{http_code}' "$releases/latest")" ||
+    err "$recovery"
+  case "$code" in 301|302|303|307|308) ;; *) err "$recovery" ;; esac
+  location="$(awk '
+    /^HTTP\// { count = 0; value = ""; next }
+    tolower($1) == "location:" { count++; sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); value = $0 }
+    END { if (count != 1) exit 1; print value }
+  ' "$tmpdir/latest.headers")" || err "$recovery"
+  case "$location" in
+    "$releases/tag/"*) tag="${location#"$releases/tag/"}" ;;
+    *) err "$recovery" ;;
+  esac
+  printf '%s\n' "$tag" | grep -Eq "$stable" || err "$recovery"
   printf '%s' "$tag"
 }
 

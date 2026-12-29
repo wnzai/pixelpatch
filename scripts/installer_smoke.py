@@ -157,7 +157,7 @@ def process_images(work, env, label, originals):
 def latest_tag():
     # Resolve the public redirect independently of the installer's API lookup.
     with urlopen("https://github.com/wnzai/pixelpatch/releases/latest", timeout=60) as response:
-        latest = response.url.rsplit("/", 1)[-1]
+        latest = response.url.removeprefix("https://github.com/wnzai/pixelpatch/releases/tag/")
     require(re.fullmatch(r"v\d+\.\d+\.\d+", latest), f"Unexpected release tag: {latest}")
     return latest
 
@@ -295,6 +295,125 @@ def release_expectations():
     return tag, commit.lower()
 
 
+def redirect_upgrade(work, previous, latest, package):
+    """Replay metadata faults against real released archives without changing user PATH."""
+    destination = work / "redirect upgrade bin"
+    archive, digest, binary = package
+    base = "https://github.com/wnzai/pixelpatch/releases"
+    good = f"{base}/tag/{latest}"
+    if WINDOWS:
+        # Substitute only the request factory in a temporary copy. Exercise the
+        # installer's actual status, Location and checksum handling in both shells.
+        source = (ROOT / "install.ps1").read_text()
+        factory = '[System.Net.WebRequest]::Create("$Releases/latest")'
+        require(source.count(factory) == 1, "Unexpected redirect request factory")
+        fixture = work / "redirect fixture.ps1"
+        fixture.write_text(source.replace(factory, '(New-TestRequest "$Releases/latest")'))
+        driver = work / "redirect driver.ps1"
+        driver.write_text(r"""param($Installer, $Destination)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Write-Host "Host $($PSVersionTable.PSVersion), SHA-256 via $((Get-Command Get-FileHash).Source)"
+function Invoke-RestMethod {
+    if ($env:PP_API -eq 'ok') { return @{tag_name=$env:PP_TAG} }
+    if ($env:PP_API -eq 'invalid') { return @{tag_name='v1.0.0-rc1'} }
+    throw 'Simulated API 403'
+}
+function New-TestRequest($Uri) {
+    if ($Uri -cne "$env:PP_BASE/latest") { throw 'Unexpected latest URL' }
+    $request = [pscustomobject]@{AllowAutoRedirect=$true; UserAgent=''}
+    $request | Add-Member ScriptMethod GetResponse {
+        if ($this.AllowAutoRedirect) { throw 'Unexpected redirect following' }
+        $reply = [pscustomobject]@{StatusCode=[int]$env:PP_CODE; Headers=@{Location=$env:PP_LOCATION}}
+        $reply | Add-Member ScriptMethod Close {}
+        return $reply
+    }
+    return $request
+}
+function Invoke-WebRequest($Uri, $OutFile) {
+    $url = "$env:PP_BASE/download/$env:PP_TAG/" + [IO.Path]::GetFileName($env:PP_ARCHIVE)
+    if ($Uri -ceq $url) { Copy-Item -LiteralPath $env:PP_ARCHIVE -Destination $OutFile }
+    elseif ($Uri -ceq "$url.sha256") {
+        if ($env:PP_BAD -eq 'yes') { Set-Content $OutFile ('0' * 64) -Encoding ascii }
+        else { Copy-Item -LiteralPath "$env:PP_ARCHIVE.sha256" -Destination $OutFile }
+    } else { throw "Unexpected asset URL: $Uri" }
+}
+& $Installer -InstallDir $Destination -NoModifyPath
+""")
+        commands = [[shell, "-NoProfile", "-NonInteractive", "-File", str(driver),
+                     str(fixture), str(destination)] for shell in ("powershell.exe", "pwsh")]
+    else:
+        tools = work / "redirect tools"
+        tools.mkdir()
+        curl = tools / "curl"
+        curl.write_text(r"""#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -D) headers=$2; shift ;;
+    -o) output=$2; shift ;;
+    -w) shift ;;
+    -L|*SL) follow=yes ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+asset="$PP_BASE/download/$PP_TAG/${PP_ARCHIVE##*/}"
+case "$url" in
+  https://api.github.com/repos/wnzai/pixelpatch/releases/latest)
+    case "$PP_API" in
+      ok) printf '{"tag_name":"%s"}' "$PP_TAG" > "$output"; printf 200 ;;
+      invalid) printf '{"tag_name":"v1.0.0-rc1"}' > "$output"; printf 200 ;;
+      *) exit 22 ;;
+    esac ;;
+  "$PP_BASE/latest")
+    [ -z "${follow:-}" ] || exit 3
+    printf 'HTTP/2 %s\r\nLocation: %s\r\n\r\n' "$PP_CODE" "$PP_LOCATION" > "$headers"
+    printf '%s' "$PP_CODE" ;;
+  "$asset") cp "$PP_ARCHIVE" "$output" ;;
+  "$asset.sha256")
+    if [ "$PP_BAD" = yes ]; then printf '%064d' 0 > "$output"
+    else cp "$PP_ARCHIVE.sha256" "$output"; fi ;;
+  *) exit 4 ;;
+esac
+""")
+        curl.chmod(0o755)
+        commands = [["sh", str(ROOT / "install.sh")]]
+    for command in commands:
+        # Each host starts with the pinned old binary and its own pristine environment.
+        env = install(RESUME_RELEASE, destination, work, previous)
+        check_cli(RESUME_RELEASE, destination, env, work)
+        env.pop("PIXELPATCH_VERSION", None)
+        env.update(PP_ARCHIVE=str(archive), PP_BASE=base, PP_TAG=latest, PP_API="403")
+        if WINDOWS:
+            # The Actions parent runs pwsh. Windows PowerShell 5.1 needs its own
+            # Microsoft.PowerShell.Utility module for the real Get-FileHash.
+            env["PSMODULEPATH"] = str(Path(shutil.which(command[0])).parent / "Modules")
+        else:
+            env["PATH"] = str(tools) + os.pathsep + env["PATH"]
+        for code, location in [(503, good), (200, good), (302, ""), (302, good + "-rc1"),
+                               (302, good + "?download"), (302, good.replace("https:", "http:")),
+                               (302, good.replace("github.com", "github.com.invalid")),
+                               (302, good.replace("wnzai/", "other/")), (302, good + "/extra")]:
+            env.update(PP_CODE=str(code), PP_LOCATION=location, PP_BAD="no")
+            run(command, env, work, "Cannot resolve a stable release")
+            require(sha((destination / EXE).read_bytes()) == previous[2], "Resolution replaced old CLI")
+        # A healthy API must go directly to the asset even if the public page fails.
+        env.update(PP_API="ok", PP_CODE="503", PP_LOCATION=good, PP_BAD="yes")
+        run(command, env, work, "SHA-256 verification failed")
+        env.update(PP_API="invalid", PP_CODE="302", PP_LOCATION=good, PP_BAD="yes")
+        run(command, env, work, "SHA-256 verification failed")
+        require(sha((destination / EXE).read_bytes()) == previous[2], "Bad SHA replaced old CLI")
+        check_cli(RESUME_RELEASE, destination, env, work)
+        env.update(PP_API="403", PP_BAD="no")
+        log = run(command, env, work)
+        require(f"SHA-256 verified: {digest}" in log and sha((destination / EXE).read_bytes()) == binary,
+                "Redirect upgrade did not install the verified public binary")
+        check_cli(latest, destination, env, work)
+        print(log.strip())
+        print(f"{command[0]} simulated API 403, verified redirect upgrade {RESUME_RELEASE} -> {latest}")
+
+
 def latest_upgrade(work, destination, originals):
     expected = release_expectations()
     latest = latest_tag()
@@ -309,7 +428,9 @@ def latest_upgrade(work, destination, originals):
     require({name: sha((work / name).read_bytes()) for name in originals} == originals,
             "Original images changed before delivery upgrade")
     print(f"In-place public upgrade: {RESUME_RELEASE} -> {latest}")
-    env = install(RESUME_RELEASE, destination, work, reference(RESUME_RELEASE, work))
+    previous = reference(RESUME_RELEASE, work)
+    package = reference(latest, work)
+    env = install(RESUME_RELEASE, destination, work, previous)
     check_cli(RESUME_RELEASE, destination, env, work)
     album = work / "delivery album"
     album.mkdir()
@@ -329,7 +450,7 @@ def latest_upgrade(work, destination, originals):
     for path, record in protected.items():
         print(f"Before upgrade {path.relative_to(work)}: SHA-256 {record[3]}")
 
-    env = install(None, destination, work, reference(latest, work))
+    env = install(None, destination, work, package)
     check_cli(latest, destination, env, work)
     version = json.loads(run(["pixelpatch", "version", "--json"], env, work))
     print(f"Installed {destination / EXE}: version={version.get('version')} "
@@ -349,6 +470,7 @@ def latest_upgrade(work, destination, originals):
                    "--root", "published", "--issues-only"], env, work)
     check_unchanged(protected)
     print(summary.strip())
+    redirect_upgrade(work, previous, latest, package)
     if expected:
         print(f"PASS public in-place upgrade tag={latest} build_commit={expected[1]}")
     print(f"{RESUME_RELEASE} -> {latest}: {len(outputs)} verified, recipe, images and attachments unchanged")

@@ -16,8 +16,41 @@ if ([Environment]::Is64BitOperatingSystem -eq $false) {
 }
 
 if ($Version -eq "latest") {
-    $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "pixelpatch-installer" }
-    $Tag = $release.tag_name
+    $Recovery = "Cannot resolve a stable release. Choose a stable tag from https://github.com/$Repo/releases and retry, for example: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1))) -Version v0.6.0"
+    if ($Repo -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}\z)[A-Za-z0-9_.-]+\z') {
+        throw $Recovery
+    }
+    $Stable = '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z'
+    try {
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "pixelpatch-installer" } -MaximumRedirection 0
+        $Tag = $release.tag_name
+    } catch {
+        $Tag = $null
+    }
+    if ($Tag -isnot [string] -or $Tag -cnotmatch $Stable) {
+        $Releases = "https://github.com/$Repo/releases"
+        Write-Host "Latest API unavailable. Checking $Releases/latest"
+        # WebRequest exposes the original Location on both Windows PowerShell and pwsh.
+        $response = $null
+        try {
+            $request = [System.Net.WebRequest]::Create("$Releases/latest")
+            $request.AllowAutoRedirect = $false
+            $request.UserAgent = "pixelpatch-installer"
+            $response = $request.GetResponse()
+            $location = $response.Headers['Location']
+            $prefix = "$Releases/tag/"
+            if ([int]$response.StatusCode -notin 301, 302, 303, 307, 308 -or
+                !$location -or !$location.StartsWith($prefix, [StringComparison]::Ordinal)) {
+                throw $Recovery
+            }
+            $Tag = $location.Substring($prefix.Length)
+            if ($Tag -cnotmatch $Stable) { throw $Recovery }
+        } catch {
+            throw $Recovery
+        } finally {
+            if ($response) { $response.Close() }
+        }
+    }
 } elseif ($Version.StartsWith("v")) {
     $Tag = $Version
 } else {

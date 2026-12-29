@@ -1,10 +1,95 @@
-"""Exercise the Linux smoke assertions without downloading or installing anything."""
+"""Exercise the POSIX installer and smoke assertions with isolated local fixtures."""
+import hashlib
 import os
 from pathlib import Path
+import subprocess
+import tarfile
 import tempfile
 import unittest
 
 from scripts import installer_smoke as smoke
+
+
+@unittest.skipUnless(os.name == "posix", "install.sh runs on macOS and Linux")
+class PosixPathChecks(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name).resolve()
+        self.bin = self.home / ".local" / "bin"
+        self.other = self.home / "other tools"
+        self.other.mkdir()
+        fake = self.home / "pixelpatch"
+        fake.write_text("#!/bin/sh\nprintf 'target %s\\n' \"$*\"\n")
+        archive = self.home / "fixture.tar.gz"
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(fake, arcname="release/pixelpatch")
+        Path(str(archive) + ".sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
+        self.env = {"HOME": str(self.home), "TMPDIR": str(self.home),
+                    "PIXELPATCH_LOCAL_ARCHIVE": str(archive), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
+    def shell(self, *args):
+        result = subprocess.run(["/bin/sh", *args], cwd=self.home, env=self.env,
+                                capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def install(self, *prefix):
+        self.env["PATH"] = os.pathsep.join([*map(str, prefix), self.env["PATH"]])
+        return self.shell(str(smoke.ROOT / "install.sh"))
+
+    def check_commands(self, output):
+        # Execute the printed examples verbatim in a fresh, isolated shell.
+        commands = [line.strip() for line in output.splitlines() if line.startswith("  ")]
+        direct = [line for line in commands if line.startswith("'")]
+        self.assertEqual(self.shell("-ec", "\n".join(direct)).splitlines(),
+                         ["target --version", "target doctor", "target serve --port 7860"])
+        repair = [line for line in commands if line.startswith(("export PATH=", "hash -r"))]
+        self.assertEqual(len(repair), 2)
+        self.assertEqual(self.shell("-ec", "\n".join(repair + ["command -v pixelpatch", "pixelpatch --version"])),
+                         str(self.bin / "pixelpatch") + "\ntarget --version\n")
+
+    def test_path_precedence(self):
+        shadow = self.other / "pixelpatch"
+        shadow.write_text("#!/bin/sh\ntouch ran-other\nexit 42\n")
+        shadow.chmod(0o755)
+        output = self.install(self.other, self.bin)
+        self.assertIn("different", output)
+        self.assertIn(str(shadow), output)
+        self.assertNotIn("  pixelpatch doctor", output)
+        self.assertTrue(shadow.is_file())
+        self.check_commands(output)
+        self.assertFalse((self.home / "ran-other").exists())
+
+    def test_installed_first(self):
+        output = self.install(self.bin)
+        self.assertIn("resolves to the installed file", output)
+        self.assertNotIn("export PATH=", output)
+        self.assertIn("  pixelpatch doctor", output)
+        self.assertIn("hash -r", output)
+
+    def test_same_file_via_symlink(self):
+        (self.other / "pixelpatch").symlink_to(self.bin / "pixelpatch")
+        output = self.install(self.other)
+        self.assertIn("resolves to the installed file", output)
+        self.assertNotIn("export PATH=", output)
+
+    def test_missing_with_literal_shell_characters(self):
+        self.bin = self.home / """tools 'n' "quotes" $HOME $(touch unexpected) `touch injected` & ! * [a]"""
+        self.env["PIXELPATCH_INSTALL_DIR"] = str(self.bin)
+        output = self.install()
+        self.assertIn("not found on PATH", output)
+        self.assertNotIn("  pixelpatch doctor", output)
+        self.check_commands(output)
+        self.assertFalse((self.home / "unexpected").exists())
+        self.assertFalse((self.home / "injected").exists())
+
+    def test_colon_in_directory_requires_direct_commands(self):
+        self.env["PIXELPATCH_INSTALL_DIR"] = "private:bin"
+        output = self.install()
+        self.assertIn("cannot be a PATH entry", output)
+        self.assertNotIn("export PATH=", output)
+        self.assertIn(f"  '{self.home}/private:bin/pixelpatch' --version", output)
 
 
 class ResumeChecks(unittest.TestCase):

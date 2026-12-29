@@ -70,6 +70,57 @@ sha256_file() {
   fi
 }
 
+# Quote a literal argument for pasting into a POSIX shell. End the quoted
+# string at each apostrophe, emit an escaped apostrophe, then reopen it.
+shell_quote() {
+  rest=$1
+  printf "'"
+  while [ "${rest#*\'}" != "$rest" ]; do
+    printf '%s' "${rest%%\'*}" "'\''"
+    rest=${rest#*\'}
+  done
+  printf "%s'" "$rest"
+}
+
+next_steps() {
+  # Inspect the installer's command search without running a different binary.
+  resolved="$(command -v pixelpatch || :)"
+  if [ -n "$resolved" ] && [ "$resolved" -ef "$dest" ]; then
+    log "In the installer shell, pixelpatch resolves to the installed file."
+    log "If your terminal cached a different path, run hash -r before continuing."
+    log ""
+    log "Next steps:"
+    log "  pixelpatch doctor"
+    log "  pixelpatch serve --port 7860"
+    return
+  fi
+
+  log ""
+  if [ -n "$resolved" ]; then
+    log "Warning: pixelpatch resolves to a different command: $(shell_quote "$resolved")"
+  else
+    log "Note: pixelpatch was not found on PATH."
+  fi
+  case "$INSTALL_DIR" in
+    /*) dir=$INSTALL_DIR ;;
+    *)  dir=$PWD/$INSTALL_DIR ;;
+  esac
+  executable="$(shell_quote "$dir/pixelpatch")"
+  log "Use the installed file directly:"
+  log "  $executable --version"
+  log "  $executable doctor"
+  log "  $executable serve --port 7860"
+  log ""
+  case "$dir" in
+    *:*) log "A directory containing ':' cannot be a PATH entry. Use the full path above." ;;
+    *)
+      log "To put this directory first for the current shell and clear cached paths:"
+      log "  export PATH=$(shell_quote "$dir"):\"\$PATH\""
+      log "  hash -r"
+      ;;
+  esac
+}
+
 main() {
   need_cmd tar
   target="$(detect_target)"
@@ -131,19 +182,7 @@ main() {
   log "Installed to ${dest}"
   "$dest" --version || err "installed binary failed --version check"
 
-  case ":${PATH}:" in
-    *":${INSTALL_DIR}:"*) ;;
-    *)
-      log ""
-      log "Note: ${INSTALL_DIR} is not in your PATH. Add it to your shell profile:"
-      log "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-      ;;
-  esac
-
-  log ""
-  log "Next steps:"
-  log "  pixelpatch doctor"
-  log "  pixelpatch serve --port 7860"
+  next_steps
 }
 
 main "$@"

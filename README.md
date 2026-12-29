@@ -92,6 +92,17 @@ cargo install --git https://github.com/wnzai/pixelpatch --tag v0.5.1 --locked
 
 **Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. Run `pixelpatch --version` to see the version number. You can reuse saved `version: 1` JSON recipes directly.
 
+On **macOS and Linux**, compare `command -v pixelpatch` in your terminal with the installer's destination. Another copy can take precedence even if the destination directory is on `PATH`. To check the default installation directly, run `"$HOME/.local/bin/pixelpatch" --version` and `"$HOME/.local/bin/pixelpatch" doctor`. For a custom `PIXELPATCH_INSTALL_DIR`, use the path printed by the installer.
+
+To prefer the default directory in this terminal only, run the following commands. The installer leaves other copies and shell profiles alone. If your shell still chooses another command, check for an alias or function with `type pixelpatch`.
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+hash -r
+command -v pixelpatch
+pixelpatch --version
+```
+
 ### 2. Run a full local pipeline in 30 seconds
 
 ```sh

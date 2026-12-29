@@ -1,5 +1,5 @@
 //! Optional source identification. Only the validated object ID and a
-//! three-state working tree flag are embedded in the executable.
+//! three-state tracked-file flag are embedded in the executable.
 use std::env;
 use std::path::Path;
 use std::process::Command;
@@ -23,7 +23,7 @@ fn git(args: &[&str]) -> Option<Vec<u8>> {
 
 fn watch(path: &str) {
     // Cargo directives are line-oriented. Never turn a filename into a directive.
-    if !path.contains(['\n', '\r']) && Path::new(path).exists() {
+    if !path.contains(['\n', '\r']) {
         println!("cargo::rerun-if-changed={path}");
     }
 }
@@ -38,7 +38,6 @@ fn revision() -> Option<String> {
 fn main() {
     println!("cargo::rerun-if-env-changed=PATH");
     watch("build.rs");
-    watch("src");
     watch("Cargo.toml");
     watch("Cargo.lock");
 
@@ -54,26 +53,24 @@ fn main() {
             if let Some(path) = git(&["rev-parse", "--git-path", name])
                 && let Ok(path) = std::str::from_utf8(&path)
             {
-                watch(path.trim_end_matches(['\r', '\n']));
+                let location = path.trim_end_matches(['\r', '\n']);
+                if Path::new(location).exists() {
+                    watch(location);
+                }
             }
         }
         commit = revision();
         if commit.is_some() {
-            // Watch source files, never the whole root (which includes target).
-            if let Some(paths) = git(&[
-                "ls-files",
-                "-z",
-                "--cached",
-                "--others",
-                "--exclude-standard",
-            ]) {
+            // Keep deleted tracked paths registered so restoration is observed.
+            // Watch tracked files only, never the whole root (which includes target).
+            if let Some(paths) = git(&["ls-files", "-z", "--cached"]) {
                 for path in paths.split(|&b| b == 0) {
                     if let Ok(path) = std::str::from_utf8(path) {
                         watch(path);
                     }
                 }
             }
-            if let Some(changes) = git(&["status", "--porcelain=v1", "--untracked-files=normal"]) {
+            if let Some(changes) = git(&["status", "--porcelain=v1", "--untracked-files=no"]) {
                 dirty = if changes.is_empty() { "false" } else { "true" };
             }
         }

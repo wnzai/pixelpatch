@@ -48,15 +48,18 @@ fn diagnostics_describe_the_same_binary_without_changing_installer_version() {
             assert_eq!(json["local_only_pixels"], true);
             assert!(human.starts_with(expected.trim_end()));
         }
+        assert!(human.contains("tracked "));
         let commit = json["build_commit"].as_str().unwrap();
         if commit == "unknown" {
-            assert!(json["build_dirty"].is_null());
+            assert!(json["build_tracked_dirty"].is_null());
         } else {
             assert!(
                 matches!(commit.len(), 40 | 64)
                     && commit.bytes().all(|byte| byte.is_ascii_hexdigit())
             );
-            assert!(json["build_dirty"].is_boolean() || json["build_dirty"].is_null());
+            assert!(
+                json["build_tracked_dirty"].is_boolean() || json["build_tracked_dirty"].is_null()
+            );
         }
         assert!(
             human.contains(commit) && human.contains("source reference only"),
@@ -79,7 +82,7 @@ fn diagnostics_describe_the_same_binary_without_changing_installer_version() {
         }
         let identity = (
             &json["build_commit"],
-            &json["build_dirty"],
+            &json["build_tracked_dirty"],
             &json["capabilities"],
         );
         let identity = serde_json::to_value(identity).unwrap();
@@ -122,13 +125,13 @@ fn incremental_source_identity_follows_worktree_and_stops_at_package_root() {
         assert!(result.status.success(), "{:?}", result.stderr);
         String::from_utf8(result.stdout).unwrap().trim().to_owned()
     };
-    let build = |dir: &Path| {
+    let run_probe = |dir: &Path, target: &str| {
         let result = Command::new(env!("CARGO"))
             .current_dir(dir)
             .env("GIT_DIR", repo.join(".git"))
             .env("GIT_WORK_TREE", &repo)
             .args(["run", "--quiet", "--offline", "--target-dir"])
-            .arg(tmp.path().join("target"))
+            .arg(tmp.path().join(target))
             .output()
             .unwrap();
         assert!(
@@ -138,8 +141,10 @@ fn incremental_source_identity_follows_worktree_and_stops_at_package_root() {
         );
         String::from_utf8(result.stdout).unwrap().trim().to_owned()
     };
+    let build = |dir: &Path| run_probe(dir, "target");
     git(&repo, &["init"]);
     assert_eq!(build(&repo), "unknown unknown");
+    std::fs::write(repo.join("tracked.txt"), "tracked").unwrap();
     git(&repo, &["add", "."]);
     git(&repo, &["commit", "-m", "fixture"]);
     let first = git(&repo, &["rev-parse", "HEAD"]);
@@ -151,9 +156,24 @@ fn incremental_source_identity_follows_worktree_and_stops_at_package_root() {
     let next = git(&linked, &["rev-parse", "HEAD"]);
     assert_ne!(first, next);
     assert_eq!(build(&linked), format!("{next} false"));
-    std::fs::write(linked.join("src/new.rs"), "// dirty").unwrap();
+    // No intervening git status or index refresh. Use a fresh target
+    // with the untracked file present and compare it to the cached result.
+    let extra = linked.join("extra.txt");
+    std::fs::write(&extra, "untracked").unwrap();
+    assert_eq!(build(&linked), format!("{next} false"));
+    assert_eq!(run_probe(&linked, "fresh"), format!("{next} false"));
+    std::fs::remove_file(extra).unwrap();
+    assert_eq!(build(&linked), format!("{next} false"));
+    let source = linked.join("src/main.rs");
+    let original = std::fs::read(&source).unwrap();
+    std::fs::write(&source, [original.as_slice(), b"\n// modified"].concat()).unwrap();
     assert_eq!(build(&linked), format!("{next} true"));
-    std::fs::remove_file(linked.join("src/new.rs")).unwrap();
+    std::fs::write(&source, original).unwrap();
+    assert_eq!(build(&linked), format!("{next} false"));
+    let tracked = linked.join("tracked.txt");
+    std::fs::remove_file(&tracked).unwrap();
+    assert_eq!(build(&linked), format!("{next} true"));
+    std::fs::write(tracked, "tracked").unwrap();
     assert_eq!(build(&linked), format!("{next} false"));
     let nested = repo.join("nested");
     std::fs::create_dir_all(nested.join("src")).unwrap();
@@ -161,4 +181,71 @@ fn incremental_source_identity_follows_worktree_and_stops_at_package_root() {
         std::fs::copy(repo.join(file), nested.join(file)).unwrap();
     }
     assert_eq!(build(&nested), "unknown unknown");
+}
+
+#[test]
+fn doctor_distinguishes_path_membership_from_first_native_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("old release");
+    let new = tmp.path().join("current build");
+    let empty = tmp.path().join("empty");
+    for dir in [&old, &new, &empty] {
+        std::fs::create_dir(dir).unwrap();
+    }
+    let name = format!("pixelpatch{}", std::env::consts::EXE_SUFFIX);
+    let bin = new.join(&name);
+    std::fs::copy(env!("CARGO_BIN_EXE_pixelpatch"), &bin).unwrap();
+    let shadow = old.join(&name);
+    std::fs::write(&shadow, "#!/bin/sh\\n/usr/bin/touch ran").unwrap();
+    let doctor = |dirs: &[&Path]| {
+        let output = Command::new(&bin)
+            .current_dir(tmp.path())
+            .env("PATH", std::env::join_paths(dirs).unwrap())
+            .args(["doctor", "--json"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(doctor(&[&old, &new])["path_same_file"], true);
+        std::fs::set_permissions(&shadow, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let conflict = doctor(&[&old, &new]);
+    assert_eq!(conflict["path_first_executable"], shadow.to_str().unwrap());
+    assert_eq!(conflict["path_same_file"], false);
+    assert!(
+        conflict["path_warning"]
+            .as_str()
+            .unwrap()
+            .contains("PATH conflict")
+    );
+    assert!(!tmp.path().join("ran").exists());
+    let human = Command::new(&bin)
+        .env("PATH", std::env::join_paths([&old, &new]).unwrap())
+        .arg("doctor")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(human.stdout)
+            .unwrap()
+            .contains("PATH conflict")
+    );
+    let preferred = doctor(&[&new, &old]);
+    assert_eq!(preferred["path_same_file"], true);
+    assert!(preferred["path_warning"].is_null());
+    let missing = doctor(&[&empty]);
+    assert!(missing["path_first_executable"].is_null());
+    assert!(missing["path_same_file"].is_null());
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&shadow).unwrap();
+        std::os::unix::fs::symlink(&bin, &shadow).unwrap();
+        let link = doctor(&[&old]);
+        assert_eq!(link["path_first_executable"], shadow.to_str().unwrap());
+        assert_eq!(link["path_same_file"], true);
+        assert_eq!(link["executable_in_path"], false);
+    }
 }

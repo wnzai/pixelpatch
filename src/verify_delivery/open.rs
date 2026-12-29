@@ -17,6 +17,14 @@ pub(super) struct Root {
     _lock: File,
 }
 
+/// The volume and file number of an opened or enumerated regular file. Used
+/// only to pair report rows with directory entries, never to read content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct Identity {
+    device: u64,
+    file: u64,
+}
+
 pub(super) enum Kind {
     File,
     Directory,
@@ -114,6 +122,11 @@ impl Root {
 
     #[cfg(unix)]
     fn open_regular(dir: &File, name: &std::ffi::OsStr) -> io::Result<File> {
+        Self::open_identified(dir, name).map(|(file, _)| file)
+    }
+
+    #[cfg(unix)]
+    fn open_identified(dir: &File, name: &std::ffi::OsStr) -> io::Result<(File, Identity)> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, fstat, openat, statat};
         // Reject devices and FIFOs before opening. Recheck the open descriptor
         // as well, so a replacement cannot redirect us to a link or block here.
@@ -137,11 +150,44 @@ impl Root {
         {
             return Err(rejected("entry changed during verification"));
         }
-        Ok(file)
+        let identity = Identity {
+            device: meta.st_dev as u64,
+            file: meta.st_ino as u64,
+        };
+        Ok((file, identity))
+    }
+
+    /// Metadata only, without following links or opening the entry.
+    #[cfg(unix)]
+    pub(super) fn identity(&self, name: &std::ffi::OsStr) -> Option<Identity> {
+        use rustix::fs::{AtFlags, FileType, statat};
+        let stat = statat(&self.dir, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        (FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile).then_some(Identity {
+            device: stat.st_dev as u64,
+            file: stat.st_ino as u64,
+        })
+    }
+
+    /// Opens the entry for attributes only (no data access) and never follows
+    /// a reparse point.
+    #[cfg(windows)]
+    pub(super) fn identity(&self, name: &std::ffi::OsStr) -> Option<Identity> {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        let file = File::options()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+            .open(self.dir.join(name))
+            .ok()?;
+        handle_identity(&file, false).ok()
     }
 
     #[cfg(unix)]
-    pub(super) fn image(&self, path: &str) -> Result<File, Status> {
+    pub(super) fn image(&self, path: &str) -> Result<(File, Identity), Status> {
         use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, statat};
         let (parents, leaf) = path.rsplit_once('/').unwrap_or(("", path));
         let mut parent = None;
@@ -156,12 +202,12 @@ impl Root {
                 openat(dir, name, flags, Mode::empty()).map_err(io::Error::from)?,
             ));
         }
-        Self::open_regular(parent.as_ref().unwrap_or(&self.dir), leaf.as_ref())
+        Self::open_identified(parent.as_ref().unwrap_or(&self.dir), leaf.as_ref())
             .map_err(Status::from)
     }
 
     #[cfg(windows)]
-    pub(super) fn image(&self, path: &str) -> Result<File, Status> {
+    pub(super) fn image(&self, path: &str) -> Result<(File, Identity), Status> {
         let mut current = self.dir.clone();
         // Keep each ancestor open without FILE_SHARE_DELETE until the leaf
         // has been opened, preventing a junction substitution on the walk.
@@ -172,7 +218,8 @@ impl Root {
             let directory = parts.peek().is_some();
             let file = checked_handle(&current, directory)?;
             if !directory {
-                return Ok(file);
+                let identity = handle_identity(&file, true)?;
+                return Ok((file, identity));
             }
             ancestors.push(file);
         }
@@ -190,13 +237,10 @@ fn rejected(reason: &str) -> io::Error {
 
 #[cfg(windows)]
 fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
-    use std::os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    };
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, GetFileInformationByHandle,
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ,
     };
     let file = File::options()
         .read(true)
@@ -215,11 +259,7 @@ fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
         }));
     }
     if !directory {
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        // SAFETY: the live File owns the handle and info is writable for the call.
-        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let info = file_information(&file)?;
         if info.nNumberOfLinks != 1 {
             return Err(rejected(if info.nNumberOfLinks > 1 {
                 "multiple hard links"
@@ -229,6 +269,40 @@ fn checked_handle(path: &Path, directory: bool) -> io::Result<File> {
         }
     }
     Ok(file)
+}
+
+#[cfg(windows)]
+fn file_information(
+    file: &File,
+) -> io::Result<windows_sys::Win32::Storage::FileSystem::BY_HANDLE_FILE_INFORMATION> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the live File owns the handle and info is writable for the call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info)
+}
+
+#[cfg(windows)]
+fn handle_identity(file: &File, single_link: bool) -> io::Result<Identity> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+    let meta = file.metadata()?;
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_file() {
+        return Err(rejected("not a regular file"));
+    }
+    let info = file_information(file)?;
+    if single_link && info.nNumberOfLinks != 1 {
+        return Err(rejected("entry changed during verification"));
+    }
+    Ok(Identity {
+        device: u64::from(info.dwVolumeSerialNumber),
+        file: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
 }
 
 // Inspect only the rejected directory entry on Unix. Rebuild it just like

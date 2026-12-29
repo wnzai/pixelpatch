@@ -2,7 +2,7 @@
 mod directory;
 mod open;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Read};
 use std::path::Path;
 
@@ -103,6 +103,8 @@ struct Counts {
 
 #[derive(Serialize)]
 struct Checked {
+    #[serde(skip)]
+    identity: Option<open::Identity>,
     id: String,
     output_relative_path: Option<String>,
     delivery: Delivery,
@@ -341,12 +343,13 @@ fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification
             .context("missing output_relative_path")?;
         let expected_sha256 = row.sha256.context("missing sha256")?;
         let mut actual = None;
+        let mut identity = None;
         let status = match (&path, &expected_sha256) {
             _ if delivery == Delivery::NotWritten => Status::NotWritten,
-            (Some(path), Some(expected)) => match root
-                .image(path)
-                .and_then(|file| hash_file(file).map_err(|_| Status::Unreadable))
-            {
+            (Some(path), Some(expected)) => match root.image(path).and_then(|(file, id)| {
+                identity = Some(id);
+                hash_file(file).map_err(|_| Status::Unreadable)
+            }) {
                 Ok(hash) => {
                     let matches = hash.eq_ignore_ascii_case(expected);
                     actual = Some(hash);
@@ -370,6 +373,7 @@ fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification
             Status::NotWritten => counts.not_written += 1,
         }
         items.push(Checked {
+            identity,
             id: row.audit.id,
             output_relative_path: path,
             delivery,
@@ -378,6 +382,26 @@ fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification
             actual_sha256: actual,
             status,
         });
+    }
+    // A receiving volume can fold names that were distinct for the sender, so
+    // two rows may open one file. Neither row can confirm it.
+    let mut opened = HashMap::<open::Identity, usize>::new();
+    for item in &items {
+        if let Some(identity) = item.identity {
+            *opened.entry(identity).or_default() += 1;
+        }
+    }
+    for item in &mut items {
+        if item.identity.is_some_and(|identity| opened[&identity] > 1) {
+            match item.status {
+                Status::Match => counts.matched -= 1,
+                Status::Mismatch => counts.mismatched -= 1,
+                Status::Unreadable => counts.unreadable -= 1,
+                _ => continue,
+            }
+            item.status = Status::UnsafePath;
+            counts.unsafe_path += 1;
+        }
     }
     let directory_check = reject_extra.then(|| directory::scan(root, &items));
     Ok(Verification {

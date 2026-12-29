@@ -45,11 +45,25 @@ detect_target() {
   esac
 }
 
+# A shell may defer traps for a foreground command or command substitution.
+# Keep curl a direct child and use the interruptible POSIX wait builtin.
+download() {
+  curl "$@" </dev/null &
+  download_pid=$!
+  if wait "$download_pid"; then
+    download_status=0
+  else
+    download_status=$?
+  fi
+  download_pid=""
+  return "$download_status"
+}
+
 resolve_version() {
   if [ "$REQUESTED_VERSION" != "latest" ]; then
     case "$REQUESTED_VERSION" in
-      v*) printf '%s' "$REQUESTED_VERSION" ;;
-      *)  printf 'v%s' "$REQUESTED_VERSION" ;;
+      v*) version=$REQUESTED_VERSION ;;
+      *)  version="v$REQUESTED_VERSION" ;;
     esac
     return
   fi
@@ -61,11 +75,11 @@ resolve_version() {
 
   api_url="https://api.github.com/repos/${REPO}/releases/latest"
   stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-  if api_code="$(curl -q --connect-timeout 5 --max-time 10 -fsS -o "$tmpdir/latest.json" -w '%{http_code}' "$api_url")" &&
-    [ "$api_code" = 200 ]; then
+  if download -q --connect-timeout 5 --max-time 10 -fsS -o "$tmpdir/latest.json" -w '%{http_code}' "$api_url" > "$tmpdir/api.code" &&
+    [ "$(cat "$tmpdir/api.code")" = 200 ]; then
     tag="$(sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$tmpdir/latest.json" | head -n 1)"
     if printf '%s\n' "$tag" | grep -Eq "$stable"; then
-      printf '%s' "$tag"
+      version=$tag
       return
     fi
   fi
@@ -73,9 +87,9 @@ resolve_version() {
   # Read the first response only. Never follow an unverified Location or parse HTML.
   releases="https://github.com/$REPO/releases"
   printf 'Latest API unavailable. Checking %s/latest\n' "$releases" >&2
-  code="$(curl -q --connect-timeout 5 --max-time 10 -sS -D "$tmpdir/latest.headers" -o /dev/null -w '%{http_code}' "$releases/latest")" ||
+  download -q --connect-timeout 5 --max-time 10 -sS -D "$tmpdir/latest.headers" -o /dev/null -w '%{http_code}' "$releases/latest" > "$tmpdir/redirect.code" ||
     err "$recovery"
-  case "$code" in 301|302|303|307|308) ;; *) err "$recovery" ;; esac
+  case "$(cat "$tmpdir/redirect.code")" in 301|302|303|307|308) ;; *) err "$recovery" ;; esac
   location="$(awk '
     /^HTTP\// { count = 0; value = ""; next }
     tolower($1) == "location:" { count++; sub(/^[^:]*:[ \t]*/, ""); sub(/\r$/, ""); value = $0 }
@@ -86,7 +100,7 @@ resolve_version() {
     *) err "$recovery" ;;
   esac
   printf '%s\n' "$tag" | grep -Eq "$stable" || err "$recovery"
-  printf '%s' "$tag"
+  version=$tag
 }
 
 sha256_file() {
@@ -164,9 +178,18 @@ main() {
       rm -rf "$tmpdir"
     fi
   }
+  download_pid=""
+  cancel() {
+    trap '' INT TERM
+    if [ -n "$download_pid" ]; then
+      kill -TERM "$download_pid" 2>/dev/null || :
+      wait "$download_pid" 2>/dev/null || :
+    fi
+    exit "$1"
+  }
   trap 'cleanup' EXIT
-  trap 'cleanup; exit 130' INT
-  trap 'cleanup; exit 143' TERM
+  trap 'cancel 130' INT
+  trap 'cancel 143' TERM
 
   if [ -n "${PIXELPATCH_LOCAL_ARCHIVE:-}" ]; then
     archive_path="$PIXELPATCH_LOCAL_ARCHIVE"
@@ -176,15 +199,15 @@ main() {
     log "Installing PixelPatch from local archive ($target)..."
   else
     need_cmd curl
-    version="$(resolve_version)"
+    resolve_version
     asset="pixelpatch-${version}-${target}.tar.gz"
     base_url="https://github.com/${REPO}/releases/download/${version}"
     archive_path="${tmpdir}/${asset}"
     sha_path="${tmpdir}/${asset}.sha256"
 
     log "Downloading PixelPatch ${version} for ${target}..."
-    curl -fsSL "${base_url}/${asset}" -o "$archive_path" || err "failed to download ${base_url}/${asset}"
-    curl -fsSL "${base_url}/${asset}.sha256" -o "$sha_path" || err "failed to download ${base_url}/${asset}.sha256"
+    download -fsSL "${base_url}/${asset}" -o "$archive_path" || err "failed to download ${base_url}/${asset}"
+    download -fsSL "${base_url}/${asset}.sha256" -o "$sha_path" || err "failed to download ${base_url}/${asset}.sha256"
   fi
 
   expected_sha="$(awk '{print $1}' "$sha_path" | tr '[:upper:]' '[:lower:]')"

@@ -4,6 +4,9 @@ import io
 import json
 from unittest.mock import patch
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import signal
+import threading
 import os
 from pathlib import Path
 import subprocess
@@ -175,6 +178,136 @@ class PosixPathChecks(unittest.TestCase):
         Path(str(archive) + ".sha256").write_text(hashlib.sha256(archive.read_bytes()).hexdigest())
         self.env = {"HOME": str(self.home), "TMPDIR": str(self.home),
                     "PIXELPATCH_LOCAL_ARCHIVE": str(archive), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+
+    def test_cancel_only_the_active_download(self):
+        """Real curl, piped installer, blocked socket and an unrelated in-flight upgrade."""
+        archive = Path(self.env.pop("PIXELPATCH_LOCAL_ARCHIVE"))
+        tools = self.other
+        curl = tools / "curl"
+        curl.write_text('#!/bin/sh\nprintf "%s\\n" "$$" >> "$PID_LOG"\nexec /usr/bin/curl "$@"\n')
+        curl.chmod(0o755)
+        self.env.update(PATH=str(tools) + os.pathsep + self.env["PATH"],
+                        NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        script = (smoke.ROOT / "install.sh").read_text()
+        good = b'{"tag_name":"v0.6.0"}'
+        replies = {"api": good, "archive": archive.read_bytes(),
+                   "checksum": Path(str(archive) + ".sha256").read_bytes()}
+        calls = []
+        blocked = threading.Event()
+        closed = threading.Event()
+        other_ready = threading.Event()
+        resume = threading.Event()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                owner, part = self.path.strip("/").split("/")
+                calls.append((owner, part))
+                if owner == "parallel" and part == "api":
+                    other_ready.set()
+                    if not resume.wait(15):
+                        return
+                if owner == "cancel" and part == stage:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "4096")
+                    self.end_headers()
+                    self.wfile.write(b"partial")
+                    blocked.set()
+                    self.connection.settimeout(12)
+                    try:
+                        if self.rfile.read(1) == b"":
+                            closed.set()
+                    except ConnectionResetError:
+                        closed.set()
+                    return
+                if part == "api" and stage == "fallback":
+                    self.send_error(403)
+                    return
+                data = replies[part]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(resume.set)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def launch(owner, shell):
+            root = self.home / owner
+            root.mkdir(exist_ok=True)
+            scratch = root / "scratch"
+            scratch.mkdir(exist_ok=True)
+            old = root / "bin" / "pixelpatch"
+            old.parent.mkdir(exist_ok=True)
+            old.write_bytes(b"prior binary")
+            url = f"http://127.0.0.1:{server.server_port}/{owner}"
+            source = script.replace("https://api.github.com/repos/${REPO}/releases/latest", url + "/api")
+            source = source.replace('"$releases/latest"', '"' + url + '/fallback"')
+            source = source.replace('"${base_url}/${asset}"', '"' + url + '/archive"')
+            source = source.replace('"${base_url}/${asset}.sha256"', '"' + url + '/checksum"')
+            env = dict(self.env, PIXELPATCH_INSTALL_DIR=str(old.parent), TMPDIR=str(scratch),
+                       PID_LOG=str(root / "children"))
+            proc = subprocess.Popen([shell], stdin=subprocess.PIPE, env=env, start_new_session=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=root)
+            proc.stdin.write(source.encode())
+            proc.stdin.close()
+            proc.stdin = None
+            return proc
+
+        def stop(proc):
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGTERM)
+            proc.communicate(timeout=5)
+
+        stage = "api"
+        other = launch("parallel", "/bin/sh")
+        self.addCleanup(stop, other)
+        self.assertTrue(other_ready.wait(5))
+        shells = ["/bin/sh"]
+        if Path("/bin/dash").exists() and not Path("/bin/dash").samefile("/bin/sh"):
+            shells.append("/bin/dash")
+        for shell in shells:
+            for stage, group in [("api", False), ("fallback", False), ("archive", False),
+                                 ("checksum", False), ("api", True)]:
+                with self.subTest(shell=shell, stage=stage, group=group):
+                    calls.clear()
+                    closed.clear()
+                    blocked.clear()
+                    proc = launch("cancel", shell)
+                    root = self.home / "cancel"
+                    before = smoke.file_snapshot([root / "bin" / "pixelpatch"])
+                    try:
+                        self.assertTrue(blocked.wait(4), calls)
+                        pid = int((root / "children").read_text().splitlines()[-1])
+                        os.kill(pid, 0)
+                        expected = list(calls)
+                        if group:
+                            os.killpg(proc.pid, signal.SIGTERM)
+                        else:
+                            proc.terminate()
+                        _, stderr = proc.communicate(timeout=3)
+                        self.assertEqual(proc.returncode, 143, stderr)
+                        self.assertTrue(closed.wait(1), "Download connection remained open")
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
+                        self.assertEqual(calls, expected)
+                        self.assertIsNone(other.poll())
+                        smoke.check_unchanged(before)
+                        self.assertEqual(list((root / "scratch").iterdir()), [])
+                        self.assertEqual(list((root / "bin").iterdir()), [root / "bin" / "pixelpatch"])
+                    finally:
+                        stop(proc)
+        resume.set()
+        stdout, stderr = other.communicate(timeout=5)
+        self.assertEqual(other.returncode, 0, stderr)
+        self.assertIn(b"SHA-256 verified:", stdout)
+        self.assertEqual((self.home / "parallel/bin/pixelpatch").read_bytes(),
+                         (self.home / "pixelpatch").read_bytes())
 
     def test_public_redirect_with_local_fixture(self):
         # Exercise the same redirect matrix as native CI without a network or published binaries.

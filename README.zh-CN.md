@@ -250,7 +250,7 @@ python3 -c 'import json,sys; [print(i["input"], "->", i["error"]) for i in json.
 ```
 
 ```sh
-"$work/source/target/release/pixelpatch" batch -i input -o fresh --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
+"$work/source/target/release/pixelpatch" batch -i input -o fresh --recursive --resize 61x47 --fit exact --format png --verify-existing --audit-report fresh-report.json --contact-sheet fresh-sheet.png
 ```
 
 ### 标签页草稿

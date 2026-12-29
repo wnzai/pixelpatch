@@ -92,6 +92,17 @@ cargo install --git https://github.com/wnzai/pixelpatch --tag v0.5.1 --locked
 
 **升级**时先退出正在运行的 PixelPatch，再运行对应平台的安装命令。使用 Cargo 时，在上面的命令末尾加上 `--force`。运行 `pixelpatch --version` 查看版本号。已保存的 `version: 1` JSON 配方可直接复用。
 
+在 **macOS 和 Linux** 上，请在当前终端运行 `command -v pixelpatch`，与安装器显示的目标路径核对。即使目标目录在 `PATH` 中，排在前面的另一个副本也可能优先。默认安装可直接运行 `"$HOME/.local/bin/pixelpatch" --version` 和 `"$HOME/.local/bin/pixelpatch" doctor`。如果自定义了 `PIXELPATCH_INSTALL_DIR`，请使用安装器输出的目标路径。
+
+以下命令仅在当前终端内将默认目录前置并刷新命令缓存。安装器不会删除其他目录中的副本或修改 shell 配置。如果仍命中其他命令，可用 `type pixelpatch` 检查别名或函数。
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+hash -r
+command -v pixelpatch
+pixelpatch --version
+```
+
 ### 2. 30 秒跑通完整本地管线
 
 ```sh

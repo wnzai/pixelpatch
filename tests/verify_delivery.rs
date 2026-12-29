@@ -1677,3 +1677,180 @@ fn higher_directory_aliases_keep_their_existing_os_resolution() {
     );
     assert_eq!(before, inventory(dir));
 }
+
+// A name the receiving volume treats as equivalent (case, ß/SS, ς/σ, ligatures)
+// opens the listed file under another spelling. Only that exact file pairs with
+// its row; another independent file with the same bytes stays extra.
+fn rename_through(from: &Path, to: &Path) {
+    let hold = from.with_file_name("rename-hold");
+    fs::rename(from, &hold).unwrap();
+    fs::rename(&hold, to).unwrap();
+}
+
+fn single_photo_album(folder: &str, leaf: &str) -> TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let source = if folder.is_empty() {
+        root.join("source")
+    } else {
+        root.join("source").join(folder)
+    };
+    fs::create_dir_all(&source).unwrap();
+    fs::write(
+        source.join(format!("{leaf}.png")),
+        generate_sample_png_bytes(80, 48).unwrap(),
+    )
+    .unwrap();
+    cli(
+        root,
+        &[
+            "batch",
+            "-i",
+            "source",
+            "-o",
+            "received",
+            "--recursive",
+            "--format",
+            "jpeg",
+            "--include-delivery",
+            "--audit-report",
+            "audit.json",
+        ],
+        0,
+    );
+    fs::remove_dir_all(root.join("source")).unwrap();
+    dir
+}
+
+fn listed(root: &Path, relative: &str) -> PathBuf {
+    root.join("received").join(relative)
+}
+
+#[test]
+fn strict_pairs_an_equivalent_spelling_only_with_the_file_it_opened() {
+    for (folder, leaf, new_folder, new_leaf) in [
+        ("Straße", "Σ", "STRASSE", "ς"),
+        ("", "Straße", "", "STRASSE"),
+        ("", "oﬃce", "", "office"),
+        ("a", "Photo", "A", "photo"),
+    ] {
+        let dir = single_photo_album(folder, leaf);
+        let root = dir.path();
+        let join = |folder: &str, leaf: &str| {
+            if folder.is_empty() {
+                format!("{leaf}.jpg")
+            } else {
+                format!("{folder}/{leaf}.jpg")
+            }
+        };
+        let original = listed(root, &join(folder, leaf));
+        let renamed = listed(root, &join(new_folder, new_leaf));
+        let bytes = fs::read(&original).unwrap();
+        if folder != new_folder {
+            // Rename the folder, then the leaf inside it.
+            rename_through(original.parent().unwrap(), renamed.parent().unwrap());
+            rename_through(&renamed.with_file_name(format!("{leaf}.jpg")), &renamed);
+        } else {
+            rename_through(&original, &renamed);
+        }
+        let equivalent =
+            original.is_file() && original.metadata().unwrap().len() as usize == bytes.len();
+        let label = format!("{folder}/{leaf} -> {new_folder}/{new_leaf}");
+        if !equivalent {
+            // Case-sensitive or non-folding volume: the listed spelling is gone
+            // and the renamed one is an unlisted file.
+            let checked = strict_json(root, 1);
+            assert_eq!(checked["counts"]["missing"], 1, "{label}");
+            assert_eq!(checked["directory_check"]["extra_files"], 1, "{label}");
+            continue;
+        }
+        let checked = strict_json(root, 0);
+        assert_eq!(checked["counts"]["matched"], 1, "{label}");
+        assert_eq!(checked["directory_check"]["extra_files"], 0, "{label}");
+        // Same bytes, independent file: still extra, named by its own path.
+        let twin = root.join("received").join("twin.jpg");
+        fs::write(&twin, &bytes).unwrap();
+        let checked = strict_json(root, 1);
+        let issues = checked["directory_check"]["issues"].as_array().unwrap();
+        assert_eq!(issues.len(), 1, "{label} {issues:?}");
+        assert_eq!(issues[0]["relative_path"], "twin.jpg", "{label}");
+        fs::remove_file(&twin).unwrap();
+        // Changed bytes are a mismatch, never an extra under the new name.
+        fs::write(&renamed, &bytes[..bytes.len() - 1]).unwrap();
+        let checked = strict_json(root, 1);
+        assert_eq!(checked["counts"]["mismatched"], 1, "{label}");
+        assert_eq!(checked["directory_check"]["extra_files"], 0, "{label}");
+        fs::write(&renamed, &bytes).unwrap();
+        strict_json(root, 0);
+        // Restoring the listed spelling still passes.
+        rename_through(&renamed, &original);
+        strict_json(root, 0);
+    }
+}
+
+#[test]
+fn two_rows_that_open_one_file_never_both_match_in_either_mode() {
+    let dir = single_photo_album("", "Straße");
+    let root = dir.path();
+    if !listed(root, "STRASSE.jpg").is_file() {
+        // A case-sensitive volume keeps two names apart, so this cannot occur.
+        return;
+    }
+    let mut data = report(root);
+    let mut second = data["items"][0].clone();
+    second["id"] = json!("STRASSE.png");
+    second["label"] = json!("STRASSE.png");
+    second["filename"] = json!("STRASSE.jpg");
+    second["output_relative_path"] = json!("STRASSE.jpg");
+    data["items"].as_array_mut().unwrap().push(second);
+    data["total_items"] = json!(2);
+    data["passed"] = json!(data["passed"].as_u64().unwrap() * 2);
+    data["total_bytes"] = json!(data["total_bytes"].as_u64().unwrap() * 2);
+    data["delivery_counts"]["written"] = json!(2);
+    store(root, &data);
+    let before = inventory(root);
+    let default = verify(root, 1);
+    assert_eq!(default["counts"]["matched"], 0);
+    assert_eq!(default["counts"]["unsafe_path"], 2);
+    let checked = strict_json(root, 1);
+    assert_eq!(checked["counts"]["matched"], 0);
+    assert_eq!(checked["counts"]["unsafe_path"], 2);
+    assert_eq!(checked["directory_check"]["extra_files"], 0);
+    let text = strict(root, &["--issues-only"], 1);
+    assert!(text.contains("path safety"), "{text}");
+    assert_eq!(inventory(root), before);
+}
+
+#[test]
+fn distinct_files_with_equal_bytes_each_need_their_own_row() {
+    let dir = album();
+    let root = dir.path();
+    let bytes = fs::read(listed(root, "a/photo.jpg")).unwrap();
+    fs::write(listed(root, "a/copy.jpg"), &bytes).unwrap();
+    let checked = strict_json(root, 1);
+    assert_eq!(checked["counts"]["matched"], 2);
+    let issues = checked["directory_check"]["issues"].as_array().unwrap();
+    // The album keeps its original PNGs as extras; only the copy is new.
+    assert!(
+        issues
+            .iter()
+            .any(|row| row["relative_path"] == "a/copy.jpg")
+    );
+    assert!(
+        !issues
+            .iter()
+            .any(|row| row["relative_path"] == "a/photo.jpg")
+    );
+    fs::remove_file(listed(root, "a/copy.jpg")).unwrap();
+    let without = strict_json(root, 1);
+    assert_eq!(
+        without["directory_check"]["issues"]
+            .as_array()
+            .unwrap()
+            .len(),
+        issues.len() - 1
+    );
+    fs::write(listed(root, "a/copy.jpg"), &bytes).unwrap();
+    // The default mode keeps ignoring extras and stays one to one.
+    assert_eq!(verify(root, 0)["counts"]["matched"], 2);
+}

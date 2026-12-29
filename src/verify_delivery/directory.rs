@@ -5,8 +5,8 @@ use std::ffi::{OsStr, OsString};
 
 use serde::{Serialize, Serializer};
 
-use super::open::{Kind, Root};
-use super::{Checked, Status, key};
+use super::Checked;
+use super::open::{Identity, Kind, Root};
 
 #[derive(Serialize, PartialEq, Eq, Copy, Clone)]
 #[serde(rename_all = "snake_case")]
@@ -112,34 +112,59 @@ struct Frame {
     children: std::vec::IntoIter<OsString>,
 }
 
-// Compare regular files only. An exact spelling wins, regardless of enumeration
-// order. One report row can account for at most one on-disk name, including on
-// case-sensitive volumes that use a case-insensitive report key.
+// Compare regular files only. Each report row accounts for at most one entry.
+// The exact spelling wins regardless of enumeration order. Any other spelling
+// belongs to a row only if it is the same file the row actually opened (same
+// volume and file number), never because two names fold to one string. A
+// distinct file with an equivalent name on a case-sensitive volume stays extra.
 struct Listing<'a> {
-    remaining: HashMap<String, (&'a str, Status)>,
-    aliases: Vec<(String, OsString)>,
+    exact: HashMap<&'a str, usize>,
+    opened: HashMap<Identity, Vec<usize>>,
+    claimed: Vec<bool>,
+    others: Vec<(OsString, Option<Identity>)>,
 }
 
-impl Listing<'_> {
-    fn record(&mut self, path: OsString, check: &mut Check) {
-        let Some(actual) = path.to_str() else {
-            return check.add(path, IssueKind::ExtraFile);
-        };
-        let k = key(actual);
-        match self.remaining.get(&k) {
-            Some(&(expected, _)) if expected == actual => {
-                self.remaining.remove(&k);
+impl<'a> Listing<'a> {
+    fn new(items: &'a [Checked]) -> Self {
+        let mut exact = HashMap::new();
+        let mut opened = HashMap::<Identity, Vec<usize>>::new();
+        for (index, item) in items.iter().enumerate() {
+            if let Some(path) = item.output_relative_path.as_deref() {
+                exact.insert(path, index);
             }
-            Some(&(_, status)) if status != Status::Missing => self.aliases.push((k, path)),
-            _ => check.add(path, IssueKind::ExtraFile),
+            if let Some(identity) = item.identity {
+                opened.entry(identity).or_default().push(index);
+            }
+        }
+        Self {
+            exact,
+            opened,
+            claimed: vec![false; items.len()],
+            others: Vec::new(),
         }
     }
 
+    /// Returns true when the entry is listed under this exact spelling.
+    fn claim_exact(&mut self, path: &OsStr) -> bool {
+        let Some(&index) = path.to_str().and_then(|path| self.exact.get(path)) else {
+            return false;
+        };
+        !std::mem::replace(&mut self.claimed[index], true)
+    }
+
+    fn record(&mut self, path: OsString, identity: Option<Identity>) {
+        self.others.push((path, identity));
+    }
+
     fn finish(mut self, check: &mut Check) {
-        self.aliases.sort_unstable();
-        for (k, path) in self.aliases {
-            if self.remaining.remove(&k).is_none() {
-                check.add(path, IssueKind::ExtraFile);
+        self.others.sort_unstable();
+        for (path, identity) in self.others {
+            let row = identity
+                .and_then(|identity| self.opened.get(&identity))
+                .and_then(|rows| rows.iter().copied().find(|&row| !self.claimed[row]));
+            match row {
+                Some(row) => self.claimed[row] = true,
+                None => check.add(path, IssueKind::ExtraFile),
             }
         }
     }
@@ -150,7 +175,13 @@ impl Frame {
         let mut children = Vec::new();
         let result = dir.visit(|name, kind| match kind {
             Kind::Directory => children.push(name.to_owned()),
-            Kind::File => listing.record(join(&path, name), check),
+            Kind::File => {
+                let entry = join(&path, name);
+                // Read identity metadata only for names that are not listed.
+                if !listing.claim_exact(&entry) {
+                    listing.record(entry, dir.identity(name));
+                }
+            }
             Kind::Unsafe => check.add(join(&path, name), IssueKind::UnsafeEntry),
             Kind::Unreadable => check.add(join(&path, name), IssueKind::Unreadable),
         });
@@ -172,17 +203,7 @@ impl Frame {
 
 pub(super) fn scan(root: Root, items: &[Checked]) -> Check {
     let mut check = Check::default();
-    let remaining = items
-        .iter()
-        .filter_map(|item| {
-            let path = item.output_relative_path.as_deref()?;
-            Some((key(path), (path, item.status)))
-        })
-        .collect::<HashMap<_, _>>();
-    let mut listing = Listing {
-        remaining,
-        aliases: Vec::new(),
-    };
+    let mut listing = Listing::new(items);
 
     // Keep only one open directory per level. Hold ancestors until all their
     // children have been processed, without recursing on the native stack.

@@ -263,6 +263,48 @@ def linux_resume(work, destination, env):
     check_cli(latest, latest_bin, env, work)
 
 
+def windows_resolution(work, originals, baseline, earlier, release):
+    """Use the verified public archive and change only a child process PATH."""
+    installer = str(ROOT / "install.ps1")
+    target = work / "Pat's new bin $tools & files"
+    binary = target / EXE
+    old = earlier / EXE
+    old_hash = sha(old.read_bytes())
+    probe = work / "resolution.ps1"
+    probe.write_text("""param($Installer, $Destination, $Archive, $Tag)
+$ErrorActionPreference = 'Stop'
+$process = $env:Path
+$user = [Environment]::GetEnvironmentVariable('Path', 'User')
+$machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+function Invoke-WebRequest($Uri, $OutFile) {
+    $source = if ($Uri.EndsWith('.sha256')) { "$Archive.sha256" } else { $Archive }
+    Copy-Item -LiteralPath $source -Destination $OutFile
+}
+& $Installer -InstallDir $Destination -Version $Tag -NoModifyPath
+if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
+    $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
+$command = Get-Command pixelpatch -ErrorAction SilentlyContinue
+if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 'Lookup: missing' }
+""")
+    pwsh = shutil.which("pwsh")
+    system = str(Path(os.environ["SystemRoot"]) / "System32")
+    for label, entries, expected in [("shadowed", [earlier, target], old),
+                                    ("first", [target, earlier], binary), ("absent", [], None)]:
+        env = os.environ.copy()
+        env["PATH"] = os.pathsep.join(map(str, [*entries, system]))
+        log = run([pwsh, "-NoProfile", "-NonInteractive", "-File", str(probe), installer,
+                   str(target), str(release[0]), RESUME_RELEASE], env, work)
+        print(f"Isolated Windows PATH {label}:\n{log.strip()}")
+        require(f"Lookup: {expected or 'missing'}" in log, f"Unexpected resolution: {log}")
+        require(sha(binary.read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
+                "The target or earlier copy changed unexpectedly")
+        require(process_images(work, {**env, "PATH": str(target) + os.pathsep + env["PATH"]},
+                               "lookup-" + label, originals) == baseline, "Saved recipe mismatch")
+        if expected != binary:
+            require("  pixelpatch doctor" not in log and "  pixelpatch serve" not in log,
+                    "Bare next steps select a different command or no command")
+
+
 def windows_defaults(work, originals, baseline, old, new):
     """Exercise persistent user PATH only on a disposable hosted runner."""
     require(os.environ.get("GITHUB_ACTIONS") == "true"
@@ -403,6 +445,8 @@ def smoke(work):
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
     if not WINDOWS:
         linux_resume(work, upgrade, env)
+    if WINDOWS:
+        windows_resolution(work, originals, baseline, fresh, reference(RESUME_RELEASE, work))
     if WINDOWS and os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
         windows_defaults(work, originals, baseline, old, new)
         require((work / "saved.json").read_bytes() == recipe, "Default retry changed the saved recipe")

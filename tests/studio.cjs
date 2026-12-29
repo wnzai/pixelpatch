@@ -6927,6 +6927,84 @@ async function checkRecipeToast(browser, url, binary) {
     await waitForOpacity("1");
     assert.ok(await editor.evaluate(el => el === document.activeElement));
     assert.equal(await editor.inputValue(), draft + typed);
+    // Open the TXT chooser from the keyboard while the ID disclosure stays
+    // open. Keep typing at the top before the local status expires.
+    await page.setViewportSize({width: 568, height: 240});
+    const webkit = browser.browserType().name() === "webkit";
+    const chooseText = async bytes => {
+      for (const id of ["saveEditorTextBtn", "loadEditorTextBtn"]) {
+        await page.keyboard.press(webkit ? "Alt+Tab" : "Tab");
+        assert.equal(await active(), id);
+      }
+      const event = page.waitForEvent("filechooser");
+      await page.keyboard.press("Enter");
+      const chooser = await event;
+      assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
+      await chooser.setFiles({name: "multi.txt", mimeType: "text/plain", buffer: bytes});
+    };
+    const chinese = await page.evaluate(() => document.documentElement.lang.startsWith("zh"));
+    const loaded = chinese ? /原文已在本地载入。应用 JSON 后才更新预览。/ : /Text loaded locally. Apply JSON to update the preview./;
+    const failed = chinese ? /无法按 UTF-8 读取原文，请换一个文件重试。/ : /Could not read this file as UTF-8 text. Try another file./;
+    const checkTyping = async (text, notice) => {
+      assert.equal(await active(), "recipeJsonArea");
+      await page.keyboard.press(webkit ? "Meta+ArrowUp" : "Control+Home");
+      // Some hosts handle Control+Home as a page shortcut.
+      if (await editor.evaluate(el => el.selectionStart !== 0)) {
+        for (let i = 0; i < 5; i++) await page.keyboard.press("ArrowUp");
+        await page.keyboard.press("Home");
+      }
+      assert.equal(await editor.evaluate(el => el.selectionStart), 0);
+      const first = "首行 Focus-ABCDE";
+      const second = "第二行 abcdefghijk TESTING-0123456789";
+      await page.keyboard.insertText(first);
+      await page.keyboard.press("Enter");
+      await page.keyboard.insertText(second);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await editor.inputValue(), first + "\n" + second + text);
+      assert.equal(await editor.evaluate(el => el.selectionStart), first.length + 1 + second.length);
+      assert.equal(await active(), "recipeJsonArea");
+      assert.equal(await toast.getAttribute("role"), "status");
+      assert.equal(await toast.getAttribute("aria-live"), "polite");
+      assert.match(await toast.textContent(), notice);
+      assert.doesNotMatch(await toast.textContent(), /download|下载/i);
+      const overlap = await page.evaluate(() => {
+        const r = document.querySelector("#recipeJsonArea").getBoundingClientRect();
+        const toast = document.querySelector("#toast");
+        const b = toast.getBoundingClientRect();
+        if (getComputedStyle(toast).opacity === "0") return 0;
+        return Math.max(0, Math.min(r.right, b.right) - Math.max(r.left, b.left))
+          * Math.max(0, Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top));
+      });
+      assert.equal(overlap, 0, "TXT status covers the focused editor");
+      assert.match(await toast.locator("span:first-child").textContent(), notice);
+      assert.equal(await toast.locator(".compact-toast").getAttribute("aria-hidden"), "true");
+      assert.match(await toast.locator(".compact-toast").textContent(), notice === loaded
+        ? /Not applied|尚未应用/ : /UTF-8 read failed|UTF-8 读取失败/);
+    };
+    const multi = "绿 🌱\nfirst\nlast";
+    await chooseText(Buffer.from(multi));
+    await page.waitForFunction(value => document.querySelector("#recipeJsonArea").value === value, multi);
+    await checkTyping(multi, loaded);
+    await page.setViewportSize({width: 568, height: 140});
+    await editor.evaluate(el => el.scrollIntoView({block: "center"}));
+    await waitForOpacity("0");
+    assert.match(await toast.textContent(), loaded);
+    await page.setViewportSize({width: 568, height: 320});
+    await waitForOpacity("1");
+    const unchanged = await editor.inputValue();
+    await page.setViewportSize({width: 568, height: 240});
+    await chooseText(Buffer.from([0xc3, 0x28]));
+    await page.waitForFunction(() => document.querySelector("#toast").textContent.includes("UTF-8"));
+    assert.equal(await editor.inputValue(), unchanged);
+    assert.equal(await active(), "loadEditorTextBtn");
+    for (const id of ["saveEditorTextBtn", "recipeJsonArea"]) {
+      await page.keyboard.press(webkit ? "Alt+Shift+Tab" : "Shift+Tab");
+      assert.equal(await active(), id);
+    }
+    await checkTyping(unchanged, failed);
+    await page.waitForSelector("#toast.hidden", {state: "attached", timeout: 4000});
+    assert.equal(await active(), "recipeJsonArea");
+    console.log("TXT keyboard success and read failure keep the first two lines clear");
     console.log("Recipe toast passed both saves, editor typing at 568×240 and short viewport recovery");
   }, [
     ["recipe toast context.close", () => context.close()],

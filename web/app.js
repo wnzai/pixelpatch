@@ -397,7 +397,8 @@
     const isPack = toast.owner === state.pack?.data;
     let protectedAreas = essential;
     let controls = essential;
-    const isRecipe = toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn;
+    const isRecipe = toast.trigger === els.saveRecipeFileBtn || toast.trigger === els.saveRecipeIdBtn
+      || toast.trigger === els.loadEditorTextBtn;
     if (isRecipe) {
       // Touch can leave focus elsewhere. Keep both saves clear in History
       // and the toolbar clear when scrolling back to the top.
@@ -2202,14 +2203,16 @@
       // must not silently become replacement characters on the next save.
       text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
     } catch {
-      if (current()) showToast(message("Could not read this file as UTF-8 text. Try another file."));
+      if (current()) showToast(message("Could not read this file as UTF-8 text. Try another file."),
+        null, els.loadEditorTextBtn, "UTF-8 read failed. Try another file.");
       return;
     }
     if (!current()) return;
     // The textarea exposes LF line endings. Reopening the same text should
     // not add a recovery entry or rewrite a tab draft.
     if (text.replace(/\r\n?/g, "\n") !== els.recipeJsonArea.value) restoreText(text, true);
-    showToast(message("Text loaded locally. Apply JSON to update the preview."));
+    showToast(message("Text loaded locally. Apply JSON to update the preview."),
+      null, els.loadEditorTextBtn, "Text loaded locally. Not applied.");
   }
 
   function restoreText(text, fromFile = false) {

@@ -74,51 +74,89 @@ fn album(root: &Path) -> BTreeMap<PathBuf, String> {
 }
 
 #[test]
-fn verified_run_with_attachments_names_them_and_writes_no_images() {
-    let cases: [(&[&str], &[&str], &str); 3] = [
+fn verified_run_with_attachments_names_kinds_once_and_each_path_once() {
+    const REPORT: &str = "报告 收据.json";
+    const SHEET: &str = "联系表 总览.png";
+    // (extra args, summary kinds, report path, sheet path)
+    let cases: [(&[&str], &str, Option<&str>, Option<&str>); 3] = [
         (
-            &["--include-delivery", "--audit-report", "receipt.json"],
-            &["receipt.json"],
-            "audit report receipt.json",
+            &["--include-delivery", "--audit-report", REPORT],
+            "audit report",
+            Some(REPORT),
+            None,
         ),
         (
-            &["--contact-sheet", "sheet.png"],
-            &["sheet.png"],
-            "contact sheet sheet.png",
+            &["--contact-sheet", SHEET],
+            "contact sheet",
+            None,
+            Some(SHEET),
         ),
         (
-            &["--audit-report", "r.json", "--contact-sheet", "s.png"],
-            &["r.json", "s.png"],
-            "audit report r.json, contact sheet s.png",
+            &["--audit-report", REPORT, "--contact-sheet", SHEET],
+            "audit report and contact sheet",
+            Some(REPORT),
+            Some(SHEET),
         ),
     ];
-    for (extra, files, named) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        let before = album(root);
-        let mut args = vec!["--verify-existing"];
-        args.extend_from_slice(extra);
-        let result = batch(root, &args);
-        let (stdout, stderr) = text(&result);
-        assert_eq!(result.status.code(), Some(0), "{stdout}{stderr}");
-        assert!(
-            stdout.contains("Batch complete (images): 0 written · 2 skipped · 0 failed"),
-            "{stdout}"
-        );
-        assert_eq!(
-            stdout.matches(&format!("{ZERO}{named}\n")).count(),
-            1,
-            "{stdout}"
-        );
-        assert!(!stdout.contains("No new files written"), "{stdout}");
-        assert!(
-            stdout.contains("Verified 2 existing output(s) byte for byte"),
-            "{stdout}"
-        );
-        // Images keep their exact bytes. Only the requested attachments appear.
-        assert_eq!(digests(&root.join("out")), before);
-        for file in files {
-            assert!(root.join(file).is_file(), "{file}");
+    for issues_only in [false, true] {
+        for (extra, kinds, report, sheet) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let before = album(root);
+            let mut args = vec!["--verify-existing"];
+            args.extend_from_slice(extra);
+            if issues_only {
+                args.push("--issues-only");
+            }
+            let result = batch(root, &args);
+            let (stdout, stderr) = text(&result);
+            let context = format!("issues_only={issues_only} {extra:?}\n{stdout}{stderr}");
+            assert_eq!(result.status.code(), Some(0), "{context}");
+            assert_eq!(
+                stdout
+                    .matches("Batch complete (images): 0 written · 2 skipped · 0 failed")
+                    .count(),
+                1,
+                "{context}"
+            );
+            assert_eq!(
+                stdout.matches(&format!("{ZERO}{kinds}\n")).count(),
+                1,
+                "{context}"
+            );
+            assert!(!stdout.contains("No new files written"), "{context}");
+            assert_eq!(
+                stdout
+                    .matches("Verified 2 existing output(s) byte for byte")
+                    .count(),
+                1,
+                "{context}"
+            );
+            // Each published path appears exactly once, on its detail line.
+            for (path, line) in [
+                (report, report.map(|p| format!("  Audit report : {p}\n"))),
+                (
+                    sheet,
+                    sheet.map(|p| format!("  Contact sheet: {p} (2 tiles)\n")),
+                ),
+            ] {
+                if let (Some(path), Some(line)) = (path, line) {
+                    assert_eq!(stdout.matches(path).count(), 1, "{context}");
+                    assert_eq!(stdout.matches(&line).count(), 1, "{context}");
+                    assert!(!stderr.contains(path), "{context}");
+                    assert!(root.join(path).is_file(), "{context}");
+                }
+            }
+            if report.is_none() {
+                assert!(!stdout.contains("Audit report"), "{context}");
+                assert!(!root.join(REPORT).exists(), "{context}");
+            }
+            if sheet.is_none() {
+                assert!(!stdout.contains("Contact sheet"), "{context}");
+                assert!(!root.join(SHEET).exists(), "{context}");
+            }
+            // Images keep their exact bytes.
+            assert_eq!(digests(&root.join("out")), before, "{context}");
         }
     }
 }
@@ -213,6 +251,36 @@ fn rollback_gate_and_json_keep_their_output() {
     assert_eq!(gate.status.code(), Some(1), "{stdout}{stderr}");
     assert!(!stdout.contains("Attachments written"), "{stdout}");
     assert!(!root.join("g.json").exists());
+
+    // After-publication gate: the report is still written and the run exits 1.
+    // The summary names the kind and the path stays on its own line.
+    let after = batch(
+        root,
+        &[
+            "--verify-existing",
+            "--audit-report",
+            "a.json",
+            "--min-width",
+            "1000",
+            "--fail-on",
+            "fail",
+        ],
+    );
+    let (stdout, stderr) = text(&after);
+    assert_eq!(after.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(root.join("a.json").is_file());
+    assert_eq!(
+        stdout.matches("  Audit report : a.json\n").count(),
+        1,
+        "{stdout}"
+    );
+    assert_eq!(
+        stdout.matches(&format!("{ZERO}audit report\n")).count(),
+        1,
+        "{stdout}"
+    );
+    assert_eq!(stdout.matches("a.json").count(), 1, "{stdout}");
+    assert_eq!(digests(&root.join("out")), before);
 
     let json = batch(
         root,

@@ -1248,22 +1248,14 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         if summary.succeeded > 0 || (diagnostics.is_none() && !show_image_counts) {
             println!("  {}", summary.bytes_line());
         } else if args.verify_existing && show_image_counts {
-            // Verification can publish only a report or sheet. Name them so
-            // "nothing written" is never read as "no files changed".
-            let attachments = report_path
-                .map(|path| format!("audit report {}", path.display()))
-                .into_iter()
-                .chain(
-                    summary
-                        .contact_sheet
-                        .as_ref()
-                        .map(|sheet| format!("contact sheet {sheet}")),
-                )
-                .collect::<Vec<_>>();
-            println!(
-                "  No new images written · Attachments written: {}",
-                attachments.join(", ")
-            );
+            // Verification can publish only a report or sheet. Name the kinds
+            // here; each path stays once on its own line below.
+            let kinds = match (report_path.is_some(), sheet_written) {
+                (true, true) => "audit report and contact sheet",
+                (true, false) => "audit report",
+                _ => "contact sheet",
+            };
+            println!("  No new images written · Attachments written: {kinds}");
         }
         if let Some(count) = summary.verified_existing {
             println!("  Verified {count} existing output(s) byte for byte");

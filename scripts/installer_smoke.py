@@ -725,12 +725,12 @@ def restricted_windows_smoke():
 
 
 def main():
-    if WINDOWS and sys.argv[1:] != ["--restricted"]:
-        restricted_windows_smoke()
-        return
     if WINDOWS:
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    if WINDOWS and sys.argv[1:] != ["--restricted"]:
+        restricted_windows_smoke()
+        return
     with tempfile.TemporaryDirectory(prefix="pixelpatch-smoke-") as tmp:
         smoke(Path(tmp))
 

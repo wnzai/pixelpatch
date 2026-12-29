@@ -294,8 +294,8 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
     system = str(Path(os.environ["SystemRoot"]) / "System32")
     cases = [("shadowed", [earlier, target], old), ("first", [target, earlier], binary),
              ("absent", [], None), ("function", [target], None)]
-    exe = "& '" + str(binary).replace("'", "''") + "'"
-    prepend = "$env:Path = '" + str(target).replace("'", "''") + ";' + $env:Path"
+    exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
+    prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
     for host in ("pwsh", "powershell.exe"):
         shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
         for label, entries, expected in cases:
@@ -307,7 +307,9 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
             require(sha(binary.read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
                     "The target or earlier copy changed unexpectedly")
             if label != "function":
-                require(f"Lookup: {expected or 'missing'}" in log, f"Unexpected resolution: {log}")
+                lookup = next(line[8:] for line in log.splitlines() if line.startswith("Lookup: "))
+                require(lookup == "missing" if not expected else expected.samefile(lookup),
+                        f"Unexpected resolution: {log}")
             if expected == binary:
                 require("resolves to the installed executable" in log and "  pixelpatch doctor" in log
                         and "  pixelpatch serve --port 7860" in log and prepend not in log,
@@ -331,7 +333,7 @@ $ErrorActionPreference = 'Stop'
 (Get-Command pixelpatch).Source
 """], env, work)
             require(f"pixelpatch {RESUME_RELEASE[1:]}" in output and "--port" in output
-                    and str(binary) in output.splitlines(), f"Invalid PowerShell guidance: {output}")
+                    and binary.samefile(output.strip().splitlines()[-1]), f"Invalid PowerShell guidance: {output}")
             print(f"{host} {label}: quoted version, doctor, serve help and temporary PATH OK")
     fixed = {**env, "PATH": str(target) + os.pathsep + system}
     check_cli(RESUME_RELEASE, target, fixed, work)

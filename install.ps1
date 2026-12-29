@@ -74,7 +74,11 @@ try {
     # Inspect PowerShell's actual choice without running a competing command.
     $Installed = Get-Item -LiteralPath $Dest
     $Current = Get-Command pixelpatch -ErrorAction SilentlyContinue
-    if ($Current -and $Current.CommandType -eq "Application" -and $Current.Path -ieq $Installed.FullName) {
+    # Normalize both sides: a runner or terminal may use an 8.3 path such as RUNNER~1.
+    $Resolved = if ($Current -and $Current.CommandType -eq "Application") {
+        Get-Item -LiteralPath $Current.Path -ErrorAction SilentlyContinue
+    }
+    if ($Resolved -and $Resolved.FullName -ieq $Installed.FullName) {
         Write-Host "Current session: pixelpatch resolves to the installed executable."
         Write-Host "Next steps:"
         Write-Host "  pixelpatch doctor"

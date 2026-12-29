@@ -3,7 +3,7 @@
   const BATCH_LIMIT = 24;
   const BATCH_BODY_LIMIT = 128 * 1024 * 1024;
   const TAB_DRAFT_KEY = "pixelpatch_studio_tab_draft";
-  const tabDraft = { enabled: false, pending: null, error: null };
+  const tabDraft = { enabled: false, pending: null, error: null, writeFailed: false };
   const composing = new Map();
 
   const initialRecipe = () => ({
@@ -2118,9 +2118,10 @@
       sessionStorage.setItem(TAB_DRAFT_KEY, JSON.stringify(els.recipeJsonArea.value));
     } catch (err) {
       tabDraft.enabled = false;
-      tabDraft.error = err.name === "QuotaExceededError"
-        ? "Draft storage is full. Saving stopped. An older copy may remain."
-        : "Draft could not be saved. Saving stopped. An older copy may remain.";
+      tabDraft.writeFailed = true;
+      tabDraft.error = err?.name === "QuotaExceededError"
+        ? "Draft storage is full. Reloading may restore older text. Copy uses the applied recipe only."
+        : "Draft could not be saved. Reloading may restore older text. Copy uses the applied recipe only.";
       renderTabDraft();
     }
   }
@@ -2130,6 +2131,7 @@
     try {
       sessionStorage.removeItem(TAB_DRAFT_KEY);
       tabDraft.pending = null;
+      tabDraft.writeFailed = false;
       tabDraft.error = null;
     } catch {
       tabDraft.error = "Could not clear the draft. Saving is off. Try clearing it again.";
@@ -2144,6 +2146,12 @@
     els.restoreTabDraft.classList.toggle("hidden", !pending);
     els.clearTabDraft.classList.toggle("hidden", off);
     els.clearTabDraft.textContent = t(tabDraft.enabled ? "Turn off & clear" : "Clear draft");
+    // Keep one TXT action and its original handler, including on composition blur.
+    const save = els.saveEditorTextBtn;
+    const home = tabDraft.writeFailed ? els.clearTabDraft.parentElement : els.editorDiffers;
+    if (save.parentElement !== home) home.insertBefore(save, tabDraft.writeFailed ? els.clearTabDraft : null);
+    save.classList.toggle("btn-secondary", tabDraft.writeFailed);
+    save.classList.toggle("btn-ghost", !tabDraft.writeFailed);
     els.tabDraftStatus.classList.toggle("warning", !!tabDraft.error);
     els.tabDraftStatus.textContent = t(tabDraft.error || (pending
       ? "Draft found. Restore it into the editor or clear it. Saving is paused."
@@ -2216,7 +2224,13 @@
     // Keep long names within browser byte limits, like image exports.
     const filename = imageDownloadName(batchDownloadStem(state.sourceFilename || "pixelpatch"),
       `-editor-text-${pageExportId}-${++editorTextNumber}`, "txt");
-    requestDownload(new Blob([text], { type: "text/plain;charset=utf-8" }), filename, els.saveEditorTextBtn);
+    try {
+      requestDownload(new Blob([text], { type: "text/plain;charset=utf-8" }), filename, els.saveEditorTextBtn);
+    } catch {
+      const failure = "Download failed. Try again.";
+      showToast(message(failure), null, els.saveEditorTextBtn, failure);
+      return;
+    }
     showDownloadRequest(filename, null, els.saveEditorTextBtn);
     logActivity(message("Download requested for {0}", filename));
   }

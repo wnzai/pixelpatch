@@ -928,6 +928,130 @@ async function checkSuggestionValidity(browser, url) {
 
 // The editor text can differ from the applied recipe. Save .json and Copy keep
 // using the applied recipe; a separate control saves the editor text verbatim.
+async function checkEditorTextLoad(browser, url, locale, theme, width) {
+  const touch = browser.browserType().name() === "webkit";
+  const context = await browser.newContext({locale, hasTouch: touch, viewport: {width, height: 568}});
+  const page = await context.newPage();
+  const el = id => page.locator("#" + id);
+  const editor = el("recipeJsonArea");
+  const drafts = page.locator("#savedDrafts button");
+  const load = el("loadEditorTextBtn");
+  const activate = target => touch ? target.tap() : target.click();
+  const pick = async buffer => {
+    const event = page.waitForEvent("filechooser");
+    if (touch) await load.tap();
+    else await load.press("Enter");
+    const chooser = await event;
+    assert.match(await chooser.element().getAttribute("accept"), /\.txt/);
+    await chooser.setFiles({name: "原文.txt", mimeType: "text/plain", buffer});
+  };
+  const open = async text => {
+    await pick(Buffer.from(text));
+    await page.waitForFunction(value => document.querySelector("#recipeJsonArea").value === value, text);
+  };
+  const stored = () => page.evaluate(key => sessionStorage.getItem(key), tabDraftKey);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  try {
+    await page.goto(url + "?theme=" + theme);
+    await activate(page.locator('[data-tab="history"]'));
+    assert.ok(await load.isVisible(), "load TXT even when the editor matches the recipe");
+    const rect = await load.boundingBox();
+    assert.ok(rect.x >= 0 && rect.x + rect.width <= width && rect.height >= 44);
+    assert.match(await load.innerText(), locale === "zh-CN" ? /载入.*原文/ : /Load.*text/i);
+    const before = await el("historyList").innerHTML();
+    const requests = [];
+    page.on("request", request => { if (request.url().startsWith("http")) requests.push(request.url()); });
+    await context.setOffline(true);
+    await editor.fill("C");
+    const values = ["C", "  D 🌿\n未完成\n", '{"E":', "", "  \n\t "];
+    for (const [index, value] of values.slice(1).entries()) {
+      await open(value);
+      assert.equal(await drafts.count(), index + 1);
+      assert.equal(await stored(), null);
+      const download = page.waitForEvent("download");
+      await activate(el("saveEditorTextBtn"));
+      assert.deepEqual(fs.readFileSync(await (await download).path()), Buffer.from(value));
+    }
+    await activate(el("resetRecipeBtn"));
+    assert.equal(await drafts.count(), values.length);
+    for (const [index, text] of values.entries()) {
+      await activate(drafts.nth(index));
+      assert.equal(await editor.inputValue(), text);
+    }
+    await activate(el("enableTabDraft"));
+    await open("D again");
+    await open("E again");
+    await open("E again");
+    assert.equal(await stored(), JSON.stringify("E again"));
+    assert.equal(await drafts.count(), values.length + 1);
+    await pick(Buffer.from([0xc3, 0x28]));
+    await page.waitForFunction(() => /UTF-8/.test(document.querySelector("#toast").textContent));
+    assert.equal(await editor.inputValue(), "E again");
+    assert.equal(await stored(), JSON.stringify("E again"));
+    assert.equal(await drafts.count(), values.length + 1);
+    // A cancelled chooser has no file. A read failure must not create a draft.
+    await el("editorTextInput").setInputFiles([]);
+    await page.evaluate(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        File.prototype.arrayBuffer = read;
+        return Promise.reject(new DOMException("gone", "NotReadableError"));
+      };
+      document.querySelector("#toast").textContent = "";
+    });
+    await pick(Buffer.from("unreadable"));
+    await page.waitForFunction(() => /UTF-8/.test(document.querySelector("#toast").textContent));
+    assert.equal(await editor.inputValue(), "E again");
+    assert.equal(await stored(), JSON.stringify("E again"));
+    assert.equal(await drafts.count(), values.length + 1);
+    // Hold the file contents until a later edit or a second choice has won.
+    const holdRead = () => page.evaluate(() => {
+      delete window.finishRead;
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        File.prototype.arrayBuffer = read;
+        return read.call(this).then(bytes => new Promise(resolve => {
+          window.finishRead = () => resolve(bytes);
+        }));
+      };
+    });
+    await holdRead();
+    await pick(Buffer.from("late"));
+    await page.waitForFunction(() => !!window.finishRead);
+    await editor.fill("typed later");
+    await page.evaluate(() => window.finishRead());
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await editor.inputValue(), "typed later");
+    await holdRead();
+    await pick(Buffer.from("old selection"));
+    await page.waitForFunction(() => !!window.finishRead);
+    await open("new selection");
+    await page.evaluate(() => window.finishRead());
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 0)));
+    assert.equal(await editor.inputValue(), "new selection");
+    assert.equal(await stored(), JSON.stringify("new selection"));
+    await activate(el("clearTabDraft"));
+    assert.equal(await stored(), null);
+    assert.equal(await el("historyList").innerHTML(), before);
+    assert.deepEqual(requests, []);
+    await context.setOffline(false);
+    await activate(el("enableTabDraft"));
+    await page.reload();
+    await el("restoreTabDraft").waitFor();
+    await open("while paused");
+    assert.equal(await stored(), JSON.stringify("new selection"));
+    await activate(el("restoreTabDraft"));
+    assert.equal(await editor.inputValue(), "new selection");
+    await activate(drafts.first());
+    assert.equal(await editor.inputValue(), "while paused");
+    assert.deepEqual(errors, []);
+    console.log("Editor TXT load passed", locale, theme, width);
+  } finally {
+    await context.close();
+  }
+}
+
 async function checkEditorTextSave(browser, url, binary, locale, theme, width) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pixelpatch-editor-text-"));
   const touch = browser.browserType().name() === "webkit";
@@ -1110,7 +1234,8 @@ async function checkEditorTextSave(browser, url, binary, locale, theme, width) {
         }
       }
     });
-    await editor.fill(draft);
+    await el("editorTextInput").setInputFiles({name: "quota.txt", mimeType: "text/plain", buffer: Buffer.from(draft)});
+    await page.waitForFunction(text => document.querySelector("#recipeJsonArea").value === text, draft);
     const rescue = page.locator(".tab-draft #saveEditorTextBtn");
     assert.ok(await rescue.isVisible(), "offer editor TXT in the failed write warning");
     assert.ok(await editor.evaluate(node => node === document.activeElement));
@@ -1161,7 +1286,26 @@ async function checkEditorTextSave(browser, url, binary, locale, theme, width) {
     await activate(el("enableTabDraft"));
     assert.equal(await saved(), draft);
     await activate(el("clearTabDraft"));
+    // A valid TXT still needs explicit application. Compare the actual API
+    // preview and downloaded bytes against the same source and CLI recipe.
+    const cropText = JSON.stringify({version: 1, operations: [{op: "crop", x: 1, y: 2, width: 32, height: 24}]});
+    const requestCount = requests.length;
+    await el("editorTextInput").setInputFiles({name: "valid.txt", mimeType: "text/plain", buffer: Buffer.from(cropText)});
+    await page.waitForFunction(text => document.querySelector("#recipeJsonArea").value === text, cropText);
+    assert.equal(requests.length, requestCount);
+    assert.deepEqual((await download(el("saveRecipeFileBtn"), "click")).bytes, appliedBeforeFailure.bytes);
     await context.setOffline(false);
+    const processing = page.waitForResponse("**/api/process");
+    await activate(el("applyJsonBtn"));
+    const api = await (await processing).json();
+    fs.writeFileSync(recipeFile, cropText);
+    const cropped = path.join(dir, "loaded.png");
+    execFileSync(binary, ["apply", "-i", source, "-o", cropped, "-r", recipeFile]);
+    const cropBytes = fs.readFileSync(cropped);
+    assert.deepEqual(Buffer.from(api.image_base64, "base64"), cropBytes);
+    await page.waitForFunction(b64 => document.querySelector("#afterImg").src === "data:image/png;base64," + b64
+      && !document.querySelector("#exportBtn").disabled, cropBytes.toString("base64"));
+    assert.deepEqual((await download(el("exportBtn"), "click")).bytes, cropBytes);
     assert.deepEqual(fs.readFileSync(source), input);
     console.log("Editor text save and quota recovery", locale, theme, width, "passed");
   }, [
@@ -7633,6 +7777,8 @@ async function main() {
     await checkRecipeDownloadNames(browser, url, binary);
     await checkBatchDownloadNames(browser, url);
     await checkNumberedBatchDownloads(browser, url);
+    await checkEditorTextLoad(browser, url, "zh-CN", "dark", 320);
+    await checkEditorTextLoad(browser, url, "en-US", "light", 365);
     if (engine === "firefox") await checkEditorTextSave(browser, url, binary, "en-US", "light", 365);
     if (engine === "webkit") await checkEditorTextSave(browser, url, binary, "zh-CN", "dark", 320);
     if (engine) return;

@@ -2149,6 +2149,10 @@ kbd {
   margin: 0 0 8px;
 }
 
+#loadEditorTextBtn {
+  min-height: 44px;
+}
+
 .json-actions {
   display: flex;
   flex-wrap: wrap;

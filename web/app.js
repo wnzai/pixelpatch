@@ -184,6 +184,7 @@
     batchAuditCounts: document.getElementById("batchAuditCounts"),
     batchMetaText: document.getElementById("batchMetaText"),
     batchSheetImg: document.getElementById("batchSheetImg"),
+    batchEmptyFilterNotice: document.getElementById("batchEmptyFilterNotice"),
     batchFilterNote: document.getElementById("batchFilterNote"),
     batchItemList: document.getElementById("batchItemList"),
     downloadBatchZipBtn: document.getElementById("downloadBatchZipBtn"),
@@ -1286,6 +1287,7 @@
 
     document.querySelectorAll("[data-batch-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        batch.emptyFilterAtTop = false;
         setBatchFilter(btn.dataset.batchFilter);
         renderBatchItems();
       });
@@ -3231,6 +3233,7 @@
     if (queue.result || queue.files.some(file => file.completed)) queue.round++;
     for (const entry of queue.files) entry.status = "finished";
     queue.retry = null;
+    if (queue === batch) setBatchFilter("all");
     queue.page = Math.floor(queue.entries.findIndex(entry => entry.status === "waiting") / BATCH_LIMIT);
     queue.details.open = false;
     updateQueue(queue);
@@ -3399,6 +3402,9 @@
       batch.zipPlan = null;
       batch.zipError = null;
       els.batchItemList.replaceChildren();
+      batch.emptyFilterAtTop = false;
+      els.batchEmptyFilterNotice.classList.add("hidden");
+      els.batchEmptyFilterNotice.replaceChildren();
       els.batchFilterNote.classList.add("hidden");
       els.batchFilterNote.replaceChildren();
       for (const button of document.querySelectorAll("[data-batch-filter]")) {
@@ -3533,6 +3539,7 @@
   function setQueueFiles(queue, files) {
     queue.round = 1;
     queue.retry = null;
+    if (queue === batch) setBatchFilter("all");
     queue.downloadNames.clear();
     // Keep existing ASCII collision numbering and also catch equivalent
     // Unicode names across the entire selection, including waiting files.
@@ -3575,6 +3582,7 @@
     batch.retry = entry;
     entry.completed = false;
     batch.matches = null;
+    setBatchFilter("all");
     updateQueue(batch, true);
     batch.run.focus();
   }
@@ -3794,6 +3802,9 @@
         entry.failure = item.ok ? null : item.error || "Processing failed";
       });
       batch.zipPlan = previous?.zipPlan ?? batchZip.plan(data.items);
+      // A run that leaves the kept filter empty explains it near the run
+      // controls. A filter tap explains it next to the list instead.
+      batch.emptyFilterAtTop = state.lastBatchFilter !== "all";
       bindBatchDownloads(data, previous);
       els.downloadBatchAuditBtn.disabled = false;
       renderBatchSheet();
@@ -3984,24 +3995,37 @@
       els.batchItemList.appendChild(tile);
     });
 
+    els.batchEmptyFilterNotice.replaceChildren();
     els.batchFilterNote.replaceChildren();
-    if (state.lastBatchFilter === "all") {
-      els.batchFilterNote.classList.add("hidden");
-    } else {
-      els.batchFilterNote.classList.remove("hidden");
-      const text = document.createElement("span");
-      text.textContent = t("Showing {0} of {1}. ZIPs and downloads are not filtered.", shown, data.items.length);
+    const buildShowAllButton = () => {
       const showAll = document.createElement("button");
       showAll.type = "button";
       showAll.className = "btn-ghost btn-sm";
       showAll.dataset.showAll = "";
       showAll.textContent = t("Show all");
       showAll.addEventListener("click", () => {
+        batch.emptyFilterAtTop = false;
         setBatchFilter("all");
         renderBatchItems();
-        document.querySelector('[data-batch-filter="all"]').focus();
+        const allBtn = document.querySelector('[data-batch-filter="all"]');
+        allBtn.scrollIntoView({ block: "nearest" });
+        allBtn.focus();
       });
-      els.batchFilterNote.append(text, showAll);
+      return showAll;
+    };
+    const filtered = state.lastBatchFilter !== "all";
+    const atTop = filtered && shown === 0 && batch.emptyFilterAtTop;
+    els.batchEmptyFilterNotice.classList.toggle("hidden", !atTop);
+    els.batchFilterNote.classList.toggle("hidden", !filtered || atTop);
+    if (atTop) {
+      const text = document.createElement("span");
+      text.textContent = t("{0} matches none of the {1} results. ZIPs and downloads are not filtered.",
+        t(BATCH_FILTER_LABELS[state.lastBatchFilter]), data.items.length);
+      els.batchEmptyFilterNotice.append(text, buildShowAllButton());
+    } else if (filtered) {
+      const text = document.createElement("span");
+      text.textContent = t("Showing {0} of {1}. ZIPs and downloads are not filtered.", shown, data.items.length);
+      els.batchFilterNote.append(text, buildShowAllButton());
     }
 
     renderBatchRequests();

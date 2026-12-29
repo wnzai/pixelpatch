@@ -386,6 +386,7 @@ const zh = {
   "Generated images: {0} pass · {1} warn · {2} fail": "已生成图片：{0} 通过 · {1} 警告 · {2} 失败",
   "No images generated": "没有生成图片",
   "Showing {0} of {1}. ZIPs and downloads are not filtered.": "显示 {0}/{1} 项。ZIP 和下载不受筛选影响。",
+  "{0} matches none of the {1} results. ZIPs and downloads are not filtered.": "「{0}」筛选在 {1} 项结果中没有匹配。ZIP 和下载不受筛选影响。",
   "Every image in this batch was generated.": "本批图片全部已生成。",
   "Export pack {0}: {1} ({2})": "导出包 {0}：{1}（{2}）",
   "Batch {0}/{1}: audit {2}": "批处理 {0}/{1}：审计{2}",

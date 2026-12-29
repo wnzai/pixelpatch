@@ -4,6 +4,16 @@ on:
   push:
     tags:
       - 'v*'
+  pull_request:
+    paths:
+      - '.github/workflows/release.yml'
+      - 'scripts/verify_release.py'
+      - 'tests/test_verify_release.py'
+      - 'tests/test_pages.py'
+      - 'build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'src/main.rs'
   workflow_dispatch:
     inputs:
       tag:
@@ -46,7 +56,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          # The PR exercises its merge commit without creating a tag. A dispatch
+          # selects a tag explicitly, even if a branch has the same short name.
+          ref: ${{ github.event_name == 'pull_request' && github.sha || format('refs/tags/{0}', inputs.tag || github.ref_name) }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Test the release verifier
+        if: github.event_name == 'pull_request'
+        run: python -B -m unittest discover -s tests -p test_verify_release.py -v
 
       - name: Determine release tag
         id: meta
@@ -54,13 +75,14 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected vMAJOR.MINOR.PATCH" >&2; exit 1; }
           version=
           while read -r key equals value; do
             [[ "$key" == version && "$equals" == "=" ]] || continue
             version="${value%$'\r'}"
             break
           done < Cargo.toml
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then TAG="v${version//\"/}"; fi
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Expected vMAJOR.MINOR.PATCH" >&2; exit 1; }
           [[ "$version" == "\"${TAG#v}\"" ]] || { echo "Tag disagrees with Cargo.toml" >&2; exit 1; }
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
 
@@ -70,6 +92,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Cache Cargo registry and build
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
@@ -78,19 +101,12 @@ jobs:
         shell: bash
         run: cargo build --release --locked --target "${{ matrix.target }}"
 
-      - name: Verify compiled Unix binary
-        if: matrix.archive == 'tar.gz'
+      - name: Verify native executable and checked-out commit
+        id: verified
         shell: bash
-        run: |
-          "target/${{ matrix.target }}/release/${{ matrix.bin }}" version --json
-          "target/${{ matrix.target }}/release/${{ matrix.bin }}" doctor --json
-
-      - name: Verify compiled Windows binary
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          & "target\${{ matrix.target }}\release\${{ matrix.bin }}" version --json
-          & "target\${{ matrix.target }}\release\${{ matrix.bin }}" doctor --json
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: python scripts/verify_release.py binary --tag "$TAG" --target "${{ matrix.target }}"
 
       - name: Package Unix archive and SHA-256
         if: matrix.archive == 'tar.gz'
@@ -102,7 +118,7 @@ jobs:
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/${NAME}/"
           cp README.md LICENSE-MIT LICENSE-APACHE "dist/${NAME}/"
-          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          COPYFILE_DISABLE=1 tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
           if command -v sha256sum >/dev/null 2>&1; then
             (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
           else
@@ -127,7 +143,15 @@ jobs:
           Remove-Item -Recurse -Force "dist\$Name"
           Get-ChildItem dist
 
+      - name: Verify final archive and checksum
+        shell: bash
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERIFIED_SHA: ${{ steps.verified.outputs.sha256 }}
+        run: python scripts/verify_release.py archive --tag "$TAG" --target "${{ matrix.target }}" --sha256 "$VERIFIED_SHA"
+
       - name: Upload target artifact
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
@@ -137,6 +161,7 @@ jobs:
             dist/*.sha256
 
   publish:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     name: Attach assets to GitHub Release
     needs: build
     runs-on: ubuntu-latest
@@ -146,7 +171,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
 
       - name: Download all built assets
         uses: actions/download-artifact@v4
@@ -177,6 +202,7 @@ jobs:
           fi
 
   pages:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     name: Request Pages deployment on main
     needs: publish
     runs-on: ubuntu-latest

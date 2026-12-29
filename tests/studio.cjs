@@ -1089,7 +1089,81 @@ async function checkEditorTextSave(browser, url, binary, locale, theme, width) {
       fs.writeFileSync(path.join(dir, file.name), file.bytes, {flag: "wx"});
     }
     assert.notEqual(longFiles[0], longFiles[1]);
-    console.log("Editor text save", locale, theme, width, "passed;", names.size + longFiles.length, "text files");
+    // A is applied, B is stored, and C cannot replace B. Fill the real quota
+    // after B so even engines with a larger quota exercise the native error.
+    await page.setViewportSize({width, height: 568});
+    const stored = "stored B";
+    const draft = "未完成 C 🌅\n  {\n" + " ".repeat(8192) + "\n";
+    const appliedBeforeFailure = await download(el("saveRecipeFileBtn"), "click");
+    await editor.fill(stored);
+    await activate(el("enableTabDraft"));
+    const saved = () => page.evaluate(key => JSON.parse(sessionStorage.getItem(key)), tabDraftKey);
+    assert.equal(await saved(), stored);
+    await page.evaluate(() => {
+      let size = 0;
+      for (let step = 4194304; step >= 1; step >>= 1) {
+        try {
+          sessionStorage.setItem("quota-fixture", "x".repeat(size + step));
+          size += step;
+        } catch (error) {
+          if (error.name !== "QuotaExceededError") throw error;
+        }
+      }
+    });
+    await editor.fill(draft);
+    const rescue = page.locator(".tab-draft #saveEditorTextBtn");
+    assert.ok(await rescue.isVisible(), "offer editor TXT in the failed write warning");
+    assert.ok(await editor.evaluate(node => node === document.activeElement));
+    assert.match(await el("tabDraftStatus").innerText(), zh ? /已满.*刷新.*复制.*已应用/ : /full.*reload.*Copy.*applied/is);
+    await el("copyJsonBtn").scrollIntoViewIfNeeded();
+    assert.ok(await rescue.evaluate(node => {
+      const rect = node.getBoundingClientRect();
+      const clear = document.querySelector("#clearTabDraft").getBoundingClientRect();
+      return rect.top >= 0 && rect.bottom <= innerHeight && rect.left >= 0 && rect.right <= innerWidth
+        && (rect.right <= clear.left || rect.bottom <= clear.top);
+    }), "TXT is fully visible before Clear at the Copy position");
+    await activate(el("studioLanguageBtn"));
+    assert.match(await rescue.innerText(), zh ? /Save editor/ : /原文/);
+    await activate(el("studioLanguageBtn"));
+    await context.setOffline(true);
+    assert.deepEqual((await download(rescue, "click")).bytes, Buffer.from(draft));
+    assert.equal(await saved(), stored);
+    await editor.evaluate(node => {
+      node.focus();
+      node.dispatchEvent(new CompositionEvent("compositionstart", {data: ""}));
+      node.value += "zhong";
+      node.dispatchEvent(new InputEvent("input", {isComposing: true, data: "zhong"}));
+    });
+    assert.deepEqual((await download(rescue, "click")).bytes, Buffer.from(draft));
+    assert.equal(await editor.inputValue(), draft);
+    const prior = await download(el("saveRecipeFileBtn"), "click");
+    await activate(el("copyJsonBtn"));
+    assert.equal(prior.bytes.toString(), await page.evaluate(() => navigator.clipboard.readText()));
+    assert.deepEqual(prior.bytes, appliedBeforeFailure.bytes);
+    await page.evaluate(() => {
+      const create = URL.createObjectURL;
+      URL.createObjectURL = blob => {
+        URL.createObjectURL = create;
+        throw new Error("download blocked");
+      };
+    });
+    await activate(rescue);
+    assert.match(await el("toast").innerText(), zh ? /下载失败/ : /Download failed/);
+    for (const value of ["", "  \n\t"]) {
+      await editor.fill(value);
+      assert.deepEqual((await download(rescue, "click")).bytes, Buffer.from(value));
+    }
+    await editor.fill(draft);
+    await page.evaluate(() => sessionStorage.removeItem("quota-fixture"));
+    await activate(el("clearTabDraft"));
+    assert.ok(await rescue.isHidden());
+    assert.equal(await editor.inputValue(), draft);
+    await activate(el("enableTabDraft"));
+    assert.equal(await saved(), draft);
+    await activate(el("clearTabDraft"));
+    await context.setOffline(false);
+    assert.deepEqual(fs.readFileSync(source), input);
+    console.log("Editor text save and quota recovery", locale, theme, width, "passed");
   }, [
     ["checkEditorTextSave context.close", () => context.close()],
     ["checkEditorTextSave removing its folder", () => fs.rmSync(dir, {recursive: true, force: true})],
@@ -1454,6 +1528,7 @@ async function checkTabDraftFailures(browser, url, locale) {
     assert.match(await status.innerText(), chinese ? /已满/ : /full/);
     await el("clearTabDraft").click();
     assert.match(await status.innerText(), chinese ? /无法清除/ : /Could not clear/);
+    assert.ok(await page.locator(".tab-draft #saveEditorTextBtn").isVisible());
     await editor.fill("next edit");
     assert.equal(await page.evaluate(key => sessionStorage.getItem(key), tabDraftKey), JSON.stringify("still editable"));
     await page.reload();
@@ -1463,6 +1538,7 @@ async function checkTabDraftFailures(browser, url, locale) {
     });
     await el("enableTabDraft").click();
     assert.match(await status.innerText(), chinese ? /无法保存/ : /could not be saved/);
+    assert.ok(await page.locator(".tab-draft #saveEditorTextBtn").isVisible());
     await page.addInitScript(() => {
       Object.defineProperty(window, "sessionStorage", {get() { throw new DOMException("blocked", "SecurityError"); }});
     });
@@ -7557,6 +7633,7 @@ async function main() {
     await checkRecipeDownloadNames(browser, url, binary);
     await checkBatchDownloadNames(browser, url);
     await checkNumberedBatchDownloads(browser, url);
+    if (engine === "firefox") await checkEditorTextSave(browser, url, binary, "en-US", "light", 365);
     if (engine === "webkit") await checkEditorTextSave(browser, url, binary, "zh-CN", "dark", 320);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
@@ -7569,7 +7646,7 @@ async function main() {
       await checkTabDraftFailures(browser, url, locale);
       await checkSourceChange(browser, url, binary, locale);
       await checkEditorDraftsBeforeSync(browser, url, binary, locale, locale === "zh-CN" ? "dark" : "light", 365);
-      await checkEditorTextSave(browser, url, binary, locale, locale === "zh-CN" ? "dark" : "light", 320);
+      await checkEditorTextSave(browser, url, binary, locale, locale === "zh-CN" ? "dark" : "light", locale === "zh-CN" ? 320 : 365);
       await checkCrop(browser, url, binary, locale);
     }
   }, [

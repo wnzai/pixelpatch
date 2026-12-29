@@ -15,6 +15,34 @@ if ([Environment]::Is64BitOperatingSystem -eq $false) {
     throw "Prebuilt Windows binaries require 64-bit Windows (x86_64). Build from source with: cargo install --git https://github.com/$Repo"
 }
 
+# Bound each metadata lookup, including a stalled API body. Keep archive transfers separate.
+function Get-ReleaseMetadata([string]$Url, [switch]$HeadersOnly) {
+    Add-Type -AssemblyName System.Net.Http
+    $handler = [System.Net.Http.HttpClientHandler]::new()
+    $handler.AllowAutoRedirect = $false
+    # Framework 4.x has no ConnectTimeout property. The overall limit still applies.
+    if ($handler.PSObject.Properties['ConnectTimeout']) {
+        $handler.ConnectTimeout = [TimeSpan]::FromSeconds(5)
+    }
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $response = $null
+    try {
+        $client.Timeout = [TimeSpan]::FromSeconds(10)
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd("pixelpatch-installer")
+        $mode = if ($HeadersOnly) { "ResponseHeadersRead" } else { "ResponseContentRead" }
+        $response = $client.GetAsync($Url, [System.Net.Http.HttpCompletionOption]$mode).GetAwaiter().GetResult()
+        if ($HeadersOnly) {
+            return @{ StatusCode = [int]$response.StatusCode; Location = $response.Headers.Location.OriginalString }
+        }
+        if ([int]$response.StatusCode -eq 200) {
+            return ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json)
+        }
+    } finally {
+        if ($response) { $response.Dispose() }
+        $client.Dispose()
+    }
+}
+
 if ($Version -eq "latest") {
     $Recovery = "Cannot resolve a stable release. Choose a stable tag from https://github.com/$Repo/releases and retry, for example: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1))) -Version v0.6.0"
     if ($Repo -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}\z)[A-Za-z0-9_.-]+\z') {
@@ -22,7 +50,7 @@ if ($Version -eq "latest") {
     }
     $Stable = '\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z'
     try {
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "pixelpatch-installer" } -MaximumRedirection 0
+        $release = Get-ReleaseMetadata "https://api.github.com/repos/$Repo/releases/latest"
         $Tag = $release.tag_name
     } catch {
         $Tag = $null
@@ -30,14 +58,9 @@ if ($Version -eq "latest") {
     if ($Tag -isnot [string] -or $Tag -cnotmatch $Stable) {
         $Releases = "https://github.com/$Repo/releases"
         Write-Host "Latest API unavailable. Checking $Releases/latest"
-        # WebRequest exposes the original Location on both Windows PowerShell and pwsh.
-        $response = $null
         try {
-            $request = [System.Net.WebRequest]::Create("$Releases/latest")
-            $request.AllowAutoRedirect = $false
-            $request.UserAgent = "pixelpatch-installer"
-            $response = $request.GetResponse()
-            $location = $response.Headers['Location']
+            $response = Get-ReleaseMetadata "$Releases/latest" -HeadersOnly
+            $location = $response.Location
             $prefix = "$Releases/tag/"
             if ([int]$response.StatusCode -notin 301, 302, 303, 307, 308 -or
                 !$location -or !$location.StartsWith($prefix, [StringComparison]::Ordinal)) {
@@ -47,8 +70,6 @@ if ($Version -eq "latest") {
             if ($Tag -cnotmatch $Stable) { throw $Recovery }
         } catch {
             throw $Recovery
-        } finally {
-            if ($response) { $response.Close() }
         }
     }
 } elseif ($Version.StartsWith("v")) {

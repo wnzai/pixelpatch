@@ -192,7 +192,7 @@ class PosixPathChecks(unittest.TestCase):
         executable = smoke.sha((self.home / "pixelpatch").read_bytes())
 
         def seed(tag, destination, work, package):
-            destination.mkdir()
+            destination.mkdir(exist_ok=True)
             (destination / smoke.EXE).write_bytes(prior.read_bytes())
             return dict(self.env, PIXELPATCH_INSTALL_DIR=str(destination), PIXELPATCH_VERSION=tag)
 

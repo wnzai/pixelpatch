@@ -773,6 +773,81 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Default)]
+struct BatchAuditIssues {
+    unreadable_outputs: usize,
+    source_comparison_errors: usize,
+    quality_failures: usize,
+    skipped_quality_failures: usize,
+    quality_warnings: usize,
+}
+
+impl BatchAuditIssues {
+    // Audit and delivery records share scan order, even for repeated basenames
+    // and outputs withheld by the gate. Use finding codes, never message text.
+    fn from_summary(summary: &BatchSummary) -> Self {
+        let mut issues = Self::default();
+        if let Some(audit) = &summary.audit {
+            for (result, item) in summary.items.iter().zip(&audit.items) {
+                if result.skipped && item.findings.iter().any(|f| f.code == "processing_failed") {
+                    issues.unreadable_outputs += 1;
+                } else if item
+                    .findings
+                    .iter()
+                    .any(|f| f.code == "source_comparison_failed")
+                {
+                    issues.source_comparison_errors += 1;
+                } else if result.error.is_none() {
+                    match item.status {
+                        AuditSeverity::Fail => {
+                            issues.quality_failures += 1;
+                            issues.skipped_quality_failures += usize::from(result.skipped);
+                        }
+                        AuditSeverity::Warn => issues.quality_warnings += 1,
+                        AuditSeverity::Pass => {}
+                    }
+                }
+            }
+        }
+        issues
+    }
+
+    fn diagnostics(&self) -> String {
+        let mut detail = format!(
+            "{} skipped output read/decode error(s), {} decoded images failed quality checks",
+            self.unreadable_outputs, self.quality_failures
+        );
+        if self.quality_failures > 0 {
+            detail.push_str(&format!(
+                " ({} skipped outputs, {} new results)",
+                self.skipped_quality_failures,
+                self.quality_failures - self.skipped_quality_failures
+            ));
+        }
+        if self.source_comparison_errors > 0 {
+            detail.push_str(&format!(
+                ", {} source comparison error(s)",
+                self.source_comparison_errors
+            ));
+        }
+        if self.quality_warnings > 0 {
+            detail.push_str(&format!(
+                ", {} decoded image(s) with quality warnings",
+                self.quality_warnings
+            ));
+        }
+        detail
+    }
+
+    fn print_recovery(&self) {
+        if self.unreadable_outputs > 0 {
+            eprintln!(
+                "  Retry: Check permissions on the listed output paths. If an output is damaged, back up and move only damaged outputs aside, then rerun with the original settings and without --overwrite."
+            );
+        }
+    }
+}
+
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     validate_quality(args.quality)?;
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
@@ -849,6 +924,8 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         },
     )?;
     let summary = delivery.summary;
+    let issues =
+        (!args.json && !args.verify_existing).then(|| BatchAuditIssues::from_summary(&summary));
 
     if let Some(count) = delivery.withheld_by_gate {
         if args.json {
@@ -862,6 +939,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 "Batch not published: {count} withheld, {} skipped, {} failed",
                 summary.skipped, summary.failed
             );
+            if let Some(issues) = &issues {
+                println!(
+                    "  {} processing failure(s), {}",
+                    summary.failed,
+                    issues.diagnostics()
+                );
+            }
             for item in &summary.items {
                 if let Some(err) = &item.error {
                     eprintln!("  [FAIL] {} -> {err}", item.input);
@@ -870,6 +954,15 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             if let Some(audit) = &summary.audit {
                 print_audit_human(audit, Some(&summary), args.issues_only);
             }
+        }
+        if let Some(issues) = &issues {
+            issues.print_recovery();
+            bail!(
+                "quality audit gate triggered --fail-on {}: {}, {} processing failure(s). 0 new images written, {count} withheld. No outputs published.",
+                args.audit.fail_on.as_deref().unwrap_or_default(),
+                issues.diagnostics(),
+                summary.failed
+            );
         }
         bail!(
             "quality audit gate triggered --fail-on {}; no outputs published",
@@ -883,6 +976,22 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             println!(
                 "Batch not published: {} direct error(s), {} rolled back, {} verified",
                 abort.errors, abort.rolled_back, summary.skipped
+            );
+        } else if let Some(issues) = &issues
+            && (summary.failed > 0
+                || summary.audit.as_ref().is_some_and(|audit| {
+                    audit.failed > 0
+                        || fail_on.is_some_and(|gate| gate.triggers(audit.overall_status))
+                }))
+        {
+            println!(
+                "Batch complete: {} written · {} skipped · {} failed in {:.2} ms",
+                summary.succeeded, summary.skipped, summary.failed, summary.total_duration_ms
+            );
+            println!(
+                "  {} processing failure(s), {}",
+                summary.failed,
+                issues.diagnostics()
             );
         } else {
             println!(
@@ -937,6 +1046,9 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 abort.rolled_back
             );
         }
+        if let Some(issues) = &issues {
+            issues.print_recovery();
+        }
         if let Some(report_path) = &args.audit.audit_report
             && !(args.verify_existing && summary.failed > 0)
         {
@@ -982,9 +1094,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 abort.rolled_back
             );
         }
-        if !args.json {
-            // The complete list of paths and causes has already been printed.
-            bail!("batch completed with {} failed file(s)", summary.failed);
+        if let Some(issues) = &issues {
+            bail!(
+                "batch completed with {} failed file(s). {}. {} new images written.",
+                summary.failed,
+                issues.diagnostics(),
+                summary.succeeded
+            );
         }
         let first = summary
             .items
@@ -1001,13 +1117,21 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     if let (Some(threshold), Some(audit)) = (fail_on, &summary.audit)
         && threshold.triggers(audit.overall_status)
     {
+        let threshold = match threshold {
+            FailOnThreshold::Warn => "warn",
+            FailOnThreshold::Fail => "fail",
+        };
+        if let Some(issues) = &issues {
+            bail!(
+                "quality audit gate `{}` triggered --fail-on {threshold}: {}. {} new images written.",
+                audit.policy_id,
+                issues.diagnostics(),
+                summary.succeeded
+            );
+        }
         bail!(
-            "quality audit gate `{}` triggered --fail-on {}: {} passed, {} warned, {} failed",
+            "quality audit gate `{}` triggered --fail-on {threshold}: {} passed, {} warned, {} failed",
             audit.policy_id,
-            match threshold {
-                FailOnThreshold::Warn => "warn",
-                FailOnThreshold::Fail => "fail",
-            },
             audit.passed,
             audit.warned,
             audit.failed

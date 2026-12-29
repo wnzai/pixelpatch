@@ -2080,6 +2080,115 @@ fn prepublication_gate_distinguishes_processing_verification_and_residual_failur
 }
 
 #[test]
+fn ordinary_resume_diagnoses_damaged_outputs_and_keeps_good_outputs_on_retry() {
+    let dir = fixture();
+    let root = dir.path();
+    let valid = fs::read(root.join("src/a.png")).unwrap();
+    for folder in ["good", "bad", "missing"] {
+        fs::create_dir_all(root.join("src").join(folder)).unwrap();
+        fs::write(root.join(format!("src/{folder}/cover.png")), &valid).unwrap();
+    }
+    fs::create_dir_all(root.join("out/good")).unwrap();
+    fs::create_dir_all(root.join("out/bad")).unwrap();
+    fs::write(root.join("out/good/cover.png"), &valid).unwrap();
+    fs::write(root.join("out/bad/cover.png"), b"broken output").unwrap();
+    let before = snapshot(root);
+    let base = "batch -i src -o out --recursive --grayscale";
+    let gate = format!("{base} --fail-on fail --min-width 500");
+    let guarded = run(
+        root,
+        &format!(
+            "{gate} --gate-before-publish --issues-only --audit-report report.json --contact-sheet sheet.png"
+        ),
+    );
+    assert_eq!(guarded.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&guarded.stdout).replace('\\', "/");
+    let err = String::from_utf8_lossy(&guarded.stderr);
+    assert!(
+        text.contains("1 skipped output read/decode error"),
+        "{text}"
+    );
+    assert!(text.contains("[skipped] bad/cover.png"));
+    assert!(text.contains("[skipped] good/cover.png"));
+    assert!(!text.contains("pass --overwrite") && !text.contains("[written]"));
+    assert!(
+        err.contains("0 new images written") && err.contains("3 withheld"),
+        "{err}"
+    );
+    assert!(
+        err.contains("4 decoded images failed quality checks (1 skipped outputs, 3 new results)"),
+        "{err}"
+    );
+    assert!(
+        err.contains("Check permissions") && err.contains("move only damaged outputs"),
+        "{err}"
+    );
+    assert_eq!(snapshot(root), before);
+
+    let json = run(root, &format!("{gate} --gate-before-publish --json"));
+    assert_eq!(json.status.code(), Some(1));
+    let data: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(data["error"], "quality_gate");
+    assert_eq!(data["not_published"], 3);
+    assert_eq!(data["failed"], 0);
+    assert_eq!(data["skipped"], 2);
+    assert!(data.get("verification_abort").is_none());
+    assert!(!String::from_utf8_lossy(&json.stderr).contains("Check permissions"));
+    assert_eq!(snapshot(root), before);
+
+    let result = run(root, &format!("{gate} --issues-only"));
+    assert_eq!(result.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        err.contains("3 new images written") && err.contains("1 skipped output read/decode error"),
+        "{err}"
+    );
+    assert!(
+        err.contains("4 decoded images failed quality checks (1 skipped outputs, 3 new results)"),
+        "{err}"
+    );
+    assert!(root.join("out/missing/cover.png").is_file());
+    let after = snapshot(root);
+    for (path, entry) in before {
+        assert_eq!(after[&path], entry);
+    }
+
+    fs::write(root.join("src/z.png"), b"bad input").unwrap();
+    let before = snapshot(root);
+    let bad = run(root, &format!("{base} --issues-only"));
+    assert_eq!(bad.status.code(), Some(1));
+    let text = String::from_utf8_lossy(&bad.stdout);
+    assert!(
+        text.contains("1 failed") && text.contains("1 skipped output read/decode error"),
+        "{text}"
+    );
+    let paths = text.replace('\\', "/");
+    assert!(
+        paths.contains("[skipped] bad/cover.png") && !paths.contains("[skipped] good/cover.png")
+    );
+    assert!(!text.contains("pass --overwrite"));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("z.png"));
+    assert_eq!(snapshot(root), before);
+    fs::remove_file(root.join("src/z.png")).unwrap();
+
+    let text = succeed(root, base);
+    assert!(text.contains("1 skipped output read/decode error") && text.contains("0 failed"));
+    fs::rename(root.join("out/bad/cover.png"), root.join("backup.png")).unwrap();
+    assert!(succeed(root, base).contains("1 written"));
+    let after = snapshot(root);
+    assert_eq!(after[Path::new("out/good/cover.png")], Entry::File(valid));
+    assert_eq!(
+        after[Path::new("backup.png")],
+        Entry::File(b"broken output".to_vec())
+    );
+    assert!(
+        after
+            .keys()
+            .all(|path| !path.to_string_lossy().contains(".pixelpatch-"))
+    );
+}
+
+#[test]
 fn issues_only_keeps_causes_and_quality_findings_without_changing_delivery() {
     let dir = fixture();
     let root = dir.path();

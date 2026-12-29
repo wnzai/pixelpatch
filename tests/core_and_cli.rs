@@ -2883,7 +2883,7 @@ fn batch_rerun_audit_gate_still_judges_skipped_outputs() {
     let stdout = String::from_utf8_lossy(&rerun.stdout);
     let stderr = String::from_utf8_lossy(&rerun.stderr);
     assert!(
-        stdout.contains("0 written · 1 skipped (already exist, pass --overwrite) · 0 failed"),
+        stdout.contains("0 written · 1 skipped · 0 failed"),
         "{stdout}"
     );
     assert!(

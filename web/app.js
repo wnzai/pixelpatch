@@ -184,6 +184,7 @@
     batchAuditCounts: document.getElementById("batchAuditCounts"),
     batchMetaText: document.getElementById("batchMetaText"),
     batchSheetImg: document.getElementById("batchSheetImg"),
+    batchFilterNote: document.getElementById("batchFilterNote"),
     batchItemList: document.getElementById("batchItemList"),
     downloadBatchZipBtn: document.getElementById("downloadBatchZipBtn"),
     downloadBatchBundleBtn: document.getElementById("downloadBatchBundleBtn"),
@@ -1285,8 +1286,7 @@
 
     document.querySelectorAll("[data-batch-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        state.lastBatchFilter = btn.dataset.batchFilter;
-        document.querySelectorAll("[data-batch-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        setBatchFilter(btn.dataset.batchFilter);
         renderBatchItems();
       });
     });
@@ -2781,6 +2781,24 @@
     return true;
   }
 
+  const BATCH_FILTER_LABELS = { all: "All", attention: "Attention", "not-generated": "Not generated", pass: "Pass" };
+
+  function setBatchFilter(filter) {
+    state.lastBatchFilter = filter;
+    document.querySelectorAll("[data-batch-filter]").forEach((b) => {
+      const active = b.dataset.batchFilter === filter;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-pressed", String(active));
+    });
+  }
+
+  function matchesBatchFilter(item, status, filter) {
+    if (filter === "not-generated") return !item.ok;
+    if (filter === "attention") return !item.ok || status === "warn" || status === "fail";
+    if (filter === "pass") return item.ok && status === "pass";
+    return true;
+  }
+
   function packInputs() {
     return JSON.stringify([state.sourceUrl, state.recipe, els.exportTemplateSelect.value,
       els.auditProfileSelect.value, els.auditMaxKbInput.value]);
@@ -3381,6 +3399,11 @@
       batch.zipPlan = null;
       batch.zipError = null;
       els.batchItemList.replaceChildren();
+      els.batchFilterNote.classList.add("hidden");
+      els.batchFilterNote.replaceChildren();
+      for (const button of document.querySelectorAll("[data-batch-filter]")) {
+        button.textContent = t(BATCH_FILTER_LABELS[button.dataset.batchFilter]);
+      }
       els.batchAuditStatus.textContent = "";
       els.batchAuditCounts.textContent = "";
       els.batchMetaText.textContent = "";
@@ -3877,29 +3900,53 @@
     renderBatchZip(data.items);
     renderBatchBundle(data);
     const audit = data.audit;
-    applyAuditPill(els.batchAuditStatus, audit.overall_status);
-    els.batchAuditCounts.textContent = auditCounts(audit);
-    els.batchMetaText.textContent = `${t("{0}/{1} ok", data.succeeded, data.total_files)} · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
     const auditItems = data.audit?.items || [];
+    const generated = data.succeeded;
+    const notGenerated = data.items.filter(item => !item.ok).length;
+    let genPass = 0, genWarn = 0, genFail = 0;
+    data.items.forEach((item, idx) => {
+      if (!item.ok) return;
+      const s = auditItems[idx]?.status || "pass";
+      if (s === "fail") genFail++;
+      else if (s === "warn") genWarn++;
+      else genPass++;
+    });
+    // The pill stays the overall result: a missing file fails the batch.
+    applyAuditPill(els.batchAuditStatus, audit.overall_status);
+    // One basis per line: delivery counts every file, quality counts only
+    // generated images so a missing file is never reported twice.
+    els.batchAuditCounts.textContent = generated
+      ? t("Generated images: {0} pass · {1} warn · {2} fail", genPass, genWarn, genFail)
+      : t("No images generated");
+    const delivery = notGenerated
+      ? t("{0} generated · {1} not generated", generated, notGenerated)
+      : t("{0}/{1} generated", generated, data.total_files);
+    els.batchMetaText.textContent = `${delivery} · ${formatBytes(data.total_bytes_before)} → ${formatBytes(data.total_bytes_after)} · ${data.total_duration_ms.toFixed(1)} ms`;
+    for (const button of document.querySelectorAll("[data-batch-filter]")) {
+      const count = { all: data.items.length, attention: notGenerated + genWarn + genFail,
+        "not-generated": notGenerated, pass: genPass }[button.dataset.batchFilter];
+      button.textContent = `${t(BATCH_FILTER_LABELS[button.dataset.batchFilter])} ${count}`;
+    }
     els.batchItemList.innerHTML = "";
     let shown = 0;
 
     data.items.forEach((item, idx) => {
       const auditItem = auditItems[idx];
       const status = auditItem?.status || (item.ok ? "pass" : "fail");
-      if (!matchesFilter(status, state.lastBatchFilter)) return;
+      if (!matchesBatchFilter(item, status, state.lastBatchFilter)) return;
       shown += 1;
 
       const tile = document.createElement("div");
       tile.className = `variant-tile tile-${status}`;
       const entry = batch.files[idx];
       const position = entry.position;
-      const name = `<span>#${position} <bdi>${escapeHtml(item.filename)}</bdi></span>`;
+      const name = `<span class="tile-name" title="${escapeHtml(item.filename)}">#${position} <bdi>${escapeHtml(item.filename)}</bdi></span>`;
       if (item.ok) {
+        const auditLabel = status === "pass" ? t("PASS") : status === "warn" ? t("Audit WARN") : t("Audit FAIL");
         tile.innerHTML = `
           <div class="variant-tile-head">
             ${name}
-            <span class="audit-pill status-${status}">${t(status.toUpperCase())}</span>
+            <span class="audit-pill status-${status}">${auditLabel}</span>
           </div>
           <div class="variant-tile-meta">${item.report.after.width}×${item.report.after.height} · ${formatBytes(item.report.after.bytes)}</div>
           ${formatFindingsHtml(auditItem)}
@@ -3925,10 +3972,11 @@
         });
         adoptBase64Download(button, item);
       } else {
+        tile.classList.add("tile-not-generated");
         tile.innerHTML = `
           <div class="variant-tile-head">
             ${name}
-            <span class="audit-pill status-fail">${t("FAIL")}</span>
+            <span class="audit-pill status-fail">${t("Not generated")}</span>
           </div>
           ${formatFindingsHtml(auditItem || { findings: [{ code: "error", severity: "fail", message: item.error || "Failed" }] })}
         `;
@@ -3936,9 +3984,32 @@
       els.batchItemList.appendChild(tile);
     });
 
+    els.batchFilterNote.replaceChildren();
+    if (state.lastBatchFilter === "all") {
+      els.batchFilterNote.classList.add("hidden");
+    } else {
+      els.batchFilterNote.classList.remove("hidden");
+      const text = document.createElement("span");
+      text.textContent = t("Showing {0} of {1}. ZIPs and downloads are not filtered.", shown, data.items.length);
+      const showAll = document.createElement("button");
+      showAll.type = "button";
+      showAll.className = "btn-ghost btn-sm";
+      showAll.dataset.showAll = "";
+      showAll.textContent = t("Show all");
+      showAll.addEventListener("click", () => {
+        setBatchFilter("all");
+        renderBatchItems();
+        document.querySelector('[data-batch-filter="all"]').focus();
+      });
+      els.batchFilterNote.append(text, showAll);
+    }
+
     renderBatchRequests();
     if (shown === 0) {
-      els.batchItemList.innerHTML = `<div class="empty-muted">${t("No batch items match the active audit filter.")}</div>`;
+      const emptyMsg = state.lastBatchFilter === "not-generated"
+        ? t("Every image in this batch was generated.")
+        : t("No batch items match the active audit filter.");
+      els.batchItemList.innerHTML = `<div class="empty-muted">${emptyMsg}</div>`;
     }
   }
 

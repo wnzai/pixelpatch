@@ -1,6 +1,10 @@
 """Run on native Linux or Windows x86_64 with Python 3 and the official installers."""
 import csv
 import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import signal
+import threading
+import time
 import json
 import os
 from pathlib import Path
@@ -295,6 +299,130 @@ def release_expectations():
     return tag, commit.lower()
 
 
+def metadata_deadlines(work, destination, command, env, latest, package):
+    """Use real HTTP stacks with a connected peer that withholds the response."""
+    archive, digest, binary = package
+    state = {"mode": "cancel"}
+    connected = threading.Event()
+    release = threading.Event()
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            requests.append(self.path)
+            if self.path == "/api" or (self.path == "/latest" and state["mode"] == "both"):
+                # First hang after successful headers, then before any response.
+                if self.path == "/api":
+                    self.send_response(200)
+                    self.send_header("Content-Length", "128")
+                    self.end_headers()
+                connected.set()
+                release.wait(60)
+                return
+            if self.path == "/latest":
+                self.send_response(302)
+                self.send_header("Location", f"https://github.com/wnzai/pixelpatch/releases/tag/{latest}")
+                self.end_headers()
+                return
+            if self.path == "/files/" + archive.name:
+                # A metadata deadline accidentally applied to the archive must fail this test.
+                time.sleep(11)
+                data = archive.read_bytes()
+            elif self.path == "/files/" + archive.name + ".sha256":
+                data = Path(str(archive) + ".sha256").read_bytes()
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_port}"
+        script = ROOT / ("install.ps1" if WINDOWS else "install.sh")
+        source = script.read_text()
+        # Change transport addresses only. Keep the real limits, tag checks and SHA verification.
+        if WINDOWS:
+            source = source.replace("https://api.github.com/repos/$Repo/releases/latest", endpoint + "/api")
+            source = source.replace('"$Releases/latest"', '"' + endpoint + '/latest"')
+            source = source.replace("https://github.com/$Repo/releases/download/$Tag", endpoint + "/files")
+            source = source.replace("Invoke-WebRequest -Uri", "Invoke-WebRequest -UseBasicParsing -Uri")
+            # Dot-source like the documented pipeline so a leaked preference is visible.
+            wrapper = work / "captured download.ps1"
+            wrapper.write_text(r"""param($Installer, $Destination)
+$ProgressPreference = 'Continue'
+try {
+    . $Installer -InstallDir $Destination -NoModifyPath
+} finally {
+    if ($ProgressPreference -ne 'Continue') { throw 'Download progress preference leaked' }
+    Write-Host "Caller progress restored: $ProgressPreference"
+}
+""")
+            args = [command[0], "-NoProfile", "-NonInteractive", "-File", str(wrapper),
+                    str(work / "delay.ps1"), str(destination)]
+        else:
+            source = source.replace("https://api.github.com/repos/${REPO}/releases/latest", endpoint + "/api")
+            source = source.replace('"$releases/latest"', '"' + endpoint + '/latest"')
+            source = source.replace("https://github.com/${REPO}/releases/download/${version}", endpoint + "/files")
+            args = ["sh", str(work / "delay.sh")]
+        (work / ("delay.ps1" if WINDOWS else "delay.sh")).write_text(source)
+        scratch = work / "metadata temp"
+        scratch.mkdir(exist_ok=True)
+        isolated = dict(env, TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch),
+                        NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        if not WINDOWS:
+            isolated["PATH"] = isolated["PATH"].split(os.pathsep, 1)[1]
+        target = destination / EXE
+        before = file_snapshot([target])
+        with subprocess.Popen(args, env=isolated, cwd=work, start_new_session=not WINDOWS,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                require(connected.wait(15), "Cancellation probe never reached loopback API")
+            finally:
+                if process.poll() is None:
+                    if WINDOWS:
+                        process.terminate()
+                    else:
+                        os.killpg(process.pid, signal.SIGTERM)
+                process.communicate(timeout=15)
+            require(process.returncode != 0, "Cancelled installation succeeded")
+        check_unchanged(before)
+        require(not list(scratch.iterdir()), "Cancelled metadata lookup leaked staging files")
+        for mode in ("both", "recover"):
+            state["mode"] = mode
+            requests.clear()
+            start = time.monotonic()
+            result = subprocess.run(args, env=isolated, cwd=work, capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace", timeout=45)
+            elapsed = time.monotonic() - start
+            if WINDOWS:
+                require("Caller progress restored: Continue" in result.stdout,
+                        f"Caller preference check failed: {result}")
+            require(requests[:2] == ["/api", "/latest"], f"Unexpected metadata sequence: {requests}")
+            if mode == "both":
+                require(result.returncode and "Cannot resolve a stable release" in result.stderr
+                        and len(requests) == 2 and 18 <= elapsed < 36, f"Unbounded lookup: {elapsed}, {result}")
+                check_unchanged(before)
+            else:
+                require(result.returncode == 0 and f"SHA-256 verified: {digest}" in result.stdout
+                        and sha(target.read_bytes()) == binary and 20 <= elapsed < 44,
+                        f"Failed bounded recovery: {elapsed}, {result}")
+            require(not list(scratch.iterdir()), f"Metadata lookup leaked staging files: {list(scratch.iterdir())}")
+            print(f"{command[0]} loopback {mode}: {elapsed:.2f}s, exit {result.returncode}, staging clean")
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
 def redirect_upgrade(work, previous, latest, package):
     """Replay metadata faults against real released archives without changing user PATH."""
     destination = work / "redirect upgrade bin"
@@ -302,35 +430,27 @@ def redirect_upgrade(work, previous, latest, package):
     base = "https://github.com/wnzai/pixelpatch/releases"
     good = f"{base}/tag/{latest}"
     if WINDOWS:
-        # Substitute only the request factory in a temporary copy. Exercise the
-        # installer's actual status, Location and checksum handling in both shells.
+        # The deadline test exercises the real HTTP client against loopback.
+        # Here replace only metadata transport for the redirect validation matrix.
         source = (ROOT / "install.ps1").read_text()
-        factory = '[System.Net.WebRequest]::Create("$Releases/latest")'
-        require(source.count(factory) == 1, "Unexpected redirect request factory")
         fixture = work / "redirect fixture.ps1"
-        fixture.write_text(source.replace(factory, '(New-TestRequest "$Releases/latest")'))
+        fixture.write_text(source.replace("function Get-ReleaseMetadata(", "function UnusedMetadata("))
         driver = work / "redirect driver.ps1"
         driver.write_text(r"""param($Installer, $Destination)
 $ErrorActionPreference = 'Stop'
-$ProgressPreference = 'SilentlyContinue'
+$ProgressPreference = 'Continue'
 Write-Host "Host $($PSVersionTable.PSVersion), SHA-256 via $((Get-Command Get-FileHash).Source)"
-function Invoke-RestMethod {
+function Get-ReleaseMetadata($Url, [switch]$HeadersOnly) {
+    if ($HeadersOnly) {
+        if ($Url -cne "$env:PP_BASE/latest") { throw 'Unexpected latest URL' }
+        return @{StatusCode=[int]$env:PP_CODE; Location=$env:PP_LOCATION}
+    }
     if ($env:PP_API -eq 'ok') { return @{tag_name=$env:PP_TAG} }
     if ($env:PP_API -eq 'invalid') { return @{tag_name='v1.0.0-rc1'} }
     throw 'Simulated API 403'
 }
-function New-TestRequest($Uri) {
-    if ($Uri -cne "$env:PP_BASE/latest") { throw 'Unexpected latest URL' }
-    $request = [pscustomobject]@{AllowAutoRedirect=$true; UserAgent=''}
-    $request | Add-Member ScriptMethod GetResponse {
-        if ($this.AllowAutoRedirect) { throw 'Unexpected redirect following' }
-        $reply = [pscustomobject]@{StatusCode=[int]$env:PP_CODE; Headers=@{Location=$env:PP_LOCATION}}
-        $reply | Add-Member ScriptMethod Close {}
-        return $reply
-    }
-    return $request
-}
 function Invoke-WebRequest($Uri, $OutFile) {
+    if ($ProgressPreference -ne 'SilentlyContinue') { throw 'Download progress not scoped' }
     $url = "$env:PP_BASE/download/$env:PP_TAG/" + [IO.Path]::GetFileName($env:PP_ARCHIVE)
     if ($Uri -ceq $url) { Copy-Item -LiteralPath $env:PP_ARCHIVE -Destination $OutFile }
     elseif ($Uri -ceq "$url.sha256") {
@@ -338,7 +458,11 @@ function Invoke-WebRequest($Uri, $OutFile) {
         else { Copy-Item -LiteralPath "$env:PP_ARCHIVE.sha256" -Destination $OutFile }
     } else { throw "Unexpected asset URL: $Uri" }
 }
-& $Installer -InstallDir $Destination -NoModifyPath
+try {
+    . $Installer -InstallDir $Destination -NoModifyPath
+} finally {
+    if ($ProgressPreference -ne 'Continue') { throw 'Caller progress preference changed' }
+}
 """)
         commands = [[shell, "-NoProfile", "-NonInteractive", "-File", str(driver),
                      str(fixture), str(destination)] for shell in ("powershell.exe", "pwsh")]
@@ -404,6 +528,10 @@ esac
         env.update(PP_API="invalid", PP_CODE="302", PP_LOCATION=good, PP_BAD="yes")
         run(command, env, work, "SHA-256 verification failed")
         require(sha((destination / EXE).read_bytes()) == previous[2], "Bad SHA replaced old CLI")
+        check_cli(RESUME_RELEASE, destination, env, work)
+        metadata_deadlines(work, destination, command, env, latest, package)
+        check_cli(latest, destination, env, work)
+        install(RESUME_RELEASE, destination, work, previous)
         check_cli(RESUME_RELEASE, destination, env, work)
         env.update(PP_API="403", PP_BAD="no")
         log = run(command, env, work)

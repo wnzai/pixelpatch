@@ -61,7 +61,7 @@ resolve_version() {
 
   api_url="https://api.github.com/repos/${REPO}/releases/latest"
   stable='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
-  if api_code="$(curl -q -fsS -o "$tmpdir/latest.json" -w '%{http_code}' "$api_url")" &&
+  if api_code="$(curl -q --connect-timeout 5 --max-time 10 -fsS -o "$tmpdir/latest.json" -w '%{http_code}' "$api_url")" &&
     [ "$api_code" = 200 ]; then
     tag="$(sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' "$tmpdir/latest.json" | head -n 1)"
     if printf '%s\n' "$tag" | grep -Eq "$stable"; then
@@ -73,7 +73,7 @@ resolve_version() {
   # Read the first response only. Never follow an unverified Location or parse HTML.
   releases="https://github.com/$REPO/releases"
   printf 'Latest API unavailable. Checking %s/latest\n' "$releases" >&2
-  code="$(curl -q -sS -D "$tmpdir/latest.headers" -o /dev/null -w '%{http_code}' "$releases/latest")" ||
+  code="$(curl -q --connect-timeout 5 --max-time 10 -sS -D "$tmpdir/latest.headers" -o /dev/null -w '%{http_code}' "$releases/latest")" ||
     err "$recovery"
   case "$code" in 301|302|303|307|308) ;; *) err "$recovery" ;; esac
   location="$(awk '

@@ -229,6 +229,36 @@ pub fn run_batch_with_gate(
     check: impl FnOnce(&[PathBuf]) -> Result<()>,
     gate: Option<FailOnThreshold>,
 ) -> Result<BatchDelivery> {
+    run_batch_with_report_encoder(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        check,
+        gate,
+        |audit, _| Ok(serde_json::to_vec_pretty(audit)?),
+    )
+}
+
+/// Like `run_batch_with_gate`, with a custom report encoding inside the same
+/// transaction. The encoder receives paired audit and processing rows in scan
+/// order only when a report will be staged. A commit error still aborts delivery.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_report_encoder(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+    gate: Option<FailOnThreshold>,
+    encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult]) -> Result<Vec<u8>>,
+) -> Result<BatchDelivery> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -583,7 +613,7 @@ pub fn run_batch_with_gate(
             }
         }
         if let Some(path) = report_path {
-            tx.stage(path, serde_json::to_vec_pretty(&audit)?)?;
+            tx.stage(path, encode_report(&audit, &items)?)?;
         }
         tx.commit()?;
     }

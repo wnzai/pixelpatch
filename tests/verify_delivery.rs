@@ -1854,3 +1854,129 @@ fn distinct_files_with_equal_bytes_each_need_their_own_row() {
     // The default mode keeps ignoring extras and stays one to one.
     assert_eq!(verify(root, 0)["counts"]["matched"], 2);
 }
+
+const SHARED_NOTE: &str = "Several listed paths opened the same file on this volume";
+
+fn terminal(root: &Path, extra: &[&str], code: i32) -> String {
+    let mut args = vec![
+        "verify-delivery",
+        "--report",
+        "audit.json",
+        "--root",
+        "received",
+    ];
+    args.extend_from_slice(extra);
+    let output = cli(root, &args, code);
+    assert!(output.stderr.is_empty());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn shared_file_note_names_both_paths_once_in_every_terminal_mode() {
+    let dir = single_photo_album("", "Straße");
+    let root = dir.path();
+    if !listed(root, "STRASSE.jpg").is_file() {
+        // Volumes that keep both names apart cannot open one file twice.
+        return;
+    }
+    let mut data = report(root);
+    let mut second = data["items"][0].clone();
+    second["id"] = json!("STRASSE.png");
+    second["label"] = json!("STRASSE.png");
+    second["filename"] = json!("STRASSE.jpg");
+    second["output_relative_path"] = json!("STRASSE.jpg");
+    data["items"].as_array_mut().unwrap().push(second);
+    data["total_items"] = json!(2);
+    data["passed"] = json!(data["passed"].as_u64().unwrap() * 2);
+    data["total_bytes"] = json!(data["total_bytes"].as_u64().unwrap() * 2);
+    data["delivery_counts"]["written"] = json!(2);
+    store(root, &data);
+    let before = inventory(root);
+    for mode in [
+        &[][..],
+        &["--issues-only"],
+        &["--reject-extra"],
+        &["--reject-extra", "--issues-only"],
+    ] {
+        let text = terminal(root, mode, 1);
+        assert_eq!(text.matches(SHARED_NOTE).count(), 1, "{mode:?}\n{text}");
+        assert!(
+            text.contains(r#"  "Straße.jpg" and "STRASSE.jpg" are one file here."#),
+            "{mode:?}\n{text}"
+        );
+        // Each row keeps its own line and status.
+        assert!(text.contains(r#"[unsafe_path] "Straße.jpg""#), "{text}");
+        assert!(text.contains(r#"[unsafe_path] "STRASSE.jpg""#), "{text}");
+        assert!(text.contains("updated trusted report"), "{text}");
+        assert!(text.contains("Do not delete or overwrite"), "{text}");
+    }
+    // JSON stays per item, with no extra field.
+    let json = verify(root, 1);
+    assert_eq!(json["counts"]["unsafe_path"], 2);
+    assert!(json.get("shared").is_none());
+    assert!(!serde_json::to_string(&json).unwrap().contains(SHARED_NOTE));
+    assert_eq!(inventory(root), before);
+}
+
+#[test]
+fn shared_file_note_is_absent_for_links_equal_bytes_and_ordinary_failures() {
+    let dir = album();
+    let root = dir.path();
+    let photo = listed(root, "a/photo.jpg");
+    let bytes = fs::read(&photo).unwrap();
+    // An independent copy with equal bytes is extra, never "one file".
+    fs::write(listed(root, "a/copy.jpg"), &bytes).unwrap();
+    for mode in [
+        &[][..],
+        &["--issues-only"],
+        &["--reject-extra", "--issues-only"],
+    ] {
+        let code = if mode.contains(&"--reject-extra") {
+            1
+        } else {
+            0
+        };
+        let text = terminal(root, mode, code);
+        assert!(!text.contains(SHARED_NOTE), "{mode:?}\n{text}");
+    }
+    fs::remove_file(listed(root, "a/copy.jpg")).unwrap();
+    // A hard link is rejected before any identity is compared.
+    let held = root.join("held.jpg");
+    fs::hard_link(&photo, &held).unwrap();
+    for mode in [&[][..], &["--issues-only"]] {
+        let text = terminal(root, mode, 1);
+        assert!(text.contains(r#"[unsafe_path] "a/photo.jpg""#), "{text}");
+        assert!(!text.contains(SHARED_NOTE), "{mode:?}\n{text}");
+    }
+    fs::remove_file(&held).unwrap();
+    // A changed file is an ordinary mismatch.
+    fs::write(&photo, &bytes[..bytes.len() - 1]).unwrap();
+    let text = terminal(root, &["--issues-only"], 1);
+    assert!(
+        text.contains("[mismatch]") && !text.contains(SHARED_NOTE),
+        "{text}"
+    );
+    fs::write(&photo, &bytes).unwrap();
+    let text = terminal(root, &[], 0);
+    assert!(!text.contains(SHARED_NOTE), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_file_note_is_absent_for_a_symlinked_row() {
+    let dir = album();
+    let root = dir.path();
+    let photo = listed(root, "a/photo.jpg");
+    let moved = root.join("outside.jpg");
+    fs::rename(&photo, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &photo).unwrap();
+    for mode in [
+        &[][..],
+        &["--issues-only"],
+        &["--reject-extra", "--issues-only"],
+    ] {
+        let text = terminal(root, mode, 1);
+        assert!(text.contains(r#"[unsafe_path] "a/photo.jpg""#), "{text}");
+        assert!(!text.contains(SHARED_NOTE), "{mode:?}\n{text}");
+    }
+}

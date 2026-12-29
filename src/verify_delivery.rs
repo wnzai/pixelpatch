@@ -126,6 +126,10 @@ struct Verification {
     items: Vec<Checked>,
     #[serde(skip_serializing_if = "Option::is_none")]
     directory_check: Option<directory::Check>,
+    /// Report rows (by index) that opened one and the same file. Terminal
+    /// output only; JSON keeps the per-item status.
+    #[serde(skip)]
+    shared: Vec<Vec<usize>>,
 }
 
 fn valid_path(path: &str) -> bool {
@@ -385,23 +389,17 @@ fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification
     }
     // A receiving volume can fold names that were distinct for the sender, so
     // two rows may open one file. Neither row can confirm it.
-    let mut opened = HashMap::<open::Identity, usize>::new();
-    for item in &items {
-        if let Some(identity) = item.identity {
-            *opened.entry(identity).or_default() += 1;
+    let shared = shared_groups(items.iter().map(|item| item.identity));
+    for &index in shared.iter().flatten() {
+        let item = &mut items[index];
+        match item.status {
+            Status::Match => counts.matched -= 1,
+            Status::Mismatch => counts.mismatched -= 1,
+            Status::Unreadable => counts.unreadable -= 1,
+            _ => continue,
         }
-    }
-    for item in &mut items {
-        if item.identity.is_some_and(|identity| opened[&identity] > 1) {
-            match item.status {
-                Status::Match => counts.matched -= 1,
-                Status::Mismatch => counts.mismatched -= 1,
-                Status::Unreadable => counts.unreadable -= 1,
-                _ => continue,
-            }
-            item.status = Status::UnsafePath;
-            counts.unsafe_path += 1;
-        }
+        item.status = Status::UnsafePath;
+        counts.unsafe_path += 1;
     }
     let directory_check = reject_extra.then(|| directory::scan(root, &items));
     Ok(Verification {
@@ -415,7 +413,71 @@ fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification
         overall_status: report.overall_status,
         delivery_counts: report.delivery_counts.context("missing delivery_counts")?,
         items,
+        shared,
     })
+}
+
+/// Groups of row indices whose keys are equal, in report order. Rows without
+/// a key (nothing was opened) never join a group.
+fn shared_groups<K: Eq + std::hash::Hash + Copy>(
+    keys: impl Iterator<Item = Option<K>>,
+) -> Vec<Vec<usize>> {
+    let mut order = Vec::new();
+    let mut groups = HashMap::<K, Vec<usize>>::new();
+    for (index, key) in keys.enumerate() {
+        if let Some(key) = key {
+            let group = groups.entry(key).or_insert_with(|| {
+                order.push(key);
+                Vec::new()
+            });
+            group.push(index);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|key| groups.remove(&key).filter(|group| group.len() > 1))
+        .collect()
+}
+
+/// Explains rows that resolved to one file. Printed once, after the rows.
+fn shared_note(groups: &[Vec<usize>], path: impl Fn(usize) -> String) -> Vec<String> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let mut lines = vec![
+        "Several listed paths opened the same file on this volume, so none of them is confirmed:"
+            .to_owned(),
+    ];
+    for group in groups {
+        let names: Vec<String> = group
+            .iter()
+            .map(|&index| format!("{:?}", path(index)))
+            .collect();
+        let (last, rest) = names.split_last().expect("a group has at least two rows");
+        lines.push(format!(
+            "  {} and {last} are one file here.",
+            rest.join(", ")
+        ));
+    }
+    lines.push(
+        "The receiving volume may treat these names as equivalent. Check how it compares names. \
+         Ask the sender for the complete images under names that stay distinct on this volume and for an updated trusted report. \
+         Do not delete or overwrite this file. It may be the only copy."
+            .to_owned(),
+    );
+    lines
+}
+
+fn print_shared(checked: &Verification) {
+    let path = |index: usize| {
+        checked.items[index]
+            .output_relative_path
+            .clone()
+            .unwrap_or_default()
+    };
+    for line in shared_note(&checked.shared, path) {
+        println!("{line}");
+    }
 }
 
 fn print_item(item: &Checked) {
@@ -464,6 +526,7 @@ fn print_issues(checked: &Verification) {
             }
         }
     }
+    print_shared(checked);
     if checked.directory_check.is_none() {
         if checked.counts.matched == checked.total_items {
             println!("All listed files match the trusted report byte for byte.");
@@ -547,6 +610,7 @@ pub(super) fn command(
             for item in &checked.items {
                 print_item(item);
             }
+            print_shared(&checked);
         }
         let c = &checked.counts;
         println!(
@@ -567,4 +631,58 @@ pub(super) fn command(
         }
     }
     i32::from(!checked.all_matched)
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::{shared_groups, shared_note};
+
+    #[test]
+    fn groups_only_repeated_keys_in_report_order() {
+        let keys = [
+            Some(7),
+            None,
+            Some(3),
+            Some(7),
+            Some(3),
+            Some(9),
+            Some(7),
+            None,
+        ];
+        assert_eq!(
+            shared_groups(keys.into_iter()),
+            vec![vec![0, 3, 6], vec![2, 4]]
+        );
+        assert!(shared_groups([Some(1), Some(2), None].into_iter()).is_empty());
+        assert!(shared_groups([None::<u8>, None].into_iter()).is_empty());
+    }
+
+    #[test]
+    fn note_names_every_path_once_and_gives_safe_next_steps() {
+        let paths = ["Straße/Σ.jpg", "STRASSE/ς.jpg", "a.jpg", "A.jpg", "á.jpg"];
+        let lines = shared_note(&[vec![0, 1], vec![2, 3, 4]], |i| paths[i].to_owned());
+        assert_eq!(lines.len(), 4);
+        assert!(lines[0].starts_with("Several listed paths opened the same file"));
+        assert_eq!(
+            lines[1],
+            "  \"Straße/Σ.jpg\" and \"STRASSE/ς.jpg\" are one file here."
+        );
+        assert_eq!(
+            lines[2],
+            "  \"a.jpg\", \"A.jpg\" and \"á.jpg\" are one file here."
+        );
+        let advice = &lines[3];
+        for phrase in [
+            "may treat these names as equivalent",
+            "updated trusted report",
+            "Do not delete or overwrite",
+        ] {
+            assert!(advice.contains(phrase), "{advice}");
+        }
+        // Never asserts a single cause.
+        for claim in ["case", "missing", "lost"] {
+            assert!(!advice.to_lowercase().contains(claim), "{advice}");
+        }
+        assert!(shared_note(&[], |_| String::new()).is_empty());
+    }
 }

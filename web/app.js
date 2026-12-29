@@ -3297,11 +3297,28 @@
     if (restoreFocus) queue.run.focus();
   }
 
+  function effectiveInputsValid(queue) {
+    const valid = (input, max) => {
+      const raw = input.value.trim();
+      if (input.validity.badInput) return false;
+      if (raw === "") return true;
+      const value = Number(raw);
+      return Number.isInteger(value) && value >= 1 && value <= max;
+    };
+    if (!valid(els.auditMaxKbInput, 50000)) return false;
+    if (queue !== batch) return true;
+    // Only JPEG encoding consumes quality, matching sameQueueSettings.
+    return valid(els.ctrlTargetKb, 50000) &&
+      (els.exportFormat.value !== "jpeg" || valid(els.ctrlJpegQuality, 100));
+  }
+
   function restoreParkedResult(queue) {
     const parked = queue.parked;
     // Same page, same queued entries (by identity), same round, no new request.
+    // Invalid fields fall back to the last submitted value while a result is
+    // shown. Restoring needs the current effective fields to be valid.
     if (!parked || queue.controller || queue.files !== parked.files || queue.round !== parked.round ||
-      !sameQueueSettings(queueSettings(queue, parked.inputs), parked.inputs)) return;
+      !effectiveInputsValid(queue) || !sameQueueSettings(queueSettings(queue, parked.inputs), parked.inputs)) return;
     queue.parked = null;
     queue.stale = false;
     queue.inputs = parked.inputs;

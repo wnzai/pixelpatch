@@ -4966,6 +4966,133 @@ async function checkQueueIdleRestore(browser, url) {
   }
 }
 
+async function checkQueueRestoreNeedsValidInputs(browser, url) {
+  // Invalid effective fields keep a shown result (the previous value stays in
+  // force) but never restore a parked one. Only the original valid values do.
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 365, height: 740}});
+  const el = id => page.locator("#" + id);
+  let posts = 0;
+  page.on("request", r => { if (/\/api\/(batch|audit)$/.test(r.url()) && r.method() === "POST") posts++; });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const surfaces = {auditMaxKbInput: "batch", ctrlTargetKb: "single", ctrlJpegQuality: "single"};
+  const set = async (id, value) => {
+    await page.locator(`[data-surface="${surfaces[id]}"]`).click();
+    if (surfaces[id] === "single") await page.locator('[data-tab="adjust"]').click();
+    const input = el(id);
+    if (value === "badInput") {
+      await input.fill("");
+      await input.focus();
+      await page.keyboard.type("1e");
+      assert.ok(await input.evaluate(node => node.validity.badInput), id + " badInput");
+    } else {
+      await input.fill(value);
+    }
+    await input.dispatchEvent("change");
+    await page.waitForTimeout(150);
+  };
+  const state = () => page.evaluate(() => [
+    ["batchResults", "downloadBatchBundleBtn"], ["standaloneAuditResults", "downloadStandaloneAuditBtn"],
+  ].map(([results, button]) => !document.getElementById(results).classList.contains("hidden") &&
+    !document.getElementById(button).disabled));
+  const expect = async (batchShown, auditShown, label) => {
+    assert.deepEqual(await state(), [batchShown, auditShown], label);
+  };
+  const run = async (button, endpoint) => {
+    await page.locator('[data-surface="batch"]').click();
+    const response = page.waitForResponse("**" + endpoint);
+    await el(button).click();
+    assert.ok((await response).ok());
+    await page.waitForTimeout(150);
+  };
+  const invalid = ["0", "50001", "1.5", "badInput"];
+  try {
+    await page.goto(url + "?theme=light");
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const good = {name: "good.png", mimeType: "image/png", buffer: sample};
+    await el("fileInput").setInputFiles(good);
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-surface="batch"]').click();
+    await el("batchFilesInput").setInputFiles([good]);
+    await el("auditFilesInput").setInputFiles([good]);
+
+    // Both queues share the audit budget. Use a non-default value.
+    await set("auditMaxKbInput", "147");
+    await run("runWebBatchBtn", "/api/batch");
+    await run("runStandaloneAuditBtn", "/api/audit");
+    let count = posts;
+    await expect(true, true, "both results shown at 147");
+    await set("auditMaxKbInput", "0");
+    await expect(true, true, "147 → 0 keeps the shown results");
+    await set("auditMaxKbInput", "147");
+    await set("auditMaxKbInput", "153");
+    await expect(false, false, "153 hides both");
+    for (const value of [...invalid, ""]) {
+      await set("auditMaxKbInput", value);
+      await expect(false, false, "147 → 153 → " + value + " must stay hidden");
+    }
+    await set("auditMaxKbInput", "147");
+    await expect(true, true, "returning to 147 restores both");
+    assert.equal(posts, count);
+
+    // Batch target size: a non-default value, then invalid entries.
+    await set("ctrlTargetKb", "300");
+    await expect(false, true, "target change hides only the batch");
+    await run("runWebBatchBtn", "/api/batch");
+    count = posts;
+    await set("ctrlTargetKb", "0");
+    await expect(true, true, "300 → 0 keeps the shown batch");
+    await set("ctrlTargetKb", "300");
+    await set("ctrlTargetKb", "301");
+    await expect(false, true, "301 hides the batch");
+    for (const value of invalid) {
+      await set("ctrlTargetKb", value);
+      await expect(false, true, "target 301 → " + value + " must stay hidden");
+    }
+    await set("ctrlTargetKb", "300");
+    await expect(true, true, "returning to 300 restores the batch");
+    assert.equal(posts, count);
+
+    // JPEG quality is effective for JPEG output.
+    await el("exportFormat").selectOption("jpeg");
+    await set("ctrlJpegQuality", "77");
+    await run("runWebBatchBtn", "/api/batch");
+    count = posts;
+    await set("ctrlJpegQuality", "0");
+    await expect(true, true, "77 → 0 keeps the shown JPEG batch");
+    await set("ctrlJpegQuality", "77");
+    await set("ctrlJpegQuality", "78");
+    await expect(false, true, "78 hides the JPEG batch");
+    for (const value of ["0", "101", "1.5", "badInput"]) {
+      await set("ctrlJpegQuality", value);
+      await expect(false, true, "quality 78 → " + value + " must stay hidden");
+    }
+    await set("ctrlJpegQuality", "77");
+    await expect(true, true, "returning to 77 restores the JPEG batch");
+    assert.equal(posts, count);
+
+    // Under PNG, quality is not effective: it neither hides nor blocks restore.
+    await el("exportFormat").selectOption("png");
+    await run("runWebBatchBtn", "/api/batch");
+    count = posts;
+    await set("ctrlJpegQuality", "78");
+    await expect(true, true, "PNG ignores a quality change");
+    await set("ctrlTargetKb", "301");
+    await expect(false, true, "PNG target change hides the batch");
+    await set("ctrlJpegQuality", "0");
+    await set("ctrlTargetKb", "badInput");
+    await expect(false, true, "invalid target stays hidden under PNG");
+    await set("ctrlTargetKb", "300");
+    await expect(true, true, "PNG restores despite an unused invalid quality");
+    assert.equal(posts, count);
+    await set("ctrlJpegQuality", "90");
+    assert.deepEqual(errors, []);
+    console.log("Queue restore requires valid effective inputs for both queues passed");
+  } finally {
+    await page.close();
+  }
+}
+
 async function surfaceQuality(page, value) {
   await page.locator('[data-surface="single"]').click();
   await page.locator('[data-tab="adjust"]').click();
@@ -8459,6 +8586,7 @@ async function main() {
     if (engine === "webkit") await checkEditorTextSave(browser, url, binary, "zh-CN", "dark", 320);
     await checkBatchFormatReturn(browser, url);
     await checkQueueIdleRestore(browser, url);
+    await checkQueueRestoreNeedsValidInputs(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

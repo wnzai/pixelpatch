@@ -1,4 +1,6 @@
 """Exercise the POSIX installer and smoke assertions with isolated local fixtures."""
+import contextlib
+import io
 import hashlib
 import os
 from pathlib import Path
@@ -8,6 +10,24 @@ import tempfile
 import unittest
 
 from scripts import installer_smoke as smoke
+
+
+class RestrictedLogChecks(unittest.TestCase):
+    def test_legacy_output_preserves_traceback_and_status(self):
+        output = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+        error = io.StringIO()
+        with contextlib.redirect_stdout(output), contextlib.redirect_stderr(error):
+            with self.assertRaises(SystemExit) as failure:
+                smoke.report_restricted_log(io.BytesIO("Traceback: 路径�".encode() + b"\xff"), 17)
+        self.assertEqual(failure.exception.code, 17)
+        self.assertIn(r"Traceback: \u8def\u5f84\ufffd\xff", output.buffer.getvalue().decode())
+        self.assertIn("exited with 17", error.getvalue())
+
+    def test_unicode_success(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            smoke.report_restricted_log(io.BytesIO("doctor — 成功".encode()), 0)
+        self.assertEqual(output.getvalue().strip(), "doctor — 成功")
 
 
 @unittest.skipUnless(os.name == "posix", "install.sh runs on macOS and Linux")

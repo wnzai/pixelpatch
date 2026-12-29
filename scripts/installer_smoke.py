@@ -313,7 +313,7 @@ def check_relative_install(shell, work, probe, installer, release):
     binary = parent / "regular" / EXE
     original = run(shell + ["-Command", "[Environment]::GetEnvironmentVariable('Path','User') | ConvertTo-Json"], env, work)
     env["PP_ORIGINAL"] = json.loads(original) or ""
-    env["PP_TARGET"] = str(binary)
+    env["PP_TARGET"] = str(parent.resolve() / "regular" / EXE)
     try:
         # Include historical relative entries and an empty entry.
         run(shell + ["-Command", r"""
@@ -613,6 +613,19 @@ def smoke(work):
         require((work / "saved.json").read_bytes() == recipe, "Default retry changed the saved recipe")
 
 
+def report_restricted_log(log, code):
+    log.seek(0)
+    message = log.read().decode("utf-8", errors="backslashreplace")
+    # A redirected Windows runner may expose only cp1252 to the parent.
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        print(message.encode(sys.stdout.encoding, "backslashreplace").decode(sys.stdout.encoding), flush=True)
+    if code:
+        print(f"Restricted smoke test exited with {code}", file=sys.stderr)
+        raise SystemExit(code)
+
+
 def restricted_windows_smoke():
     # Hosted runners can start elevated. Run the entire test with a filtered
     # token derived from the current user, without passwords or account changes.
@@ -694,9 +707,7 @@ def restricted_windows_smoke():
         code = w.DWORD()
         if not kernel.GetExitCodeProcess(handle, c.byref(code)):
             raise c.WinError(c.get_last_error())
-        log.seek(0)
-        print(log.read().decode("utf-8", errors="replace"))
-        require(code.value == 0, f"Restricted smoke test exited with {code.value}")
+        report_restricted_log(log, code.value)
     finally:
         if medium:
             kernel.LocalFree(medium)
@@ -713,6 +724,9 @@ def main():
     if WINDOWS and sys.argv[1:] != ["--restricted"]:
         restricted_windows_smoke()
         return
+    if WINDOWS:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     with tempfile.TemporaryDirectory(prefix="pixelpatch-smoke-") as tmp:
         smoke(Path(tmp))
 

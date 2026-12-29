@@ -8,7 +8,8 @@ use pixelpatch::audit::{
     builtin_audit_profiles, find_audit_profile,
 };
 use pixelpatch::batch::{
-    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_gate, scan_images,
+    BatchOptions, BatchSummary, ResumeMode, VerificationStatus, run_batch_with_report_encoder,
+    scan_images,
 };
 use pixelpatch::contact_sheet::{
     ContactSheetBuilder, ContactSheetOptions, MAX_CONTACT_SHEET_TILES,
@@ -325,6 +326,15 @@ struct BatchArgs {
 
     #[command(flatten)]
     audit: AuditFlags,
+
+    /// Add delivery to each published --audit-report item and the matching --json audit.
+    /// written = image published this run, kept_unverified = existing output kept
+    /// without verification, verified = existing bytes matched a fresh render
+    /// under --verify-existing, processing_failed = no image written due to a processing error.
+    /// Quality findings are independent. Missing delivery means unknown, including
+    /// older reports and unpublished diagnostics.
+    #[arg(long, requires = "audit_report")]
+    include_delivery: bool,
 
     /// Recurse into subdirectories.
     #[arg(long)]
@@ -887,7 +897,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         .transpose()?;
     let target_max_bytes = parse_target_kb(args.target_kb.or(resolved.suggested_target_kb))?;
 
-    let delivery = run_batch_with_gate(
+    let resume = if args.verify_existing {
+        ResumeMode::VerifyExisting
+    } else {
+        ResumeMode::Skip
+    };
+    let mut published_audit = None;
+    let delivery = run_batch_with_report_encoder(
         &BatchOptions {
             input_dir: args.input_dir,
             output_dir: args.output_dir,
@@ -903,11 +919,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         &policy,
         args.flags.recipe.as_deref(),
         args.audit.audit_report.as_deref(),
-        if args.verify_existing {
-            ResumeMode::VerifyExisting
-        } else {
-            ResumeMode::Skip
-        },
+        resume,
         |transactions| {
             for dir in transactions {
                 eprintln!(
@@ -939,6 +951,36 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             fail_on
         } else {
             None
+        },
+        |audit, items| {
+            if !args.include_delivery {
+                return Ok(serde_json::to_vec_pretty(audit)?);
+            }
+            // Only batches eligible for publication reach the encoder. The two
+            // lists have one row per scanned input, including unreadable skips.
+            let mut report = serde_json::to_value(audit)?;
+            let rows = report["items"]
+                .as_array_mut()
+                .filter(|rows| rows.len() == items.len())
+                .ok_or_else(|| {
+                    pixelpatch::error::PixelPatchError::Audit(
+                        "batch results and audit items are out of sync".into(),
+                    )
+                })?;
+            for (row, item) in rows.iter_mut().zip(items) {
+                let status = match (item.ok, item.skipped, resume) {
+                    (true, _, _) => "written",
+                    (_, true, ResumeMode::VerifyExisting) => "verified",
+                    (_, true, ResumeMode::Skip) => "kept_unverified",
+                    _ => "processing_failed",
+                };
+                row["delivery"] = status.into();
+            }
+            let encoded = serde_json::to_vec_pretty(&report)?;
+            if args.json {
+                published_audit = Some(report);
+            }
+            Ok(encoded)
         },
     )?;
     let summary = delivery.summary;
@@ -996,7 +1038,13 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         );
     }
     if args.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
+        if let Some(audit) = published_audit {
+            let mut json = serde_json::to_value(&summary)?;
+            json["audit"] = audit;
+            println!("{}", serde_json::to_string_pretty(&json)?);
+        } else {
+            println!("{}", serde_json::to_string_pretty(&summary)?);
+        }
     } else {
         let report_path = args
             .audit

@@ -1223,7 +1223,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             .as_ref()
             .filter(|_| !args.verify_existing || summary.failed == 0);
         let sheet_written = summary.contact_sheet.is_some();
-        let show_image_counts = !args.verify_existing && (report_path.is_some() || sheet_written);
+        // Counts describe images whenever attachments were published, including
+        // a successful strict verification. A rollback publishes nothing.
+        let show_image_counts =
+            summary.verification_abort.is_none() && (report_path.is_some() || sheet_written);
         if let Some(abort) = summary.verification_abort {
             println!(
                 "Batch not published: {} direct error(s), {} rolled back, {} verified",
@@ -1244,6 +1247,23 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         }
         if summary.succeeded > 0 || (diagnostics.is_none() && !show_image_counts) {
             println!("  {}", summary.bytes_line());
+        } else if args.verify_existing && show_image_counts {
+            // Verification can publish only a report or sheet. Name them so
+            // "nothing written" is never read as "no files changed".
+            let attachments = report_path
+                .map(|path| format!("audit report {}", path.display()))
+                .into_iter()
+                .chain(
+                    summary
+                        .contact_sheet
+                        .as_ref()
+                        .map(|sheet| format!("contact sheet {sheet}")),
+                )
+                .collect::<Vec<_>>();
+            println!(
+                "  No new images written · Attachments written: {}",
+                attachments.join(", ")
+            );
         }
         if let Some(count) = summary.verified_existing {
             println!("  Verified {count} existing output(s) byte for byte");

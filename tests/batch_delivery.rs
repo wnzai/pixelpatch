@@ -5,6 +5,7 @@ use std::process::{Command, Output};
 
 use pixelpatch::audit::AuditSummary;
 use pixelpatch::fixture::generate_sample_png_bytes;
+use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use walkdir::WalkDir;
@@ -55,6 +56,16 @@ fn batch(root: &Path, extra: &str, code: i32) -> Output {
     result
 }
 
+// Independent of the CLI's sha2 implementation. Check the complete file on
+// disk, including any bytes beyond the part needed to decode the image.
+fn fingerprint(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn published(root: &Path, report: &str, extra: &str, code: i32) -> Value {
     let result = batch(
         root,
@@ -68,6 +79,23 @@ fn published(root: &Path, report: &str, extra: &str, code: i32) -> Value {
         summary["items"].as_array().unwrap().len(),
         audit["items"].as_array().unwrap().len()
     );
+    for (row, processing) in audit["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(summary["items"].as_array().unwrap())
+    {
+        let path = root.join(processing["output"].as_str().unwrap());
+        if row["delivery"] == "not_written" || row["bytes"] == 0 {
+            assert_eq!(row.get("sha256"), Some(&Value::Null), "{row}");
+        } else {
+            assert_eq!(
+                row["sha256"],
+                fingerprint(&fs::read(path).unwrap()),
+                "{row}"
+            );
+        }
+    }
     let counts = &audit["delivery_counts"];
     let rows = audit["items"].as_array().unwrap();
     assert_eq!(counts.as_object().unwrap().len(), 4);
@@ -102,6 +130,10 @@ fn delivery_requires_a_batch_report_and_explains_missing_fields() {
         "status",
         "quality only",
         "unknown",
+        "sha256",
+        "trusted report",
+        "origin",
+        "recipe",
     ] {
         assert!(text.contains(term), "{text}");
     }
@@ -124,6 +156,7 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
         serde_json::from_slice::<Value>(&legacy).unwrap()
     );
     assert!(summary["audit"]["items"][0].get("delivery").is_none());
+    assert!(summary["audit"]["items"][0].get("sha256").is_none());
     assert!(summary["audit"].get("delivery_counts").is_none());
     let image = fs::read(root.join("out/photo.png")).unwrap();
     fs::remove_file(root.join("out/photo.png")).unwrap();
@@ -139,6 +172,14 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
         let decoded: AuditSummary = serde_json::from_value(summary["audit"].clone()).unwrap();
         assert_eq!(serde_json::to_vec_pretty(&decoded).unwrap(), legacy);
         let mut audit = summary["audit"].clone();
+        assert_eq!(
+            audit["items"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("sha256")
+                .unwrap(),
+            fingerprint(&image)
+        );
         assert_eq!(
             audit["items"][0]
                 .as_object_mut()
@@ -162,6 +203,7 @@ fn delivery_separates_identical_audits_without_changing_legacy_bytes() {
     let report: Value =
         serde_json::from_slice(&fs::read(root.join("terminal.json")).unwrap()).unwrap();
     assert_eq!(report["items"][0]["delivery"], "kept_unverified");
+    assert_eq!(report["items"][0]["sha256"], fingerprint(&image));
     assert_eq!(report["delivery_counts"]["kept_unverified"], 1);
 }
 
@@ -214,7 +256,9 @@ fn delivery_tracks_scan_order_despite_same_names_and_independent_quality() {
         assert_eq!(item["delivery"], outcome);
         assert_eq!(item["status"], "fail");
     }
+    assert!(items[0]["sha256"].is_string() && items[2]["sha256"].is_string());
     for index in [1, 3] {
+        assert_eq!(items[index].get("sha256"), Some(&Value::Null));
         assert_eq!(items[index]["findings"][0]["code"], "processing_failed");
     }
     assert_eq!(
@@ -255,7 +299,7 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|item| item.get("delivery").is_none())
+            .all(|item| item.get("delivery").is_none() && item.get("sha256").is_none())
     );
     assert_eq!(snapshot(root), before);
 
@@ -291,7 +335,7 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|row| row.get("delivery").is_none())
+            .all(|row| row.get("delivery").is_none() && row.get("sha256").is_none())
     );
     assert_eq!(snapshot(root), before);
     fs::remove_file(root.join("out/a.png")).unwrap();
@@ -325,7 +369,7 @@ fn delivery_respects_gate_timing_conflicts_and_verification_abort() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|item| item.get("delivery").is_none())
+            .all(|item| item.get("delivery").is_none() && item.get("sha256").is_none())
     );
     assert_eq!(snapshot(root), before);
 }
@@ -346,4 +390,139 @@ fn withholding_overwrite_preserves_prior_artifacts_and_the_legacy_diagnostic() {
     };
     assert_eq!(parse(plain), parse(opted));
     assert_eq!(snapshot(root), before);
+}
+
+#[test]
+fn same_name_and_length_identify_the_actual_kept_bytes_including_the_tail() {
+    let dir = album(&["photo.png"]);
+    let root = dir.path();
+    batch(root, "", 0);
+    let path = root.join("out/photo.png");
+    let mut bytes = fs::read(&path).unwrap();
+    // A PNG decoder ignores data after IEND. The two files have the same
+    // quality, decoded pixels, size, and first 64 bytes.
+    bytes.extend_from_slice(&[1; 4096]);
+    fs::write(&path, &bytes).unwrap();
+    let first = published(root, "first.json", "", 0);
+    let first_hash = fingerprint(&bytes);
+    *bytes.last_mut().unwrap() = 2;
+    fs::write(&path, &bytes).unwrap();
+    let next = published(root, "next.json", "", 0);
+    let mut a = first["audit"].clone();
+    let mut b = next["audit"].clone();
+    for (audit, expected) in [(&mut a, first_hash), (&mut b, fingerprint(&bytes))] {
+        assert_eq!(audit["items"][0]["delivery"], "kept_unverified");
+        assert_eq!(
+            audit["items"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("sha256")
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(a, b);
+    assert_ne!(
+        first["audit"]["items"][0]["sha256"],
+        next["audit"]["items"][0]["sha256"]
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+
+    // Now swap the pixels as well. Mirroring preserves quality statistics and
+    // padding both files to the same size keeps the old reports indistinguishable.
+    let mut pixels = image::load_from_memory(&bytes).unwrap().to_rgba8();
+    image::imageops::flip_horizontal_in_place(&mut pixels);
+    let mut mirrored = std::io::Cursor::new(Vec::new());
+    pixels
+        .write_to(&mut mirrored, image::ImageFormat::Png)
+        .unwrap();
+    let mut mirrored = mirrored.into_inner();
+    assert!(mirrored.len() <= bytes.len());
+    mirrored.resize(bytes.len(), 0);
+    assert_ne!(image::load_from_memory(&bytes).unwrap().to_rgba8(), pixels);
+    fs::write(&path, &mirrored).unwrap();
+    let swapped = published(root, "swapped.json", "", 0);
+    let mut swapped_audit = swapped["audit"].clone();
+    assert_eq!(
+        swapped_audit["items"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("sha256")
+            .unwrap(),
+        fingerprint(&mirrored)
+    );
+    assert_eq!(swapped_audit, a);
+    assert_ne!(
+        swapped["audit"]["items"][0]["sha256"],
+        next["audit"]["items"][0]["sha256"]
+    );
+}
+
+#[test]
+fn delivery_hashes_encoded_jpeg_and_the_unrelated_existing_output() {
+    let dir = album(&["source.png"]);
+    let root = dir.path();
+    let flags = "--format jpeg --quality 76";
+    let written = published(root, "render.json", flags, 0);
+    let output = Path::new(written["items"][0]["output"].as_str().unwrap());
+    let encoded = fs::read(root.join(output)).unwrap();
+    assert!(encoded.starts_with(&[0xff, 0xd8]));
+    assert_ne!(
+        fingerprint(&encoded),
+        fingerprint(&fs::read(root.join("src/source.png")).unwrap())
+    );
+    let verified = published(
+        root,
+        "matching.json",
+        &format!("{flags} --verify-existing"),
+        0,
+    );
+    assert_eq!(verified["audit"]["items"][0]["delivery"], "verified");
+    assert_eq!(
+        verified["audit"]["items"][0]["sha256"],
+        fingerprint(&encoded)
+    );
+
+    let other = generate_sample_png_bytes(108, 78).unwrap();
+    fs::write(root.join(output), &other).unwrap();
+    let kept = published(root, "kept.json", flags, 0);
+    assert_eq!(kept["audit"]["items"][0]["delivery"], "kept_unverified");
+    assert_eq!(kept["audit"]["items"][0]["sha256"], fingerprint(&other));
+    assert_eq!(fs::read(root.join(output)).unwrap(), other);
+    let before = snapshot(root);
+    let mismatch = batch(
+        root,
+        &format!("{flags} --verify-existing --include-delivery --audit-report reject.json --json"),
+        1,
+    );
+    let diagnostic: Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert!(diagnostic["audit"]["items"][0].get("sha256").is_none());
+    assert_eq!(snapshot(root), before);
+}
+
+#[test]
+fn kept_digest_depends_on_output_decode_even_when_the_source_is_broken() {
+    let dir = album(&["a.png", "b.png"]);
+    let root = dir.path();
+    batch(root, "", 0);
+    let good = fs::read(root.join("out/a.png")).unwrap();
+    // The decoder sees the complete file for a recognized but truncated PNG.
+    fs::write(root.join("out/b.png"), &good[..64]).unwrap();
+    fs::write(root.join("src/a.png"), b"damaged source").unwrap();
+    let before = snapshot(root);
+    let data = published(root, "existing.json", "--fail-on fail", 1);
+    let items = data["audit"]["items"].as_array().unwrap();
+    assert!(items.iter().all(|row| row["delivery"] == "kept_unverified"));
+    assert!(
+        items[0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["code"] == "source_comparison_failed")
+    );
+    assert_eq!(items[0]["sha256"], fingerprint(&good));
+    assert_eq!(items[1].get("sha256"), Some(&Value::Null));
+    let mut after = snapshot(root);
+    after.remove(Path::new("existing.json"));
+    assert_eq!(before, after);
 }

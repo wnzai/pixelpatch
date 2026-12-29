@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
 use crate::audit::{
@@ -259,6 +260,38 @@ pub fn run_batch_with_report_encoder(
     gate: Option<FailOnThreshold>,
     encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult]) -> Result<Vec<u8>>,
 ) -> Result<BatchDelivery> {
+    run_batch_with_delivery_encoder(
+        options,
+        recipe,
+        audit_policy_id,
+        audit_policy,
+        recipe_path,
+        report_path,
+        resume,
+        check,
+        gate,
+        false,
+        |audit, items, _| encode_report(audit, items),
+    )
+}
+
+/// As in `run_batch_with_report_encoder`, optionally collecting SHA-256 over the
+/// encoded image bytes. The last slice is empty when disabled. When enabled,
+/// each row has a digest or None if no complete, decodable output was available.
+#[allow(clippy::too_many_arguments)]
+pub fn run_batch_with_delivery_encoder(
+    options: &BatchOptions,
+    recipe: &Recipe,
+    audit_policy_id: &str,
+    audit_policy: &AuditPolicy,
+    recipe_path: Option<&Path>,
+    report_path: Option<&Path>,
+    resume: ResumeMode,
+    check: impl FnOnce(&[PathBuf]) -> Result<()>,
+    gate: Option<FailOnThreshold>,
+    include_sha256: bool,
+    encode_report: impl FnOnce(&AuditSummary, &[BatchItemResult], &[Option<String>]) -> Result<Vec<u8>>,
+) -> Result<BatchDelivery> {
     let verify = resume == ResumeMode::VerifyExisting;
     if verify && options.overwrite {
         return Err(PixelPatchError::BatchConflict(
@@ -369,7 +402,10 @@ pub fn run_batch_with_report_encoder(
     };
     let mut sheet_candidates = 0usize;
 
-    for (input_path, output_path) in files.into_iter().zip(jobs) {
+    // Keep only one optional digest per scan position. A failed decode (which
+    // may have read only the probe) or failed render leaves its slot empty.
+    let mut digests = (include_sha256 && report_path.is_some()).then(|| vec![None; files.len()]);
+    for (index, (input_path, output_path)) in files.into_iter().zip(jobs).enumerate() {
         let rel = input_path
             .strip_prefix(&options.input_dir)
             .unwrap_or(&input_path);
@@ -426,6 +462,9 @@ pub fn run_batch_with_report_encoder(
                     continue;
                 }
             };
+            if let Some(hashes) = &mut digests {
+                hashes[index] = Some(format!("{:x}", Sha256::digest(&bytes)));
+            }
             if let Some(builder) = &mut sheet {
                 sheet_candidates += 1;
                 builder.add_image(&img);
@@ -482,6 +521,10 @@ pub fn run_batch_with_report_encoder(
                     succeeded += 1;
                     total_before += processed.report.before.bytes;
                     total_after += processed.report.after.bytes;
+                }
+                // This exact buffer was either staged or compared through EOF.
+                if let Some(hashes) = &mut digests {
+                    hashes[index] = Some(format!("{:x}", Sha256::digest(&processed.encoded)));
                 }
                 audit_items.push(audit_processed_item_with_bytes(
                     rel_display,
@@ -613,7 +656,10 @@ pub fn run_batch_with_report_encoder(
             }
         }
         if let Some(path) = report_path {
-            tx.stage(path, encode_report(&audit, &items)?)?;
+            tx.stage(
+                path,
+                encode_report(&audit, &items, digests.as_deref().unwrap_or_default())?,
+            )?;
         }
         tx.commit()?;
     }

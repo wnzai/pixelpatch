@@ -122,6 +122,8 @@ pub struct OutputPlan {
     root: Option<PathBuf>,
     inputs: HashMap<PathBuf, PathBuf>,
     outputs: HashMap<PathBuf, PathBuf>,
+    // The input whose image job reserved each output key.
+    image_inputs: HashMap<PathBuf, PathBuf>,
     directories: HashMap<PathBuf, PathBuf>,
     checked_overwrites: HashSet<PathBuf>,
     batch_destinations: HashSet<PathBuf>,
@@ -337,6 +339,11 @@ impl OutputPlan {
         }
         let key = key(&resolved);
         if let Some(other) = self.outputs.get(&key) {
+            if let Some(input) = input
+                && let Some(first) = self.image_inputs.get(&key)
+            {
+                return Err(duplicate_image(first, input, other, path));
+            }
             return Err(duplicate(path, other, label));
         }
         if let Some(other) = self.directories.get(&key) {
@@ -366,6 +373,12 @@ impl OutputPlan {
                         diagnostic_path(other)
                     )));
                 }
+                // Another input already owns this name and also maps to it.
+                if let Some(input) = input
+                    && input != other
+                {
+                    return Err(duplicate_image(other, input, other, path));
+                }
                 return Err(duplicate(path, other, label));
             }
             return Err(conflict(path, other));
@@ -386,6 +399,9 @@ impl OutputPlan {
         }
         if overwrite || meta.is_none() {
             self.writes.push(path.to_owned());
+        }
+        if let Some(input) = input {
+            self.image_inputs.insert(key.clone(), input.to_owned());
         }
         self.outputs.insert(key, path.to_owned());
         Ok(meta.is_some())
@@ -426,6 +442,32 @@ fn duplicate(path: &Path, other: &Path, label: &str) -> PixelPatchError {
         "multiple files would overwrite `{}` and `{}` ({label})",
         other.display(),
         path.display()
+    ))
+}
+
+// Name both sources. Folding or another spelling can hide why two names
+// map to one destination, so show each output spelling when they differ.
+fn duplicate_image(first: &Path, second: &Path, earlier: &Path, path: &Path) -> PixelPatchError {
+    let earlier = diagnostic_path(earlier);
+    let path = diagnostic_path(path);
+    let outputs = if earlier == path {
+        format!("`{path}`")
+    } else {
+        format!("`{earlier}` and `{path}`")
+    };
+    // Scan order, independent of which job reached the name first.
+    let (first, second) = if first <= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    PixelPatchError::BatchConflict(format!(
+        "multiple files would overwrite {outputs} (image): inputs `{}` and `{}` both map to this output. \
+         Nothing was written. To keep independent copies, move them into separate subdirectories \
+         and run with --recursive to keep that layout, or rename one copy. \
+         --overwrite cannot keep both and is not recommended here",
+        diagnostic_path(first),
+        diagnostic_path(second)
     ))
 }
 

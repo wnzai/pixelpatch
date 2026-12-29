@@ -2870,3 +2870,202 @@ fn batch_preserves_every_processing_error_and_json_diagnostics() {
         assert_eq!(after[&path], entry);
     }
 }
+
+fn real_jpeg() -> Vec<u8> {
+    use pixelpatch::fixture::generate_sample_photo;
+    use pixelpatch::ops::{EncodeOptions, OutputFormat, encode_image};
+    let jpeg = encode_image(
+        &generate_sample_photo(90, 60),
+        EncodeOptions {
+            format: OutputFormat::Jpeg,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap()
+    .0;
+    assert!(jpeg.starts_with(&[0xff, 0xd8]));
+    jpeg
+}
+
+fn image_collision(root: &Path, args: &str, inputs: [&str; 2], output: &str) -> String {
+    let before = snapshot(root);
+    let result = run(root, args);
+    assert_eq!(result.status.code(), Some(1), "{args:?}");
+    assert!(result.stdout.is_empty(), "{args:?}");
+    let error = String::from_utf8(result.stderr).unwrap();
+    #[cfg(windows)]
+    let error = error.replace('\\', "/");
+    assert!(
+        error.contains(&format!("multiple files would overwrite {output} (image)")),
+        "{args:?} {error}"
+    );
+    assert!(
+        error.contains(&format!("inputs `{}` and `{}`", inputs[0], inputs[1])),
+        "{args:?} {error}"
+    );
+    for advice in ["separate subdirectories", "--recursive", "rename one copy"] {
+        assert!(error.contains(advice), "{args:?} {error}");
+    }
+    assert!(error.contains("--overwrite cannot keep both"), "{error}");
+    assert_eq!(snapshot(root), before, "{args:?}");
+    error
+}
+
+#[test]
+fn same_stem_inputs_name_both_sources_in_every_mode_and_keep_old_files() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::remove_file(root.join("src/b.png")).unwrap();
+    fs::write(root.join("src/a.jpg"), real_jpeg()).unwrap();
+    fs::create_dir(root.join("out")).unwrap();
+    fs::write(root.join("out/a.png"), b"old").unwrap();
+    let originals = snapshot(&root.join("src"));
+    for flags in [
+        "",
+        "--overwrite",
+        "--verify-existing",
+        "--issues-only",
+        "--json",
+    ] {
+        let error = image_collision(
+            root,
+            &format!("batch -i src -o out --format png {flags}"),
+            ["src/a.jpg", "src/a.png"],
+            "`out/a.png`",
+        );
+        assert_eq!(error.matches("out/a.png").count(), 1, "{error}");
+    }
+
+    // The suggested recovery: separate copies by directory, keep the layout.
+    for (dir, name) in [("A", "a.jpg"), ("B", "a.png")] {
+        fs::create_dir_all(root.join("copy").join(dir)).unwrap();
+        fs::copy(
+            root.join("src").join(name),
+            root.join("copy").join(dir).join(name),
+        )
+        .unwrap();
+    }
+    succeed(
+        root,
+        "batch -i copy -o new --recursive --format png --include-delivery --audit-report r.json",
+    );
+    succeed(
+        root,
+        "verify-delivery --report r.json --root new --reject-extra",
+    );
+    let a = fs::read(root.join("new/A/a.png")).unwrap();
+    let b = fs::read(root.join("new/B/a.png")).unwrap();
+    assert_ne!(a, b);
+    // Renaming one copy works as well.
+    fs::create_dir(root.join("renamed")).unwrap();
+    fs::copy(root.join("src/a.jpg"), root.join("renamed/a-photo.jpg")).unwrap();
+    fs::copy(root.join("src/a.png"), root.join("renamed/a.png")).unwrap();
+    succeed(root, "batch -i renamed -o flat --format png");
+    assert_eq!(fs::read(root.join("flat/a-photo.png")).unwrap(), a);
+    assert_eq!(fs::read(root.join("flat/a.png")).unwrap(), b);
+    assert_eq!(snapshot(&root.join("src")), originals);
+    assert_eq!(fs::read(root.join("out/a.png")).unwrap(), b"old");
+}
+
+#[test]
+fn recursive_collisions_name_nested_sources_and_other_conflicts_are_unchanged() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("src/sub")).unwrap();
+    fs::write(root.join("src/sub/c.jpg"), real_jpeg()).unwrap();
+    fs::copy(root.join("src/a.png"), root.join("src/sub/c.png")).unwrap();
+    image_collision(
+        root,
+        "batch -i src -o out --recursive --format png",
+        ["src/sub/c.jpg", "src/sub/c.png"],
+        "`out/sub/c.png`",
+    );
+    // Without --recursive the nested pair is not scanned.
+    succeed(root, "batch -i src -o flat --format png");
+    // Auxiliary collisions and in-place input conflicts keep their wording.
+    reject(
+        root,
+        "batch -i src -o out --contact-sheet out/./a.png --overwrite",
+        &["multiple files would overwrite `out/a.png` and `out/./a.png` (contact sheet)"],
+    );
+    // In place, the JPEG's output is the sibling PNG input itself.
+    image_collision(
+        root,
+        "batch -i src -o src --recursive --format png --overwrite",
+        ["src/sub/c.jpg", "src/sub/c.png"],
+        "`src/sub/c.png`",
+    );
+    // An unrelated output that lands on an input keeps its wording.
+    fs::remove_file(root.join("src/sub/c.jpg")).unwrap();
+    fs::write(root.join("src/sub/c.png.jpg"), real_jpeg()).unwrap();
+    let before = snapshot(root);
+    let result = run(
+        root,
+        "batch -i src -o out --recursive --audit-report src/a.png",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(error.contains("conflicts with"), "{error}");
+    assert!(!error.contains("inputs `"), "{error}");
+    assert_eq!(snapshot(root), before);
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[test]
+fn case_alias_collision_shows_both_output_spellings() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::remove_file(root.join("src/b.png")).unwrap();
+    fs::write(root.join("src/A.jpg"), real_jpeg()).unwrap();
+    image_collision(
+        root,
+        "batch -i src -o out --format png",
+        ["src/A.jpg", "src/a.png"],
+        "`out/A.png` and `out/a.png`",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn collision_sources_escape_delimiters_and_controls() {
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::remove_file(root.join("src/b.png")).unwrap();
+    fs::rename(root.join("src/a.png"), root.join("src/a` b\n.png")).unwrap();
+    fs::write(root.join("src/a` b\n.jpg"), real_jpeg()).unwrap();
+    let error = image_collision(
+        root,
+        "batch -i src -o out --format png --json",
+        [r"src/a\x60 b\n.jpg", r"src/a\x60 b\n.png"],
+        r"`out/a\x60 b\n.png`",
+    );
+    assert_eq!(error.matches('`').count(), 6, "{error}");
+    assert!(!error.trim_end_matches('\n').chars().any(char::is_control));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn collision_sources_distinguish_non_utf8_names() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = fixture();
+    let root = tmp.path();
+    fs::remove_file(root.join("src/b.png")).unwrap();
+    let src = root.join("src");
+    fs::rename(
+        src.join("a.png"),
+        src.join(std::ffi::OsStr::from_bytes(b"\xff.png")),
+    )
+    .unwrap();
+    fs::write(
+        src.join(std::ffi::OsStr::from_bytes(b"\xff.jpg")),
+        real_jpeg(),
+    )
+    .unwrap();
+    image_collision(
+        root,
+        "batch -i src -o out --format png",
+        [r"src/\xff.jpg", r"src/\xff.png"],
+        r"`out/\xff.png`",
+    );
+}

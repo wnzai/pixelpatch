@@ -926,6 +926,22 @@ async function checkSuggestionValidity(browser, url) {
   }
 }
 
+// Subscribe before navigation. Playwright enables native chooser interception
+// asynchronously on the first listener and disables it after the last one.
+// Keep it enabled across consecutive selections, including keyboard activation.
+function trackTextChooser(page) {
+  let opened = 0;
+  page.on("filechooser", () => { opened++; });
+  return async activate => {
+    const before = opened;
+    const [chooser] = await Promise.all([page.waitForEvent("filechooser"), activate()]);
+    assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
+    assert.match(await chooser.element().getAttribute("accept"), /\.txt/);
+    assert.equal(opened, before + 1, "one chooser per TXT activation");
+    return chooser;
+  };
+}
+
 // The editor text can differ from the applied recipe. Save .json and Copy keep
 // using the applied recipe; a separate control saves the editor text verbatim.
 async function checkEditorTextLoad(browser, url, locale, theme, width) {
@@ -937,13 +953,9 @@ async function checkEditorTextLoad(browser, url, locale, theme, width) {
   const drafts = page.locator("#savedDrafts button");
   const load = el("loadEditorTextBtn");
   const activate = target => touch ? target.tap() : target.click();
+  const choose = trackTextChooser(page);
   const pick = async (buffer, keyboard = false) => {
-    const event = page.waitForEvent("filechooser");
-    if (keyboard) await page.keyboard.press("Enter");
-    else await activate(load);
-    const chooser = await event;
-    assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
-    assert.match(await chooser.element().getAttribute("accept"), /\.txt/);
+    const chooser = await choose(() => keyboard ? page.keyboard.press("Enter") : activate(load));
     await chooser.setFiles({name: "原文.txt", mimeType: "text/plain", buffer});
   };
   const open = async (text, keyboard = false) => {
@@ -6750,6 +6762,7 @@ async function checkRecipeToast(browser, url, binary) {
     viewport: {width: 320, height: 568}, locale: "zh-CN",
   });
   const page = await context.newPage();
+  const choose = trackTextChooser(page);
   const scrollToEdge = y => page.evaluate(position => {
     window.scrollTo(0, position);
     return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -6936,10 +6949,7 @@ async function checkRecipeToast(browser, url, binary) {
         await page.keyboard.press(webkit ? "Alt+Tab" : "Tab");
         assert.equal(await active(), id);
       }
-      const event = page.waitForEvent("filechooser");
-      await page.keyboard.press("Enter");
-      const chooser = await event;
-      assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
+      const chooser = await choose(() => page.keyboard.press("Enter"));
       await chooser.setFiles({name: "multi.txt", mimeType: "text/plain", buffer: bytes});
     };
     const chinese = await page.evaluate(() => document.documentElement.lang.startsWith("zh"));

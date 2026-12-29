@@ -73,33 +73,48 @@ fn album(root: &Path) -> BTreeMap<PathBuf, String> {
     digests(&root.join("out"))
 }
 
+/// One strict-verification run that publishes attachments and no images.
+#[derive(Clone, Copy)]
+struct AttachmentCase {
+    extra: &'static [&'static str],
+    /// Kinds named once in the summary line.
+    kinds: &'static str,
+    report: Option<&'static str>,
+    sheet: Option<&'static str>,
+}
+
 #[test]
 fn verified_run_with_attachments_names_kinds_once_and_each_path_once() {
     const REPORT: &str = "报告 收据.json";
     const SHEET: &str = "联系表 总览.png";
-    // (extra args, summary kinds, report path, sheet path)
-    let cases: [(&[&str], &str, Option<&str>, Option<&str>); 3] = [
-        (
-            &["--include-delivery", "--audit-report", REPORT],
-            "audit report",
-            Some(REPORT),
-            None,
-        ),
-        (
-            &["--contact-sheet", SHEET],
-            "contact sheet",
-            None,
-            Some(SHEET),
-        ),
-        (
-            &["--audit-report", REPORT, "--contact-sheet", SHEET],
-            "audit report and contact sheet",
-            Some(REPORT),
-            Some(SHEET),
-        ),
+    let cases = [
+        AttachmentCase {
+            extra: &["--include-delivery", "--audit-report", REPORT],
+            kinds: "audit report",
+            report: Some(REPORT),
+            sheet: None,
+        },
+        AttachmentCase {
+            extra: &["--contact-sheet", SHEET],
+            kinds: "contact sheet",
+            report: None,
+            sheet: Some(SHEET),
+        },
+        AttachmentCase {
+            extra: &["--audit-report", REPORT, "--contact-sheet", SHEET],
+            kinds: "audit report and contact sheet",
+            report: Some(REPORT),
+            sheet: Some(SHEET),
+        },
     ];
     for issues_only in [false, true] {
-        for (extra, kinds, report, sheet) in cases {
+        for AttachmentCase {
+            extra,
+            kinds,
+            report,
+            sheet,
+        } in cases
+        {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let before = album(root);

@@ -481,6 +481,7 @@ const zh = {
   "Export pack failed": "导出包生成失败",
   "Export pack failed (HTTP {0}). {1} Keep this page open. {2}": "导出包生成失败（HTTP {0}）。{1} 请保留本页。{2}",
   "Retry Generate & Audit.": "请重新点击「生成并审计」。",
+  "Previous results are available to download for the same files and settings. {0}": "仍可下载相同文件和设置下的上次结果。{0}",
   "Batch processing failed": "批处理失败",
   "Audit failed": "审计失败",
   "Invalid recipe JSON": "配方 JSON 无效",

@@ -43,6 +43,16 @@ MISSING_FEATURE = (
 RELEASE_LINK = re.compile(r"releases/(?:tag|download)/(v\d+\.\d+\.\d+)")
 CARGO_TAG = re.compile(r"--tag (v\d+\.\d+\.\d+)")
 BARE_VERSION = re.compile(r"(?<![\w.])0\.\d+\.\d+(?![\w.])")
+# Studio sends images to the local `serve` process, the bind address is
+# configurable, and an AI endpoint can receive text. Privacy copy must say
+# where images go instead of promising zero uploads or zero requests.
+UNCONDITIONAL_PRIVACY = re.compile(
+    r"(?i)zero[- ](?:pixel |image |byte )?uploads?|zero pixels uploaded|\b0 bytes uploaded"
+    r"|zero bytes leaving|zero network requests|never leave localhost|uploading a single byte"
+    r"|零(?:像素|字节)?上传|0 字节上传|零字节离开|无任何外网请求|永远停留在 localhost"
+)
+KB_UNIT = {"README.md": "1 KB as 1,024 bytes", "README.zh-CN.md": "1 KB = 1024 字节"}
+ISSUES_ONLY_SCOPE = ("`--issues-only` on `batch` only", "`--issues-only` 仅用于 `batch`")
 
 
 def read_text(rel: str) -> str:
@@ -264,6 +274,81 @@ def check_release_copy(version: str, errors: list[str]) -> None:
                 errors.append(f"[{rel}:{line_no}] stale version {found} (expected {version})")
 
 
+def _option(args: list[str], *names: str) -> str | None:
+    for i, arg in enumerate(args[:-1]):
+        if arg in names:
+            return args[i + 1]
+    return None
+
+
+def _inside(path: str, root: str) -> bool:
+    path, root = (str(pathlib.PurePosixPath(p.removeprefix("./"))) for p in (path, root))
+    return root == "." or path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def check_delivery_handoff(rel: str, text: str, errors: list[str]) -> None:
+    """The trusted report travels apart from a folder used only for this delivery."""
+    outputs: dict[str, int] = {}
+    delivery: list[tuple[int, str]] = []
+    fenced = False
+    for line_no, line in enumerate(text.splitlines(), 1):
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        plain = re.sub(r"<[^>]+>", " ", line.replace("`", " "))
+        if "[--issues-only] [--json]" in plain:
+            errors.append(f"[{rel}:{line_no}] verify-delivery lists --issues-only and --json as combinable")
+        spans = [line] if fenced else re.findall(r"`([^`]+)`|<code>(.*?)</code>", line)
+        for span in spans:
+            span = span if isinstance(span, str) else "".join(span)
+            match = re.search(r"pixelpatch\s.*", span.split("#")[0])
+            if not match:
+                continue
+            args = match.group(0).split()
+            if args[1:2] == ["verify-delivery"]:
+                report, root = _option(args, "--report"), _option(args, "--root")
+                if report and root and _inside(report, root):
+                    errors.append(f"[{rel}:{line_no}] verify-delivery reads its report from inside --root {root}")
+                if "--issues-only" in args and "--json" in args:
+                    errors.append(f"[{rel}:{line_no}] verify-delivery combines --issues-only and --json")
+            if args[1:2] == ["batch"]:
+                out = _option(args, "-o", "--output-dir")
+                if not out:
+                    continue
+                out = str(pathlib.PurePosixPath(out.removeprefix("./")))
+                outputs[out] = outputs.get(out, 0) + 1
+                if "--include-delivery" in args:
+                    delivery.append((line_no, out))
+                    report = _option(args, "--audit-report")
+                    if report and _inside(report, out):
+                        errors.append(f"[{rel}:{line_no}] delivery report is written inside the output folder {out}")
+    # A delivery folder shared with another example ships files its report omits.
+    for line_no, out in delivery:
+        if outputs[out] > 1:
+            errors.append(f"[{rel}:{line_no}] delivery output folder {out} is reused by another batch example")
+
+
+def check_public_copy(errors: list[str]) -> None:
+    """Privacy scope, delivery handoff, flag matrix and KB unit in public copy."""
+    for rel in (*GUIDES, *SITE):
+        text = read_text(rel)
+        for line_no, line in enumerate(text.splitlines(), 1):
+            for found in sorted(set(m.group(0) for m in UNCONDITIONAL_PRIVACY.finditer(line))):
+                errors.append(f"[{rel}:{line_no}] unconditional privacy claim: {found}")
+            cells = line.split("|")
+            if (line.startswith("|") and "`--issues-only`" in line
+                    and re.search(r"`(?:audit|export-pack)\b", line)
+                    and "verify-delivery" not in line
+                    and not any(scope in line for scope in ISSUES_ONLY_SCOPE)
+                    and len(cells) > 3):
+                errors.append(f"[{rel}:{line_no}] matrix offers --issues-only beside audit/export-pack "
+                              "without limiting it to batch")
+        check_delivery_handoff(rel, text, errors)
+    for rel, unit in KB_UNIT.items():
+        if unit not in read_text(rel):
+            errors.append(f"[{rel}] state the KB unit: {unit}")
+
+
 def check_version_consistency(version: str, errors: list[str]) -> None:
     expected_tag = f"v{version}"
     checked_files = [
@@ -295,6 +380,7 @@ def main() -> int:
     check_web_assets_and_bindings(errors)
     check_version_consistency(version, errors)
     check_install_guides(version, errors)
+    check_public_copy(errors)
 
     if errors:
         print(f"Asset & consistency check FAILED ({len(errors)} issue(s)):", file=sys.stderr)

@@ -12,14 +12,14 @@
 
 # AI suggests. Rust applies.
 
-**Fix product photos, document scans, and social covers in milliseconds without generative AI hallucinating your labels or uploading a single byte—one 6.49 MiB local Rust binary (macOS arm64 build) with CLI + embedded browser Studio.**
+**Fix product photos, document scans, and social covers in milliseconds without generative AI hallucinating your labels—pixels are processed on your machine, with no image upload to an external service, in one 6.49 MiB local Rust binary (macOS arm64 build) with CLI + embedded browser Studio.**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-0A0A0A.svg)](#license)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-0A0A0A.svg)](https://www.rust-lang.org/)
 [![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Linux%20%7C%20Windows-0A0A0A.svg)](#supported-platforms--known-limitations)
-[![Zero Upload](https://img.shields.io/badge/pixels-100%25%20localhost-0A0A0A.svg)](#privacy--security-boundary)
+[![Local pixels](https://img.shields.io/badge/pixels-100%25%20localhost-0A0A0A.svg)](#privacy--security-boundary)
 
 **[Website](https://wnzai.github.io/pixelpatch/)** · **[Why Not Generative AI?](#why-not-generative-ai-image-editors)** · **[30-Second Quickstart](#30-second-quickstart)** · **[Before / After Wall](#before--after-real-rust-outputs)** · **[Benchmarks](#measured-performance)** · **[FAQ](#faq)** · **[简体中文](README.zh-CN.md)**
 
@@ -31,14 +31,14 @@
 
 *Real headless capture of `pixelpatch serve` (`v0.6.0`, 1440px desktop, auto-switches with GitHub light/dark theme): interactive before/after split compare, offline EN/中文 recipe pipeline, non-destructive Undo/Redo history, and live `version: 1` JSON.*
 
-> **6.49 MiB macOS arm64 local build** · **0 bytes uploaded** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **Complete Studio ZIPs** · **Pre-publication guards & offline delivery verification (`verify-delivery`)**
+> **6.49 MiB macOS arm64 local build** · **No external image uploads** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **Complete Studio ZIPs** · **Pre-publication guards & offline delivery verification (`verify-delivery`)**
 
 ### What's new in v0.6.0
 
 - **Offline delivery verification (`batch --include-delivery` & `verify-delivery`)**: `batch --include-delivery --audit-report <file>` records per-item delivery outcomes (`written`, `kept_unverified`, `verified`, `not_written`), lossless `/`-separated `output_relative_path`, actual encoded `sha256`, and `delivery_counts`. Recipients run `pixelpatch verify-delivery --report <file> --root <dir>` (with optional `--issues-only` or `--json`) offline in read-only mode to check listed files byte for byte.
 - **Clearer kept-output handling & strict verification**: Ordinary resume keeps existing outputs unchanged without comparing them to the current recipe (`kept_unverified`) and notes that a passing audit does not prove kept files match, instead of suggesting `--overwrite`. Use `batch --verify-existing` to recompute and compare bytes before publishing, `--issues-only` to focus terminal output on findings, `--fail-on-incomplete-publish` to refuse staging on partial-publication markers, and `--gate-before-publish` with `--fail-on warn|fail` on `batch` or `export-pack` to withhold outputs before commit.
 - **Local-only suggestions**: `pixelpatch suggest "..." --local-only` ignores `PIXELPATCH_AI_*` environment settings for one call, and Studio adds a per-page local-rules-only switch.
-- **Studio upgrades**: Complete batch ZIP and complete export-pack ZIP (up to 64 MiB offline archives), **Not generated** batch filter with rerun-preserving filter lifecycle, opt-in tab drafts (`sessionStorage`) with offline `.txt` load/save, content-ID recipe filenames, positioned standalone audit JSON, `extension_mismatch` warnings, and offline download recovery after a lost connection.
+- **Studio upgrades**: Complete batch ZIP and complete export-pack ZIP (offline archives with a fixed 64 MiB cap that counts file names and ZIP headers, separate from per-image `--target-kb` / `--max-kb` budgets), **Not generated** batch filter with rerun-preserving filter lifecycle, opt-in tab drafts (`sessionStorage`) with offline `.txt` load/save, content-ID recipe filenames, positioned standalone audit JSON, `extension_mismatch` warnings, and offline download recovery after a lost connection.
 - **Upgrade & CLI diagnostics**: `pixelpatch version` and `pixelpatch doctor` now report `build_commit` (tracked changes only, source reference only) and supported delivery `capabilities`, and `doctor` flags `PATH` shadowing without executing competing binaries. Saved `version: 1` recipes remain compatible; new JSON fields are additive/opt-in, while terminal scripts parsing older resume or strict-verification summaries should update to the new wording.
 
 ---
@@ -50,7 +50,7 @@ Most everyday image prep—brightening a dim product shot, padding to a `1080×1
 | Everyday Requirement | Generative AI Editors | PixelPatch (Pure Rust Engine) |
 | --- | --- | --- |
 | **Product text & logo fidelity** | Re-paints labels, warps typography, hallucinates edges | **Deterministic pixel math** — never invents or garbles a single pixel |
-| **Privacy & uploads** | Uploads raw assets to cloud GPUs & third-party servers | **0 bytes uploaded** — 100% local `127.0.0.1` memory, strips EXIF/GPS by default |
+| **Privacy & uploads** | Uploads raw assets to cloud GPUs & third-party servers | **No external image uploads** — Studio listens on loopback `127.0.0.1` by default; strips EXIF/GPS by default |
 | **Footprint & speed** | Multi-GB model weights, GPU/VRAM, seconds per image | **6.49 MiB single binary** (macOS arm64), CPU-only, runs in milliseconds |
 | **Batch reproducibility** | Random drift on every run; fragile in scripts & CI | **Bit-identical `version: 1` JSON recipes** — same input + recipe = same SHA-256 |
 
@@ -58,7 +58,7 @@ Most everyday image prep—brightening a dim product shot, padding to a `1080×1
 
 ## Live Studio Workflow (⌘V Paste → Natural Language → Apply → Export)
 
-Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your intent in Chinese or English (e.g. `去灰提亮，做成电商白底方图`), review the explicit `SUGGESTED · UNAPPLIED` no-crop `pad_square` recipe, apply it in Rust, scrub the split slider, and export—with zero bytes leaving `127.0.0.1`:
+Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your intent in Chinese or English (e.g. `去灰提亮，做成电商白底方图`), review the explicit `SUGGESTED · UNAPPLIED` no-crop `pad_square` recipe, apply it in Rust, scrub the split slider, and export. With the default `127.0.0.1` binding, images stay on your machine:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/studio-demo-dark.webp" />
@@ -138,7 +138,7 @@ pixelpatch apply --input product.png --output xhs.jpg --prompt "小红书封面 
 pixelpatch apply --input product.png --output web.jpg --preset clean-product --target-kb 180 --json
 pixelpatch export-pack --input product.png --output-dir ./pack --template ecommerce-pack --preset clean-product --audit-profile ecommerce --audit-report ./pack/audit.json --contact-sheet ./pack/sheet.png
 
-# 5. Launch the embedded zero-upload browser studio on localhost (supports drag-drop & Cmd/Ctrl+V paste)
+# 5. Launch the embedded browser studio on loopback 127.0.0.1 (supports drag-drop & Cmd/Ctrl+V paste)
 pixelpatch serve --port 0
 ```
 
@@ -211,17 +211,17 @@ pixelpatch batch -i input -o fresh --recursive --resize 61x47 --fit exact --form
 
 ### Offline delivery verification (`--include-delivery` & `verify-delivery`)
 
-**Sender side**: add `--include-delivery` to a `batch` run that writes `--audit-report`. Write the report outside the output directory so it travels separately from the images:
+**Sender side**: add `--include-delivery` to a `batch` run that writes `--audit-report`. Use a new, empty output directory that no other run has written to, because the recipient checks only files listed in this report and anything else in the folder would ship unverified. Write the report outside the output directory so it travels separately from the images:
 
 ```sh
-pixelpatch batch -i ./input -o ./out --recursive --preset clean-product --audit-profile ecommerce --audit-report ./delivery.json --include-delivery
+pixelpatch batch -i ./input -o ./delivery-out --recursive --preset clean-product --audit-profile ecommerce --audit-report ./delivery.json --include-delivery
 ```
 
 Each entry gains `delivery` (`written`, `kept_unverified`, `verified` or `not_written`), `output_relative_path` (the `/`-separated path under `--output-dir`, or `null` when nothing was written or the path cannot be represented exactly) and `sha256` (the encoded bytes, or `null` when unreadable or not written). The report also has top-level `delivery_counts`. `item.status` and `overall_status` still describe quality only. For a `kept_unverified` file, `sha256` describes the existing file as found, not the current recipe.
 
-**Hand-off**: send the whole `./out` directory with its subdirectories unchanged, for example as one archive. Send `delivery.json` through a channel the recipient trusts, separately from the images. The recipient checks the report they trust, not a copy that arrived inside the delivery.
+**Hand-off**: send the whole `./delivery-out` directory with its subdirectories unchanged, for example as one archive. Send `delivery.json` through a channel the recipient trusts, separately from the images. The recipient checks the report they trust, not a copy that arrived inside the delivery.
 
-**Recipient side (read-only, offline)**: unpack the delivery into `./received` so that `./received` holds what was `./out`, with the same subdirectories, and place the trusted report at `./delivery.json`:
+**Recipient side (read-only, offline)**: unpack the delivery into `./received` so that `./received` holds what was `./delivery-out`, with the same subdirectories, and place the trusted report at `./delivery.json`:
 
 ```sh
 pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-only
@@ -313,11 +313,11 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 | **EXIF auto-orientation & strip** | Automatic EXIF orientation rotation on decode; strips EXIF/GPS/IPTC/PNG chunks by default | Automatic on every upload/paste; visible in telemetry (`METADATA: Stripped`) | Phone photos stay upright while private EXIF tags are removed |
 | **Aspect crops & framing** | `--center-crop` (`1:1`, `3:4`, `4:5`, `4:3`, `3:2`, `2:3`, `16:9`, `9:16`), `--crop`, `--pad-square` | Aspect Crop selector (`3:4 Xiaohongshu`, `9:16 Vertical`, `3:2`, `2:3`, etc.) & white square pad | Alpha-safe RGBA transforms; unsupported extensions fail explicitly |
 | **Multi-size export packs** | `export-pack --template ecommerce-pack \| social-pack \| web-responsive \| document-pack` + `--gate-before-publish` | Full-width **Export Pack & Audit** surface with individual downloads & **Download complete export pack ZIP** | Applies base recipe once; optional pre-publication quality gate |
-| **Delivery quality audit gates** | `audit` & inline `--audit-profile`, `--max-kb`, `--audit-report`, `--fail-on warn\|fail`, `--gate-before-publish`, `--issues-only` | Live `PASS`/`WARN`/`FAIL` review cards, **Not generated** / attention filters, positioned Audit JSON & `extension_mismatch` warnings | Pure-Rust upscale, byte-budget, min-dim, alpha, clipping & EXIF/XMP/PNG chunk checks |
-| **Offline delivery verification** | `batch --include-delivery --audit-report ...` + `verify-delivery --report ... --root ... [--issues-only] [--json]` | Complete batch ZIP & per-run audit JSON | Read-only byte-for-byte SHA-256 check on listed files; rejects symlinks & traversal |
+| **Delivery quality audit gates** | `audit -i ./dist --profile ecommerce --report ./audit.json --fail-on fail` (`--profile balanced\|ecommerce\|web-delivery\|strict`, `--fail-on warn\|fail`); `batch` & `export-pack` with `--audit-profile`, `--max-kb`, `--audit-report`, `--fail-on`, `--gate-before-publish`; `--issues-only` on `batch` only | Live `PASS`/`WARN`/`FAIL` review cards, **Not generated** / attention filters, positioned Audit JSON & `extension_mismatch` warnings | Pure-Rust upscale, byte-budget, min-dim, alpha, clipping & EXIF/XMP/PNG chunk checks |
+| **Offline delivery verification** | Sender: `batch --include-delivery --audit-report <report>`. Recipient: `verify-delivery --report <report> --root <dir>` with `--issues-only` **or** `--json` (not both) | Not available in Studio. Studio ZIPs and audit JSON have no delivery paths or SHA-256, so use the CLI report | Read-only byte-for-byte SHA-256 check on listed files; rejects symlinks & traversal |
 | **Visual contact sheets** | `contact-sheet` and `--contact-sheet` on `batch` & `export-pack` | Rendered live & downloadable as PNG (or inside complete ZIPs) | Pure-Rust grid layout, zero external fonts or network calls |
 | **Fast input & batching** | `batch -i ... -o ... [--recursive] [--verify-existing] [--fail-on-incomplete-publish] [--target-kb <KB>]` | Drag-drop, file picker, global **`⌘V` / `Ctrl+V` clipboard paste**, multi-file batch (≤24/run), complete/split offline ZIPs | Atomic writes, strict byte verification & disconnect recovery |
-| **Offline EN/中文 intent parser** | `suggest "..." [--local-only] --json` / `suggest --prompt "..." --json` | Top `⌘K` intent bar with `SUGGESTED · UNAPPLIED` review, local-rules switch & honest `unsupported_hints` banner | 100% offline rules by default; optional text-only OpenAI/Ollama endpoint |
+| **Offline EN/中文 intent parser** | `suggest "..." [--local-only] --json` / `suggest --prompt "..." --json` | Top `⌘K` intent bar with `SUGGESTED · UNAPPLIED` review, local-rules switch & honest `unsupported_hints` banner | 100% offline rules by default; an optional OpenAI/Ollama endpoint receives only the prompt text and optional dimensions |
 
 ### CLI & API Quick Reference (`v0.6.0`)
 
@@ -330,16 +330,18 @@ pixelpatch batch --input-dir ./raw --output-dir ./dist --preset clean-product --
 pixelpatch apply -i photo.jpg -o cover.jpg --center-crop 3:4 --target-kb 500
 pixelpatch apply -i photo.png -o mkt.png --pad-square 1080 --pad-percent 8
 
-# Emit a delivery report on the sender and verify received bytes offline on the recipient
-pixelpatch batch -i ./raw -o ./dist --recursive --preset clean-product --audit-report ./dist/delivery.json --include-delivery
-pixelpatch verify-delivery --report ./dist/delivery.json --root ./dist --issues-only
+# Sender: use a new, empty output folder (not ./dist from the examples above) and keep the report outside it.
+# Send ./handoff-out with its subfolders intact, and send handoff-report.json over a separate trusted channel.
+pixelpatch batch -i ./raw -o ./handoff-out --recursive --preset clean-product --audit-report ./handoff-report.json --include-delivery
+# Recipient: unpack into ./received with the same subfolders, then check it against the trusted report
+pixelpatch verify-delivery --report ./handoff-report.json --root ./received --issues-only
 ```
 
 <details>
 <summary><strong>Behavior guarantees, edge cases &amp; Local Studio HTTP API (<code>127.0.0.1</code>)</strong></summary>
 
 - **Prompt & dimension rules**: `suggest` accepts text positionally or via `--prompt`; use `--prompt` with `apply`, `batch`, and `export-pack`. `--recipe`, `--preset`, and `--prompt` are strictly mutually exclusive. Xiaohongshu `3:4` defaults to `1080×1440` and Douyin `9:16` to `1080×1920` (explicit dimensions take precedence, e.g. `小红书封面 3:4 宽720`).
-- **Hard size budgets**: `500k`, `0.5MB`, and `1.5 MB` map to `500`, `512`, and `1536` KB. A size budget is a hard cap—processing fails if it cannot be met. `--save-recipe` stores pixel operations only (not `--target-kb`), so pass `--target-kb` again when reusing a saved recipe.
+- **Hard size budgets**: `--target-kb` and `--max-kb` count 1 KB as 1,024 bytes. `500k`, `0.5MB`, and `1.5 MB` map to `500`, `512`, and `1536` KB. A size budget is a hard cap—processing fails if it cannot be met. `--save-recipe` stores pixel operations only (not `--target-kb`), so pass `--target-kb` again when reusing a saved recipe.
 - **Batch resume** requires omitting `--overwrite` to skip existing images. PixelPatch reads the current source and existing output to check file growth and content scale for `--fail-on` gates. If either image cannot be read or decoded, the audit marks the item as failed and the batch still counts it as skipped. In-place batches require `--overwrite` and discard all staged changes if any image fails to process. A batch exporting elsewhere can still write successful items and report individual failures.
 - **Source directory lock**. On Unix and Windows, `batch`, `apply` and `export-pack` take nonblocking source directory locks. Readers can share a lock. In-place batches and `apply --overwrite` require exclusive access. Run `apply --overwrite` jobs for the same source directory one at a time, even for new files in separate destinations. Windows uses the volume and directory file ID to coordinate local processes and rejects read-only destinations before staging. Avoid concurrent changes from other machines or tools.
 - **Active or unfinished transaction**. PixelPatch stages outputs before publishing files by atomic rename. Overwrites require hard links on the destination filesystem. A failed rename triggers a rollback attempt. Scans skip validated transaction data. A valid `preparing` marker can remain after an interruption. Possible partial publication blocks processing of the affected source directory even when exporting elsewhere.
@@ -364,7 +366,7 @@ pixelpatch verify-delivery --report ./dist/delivery.json --root ./dist --issues-
 - **Audit gates & guards** (`batch`, `export-pack`): `--audit-profile`, `--max-kb`, `--min-width`, `--min-height`, `--max-upscale` (e.g. `1.0` forbids upscaling), `--require-alpha` (fail when a transparent source is flattened), `--audit-report`, `--fail-on warn|fail`, `--gate-before-publish` (withhold all outputs before commit when the threshold is reached). `batch` also supports `--verify-existing`, `--fail-on-incomplete-publish`, `--include-delivery` (requires `--audit-report`), and `--issues-only` (conflicts with `--json`). Standalone `audit` uses `--profile`, `--report`, `--recursive`, `--allow-metadata` (do not fail images that still carry metadata), and the same size and dimension flags.
 - **`verify-delivery`**: `--report <FILE>` (trusted `batch --include-delivery --audit-report`), `--root <DIR>`, `--issues-only` (conflicts with `--json`), `--json`.
 - **`contact-sheet`**: `--columns` (1..8, default 4), `--tile-size` (64..1024 px, default 260). Sheets are always PNG, so the output path must end in `.png`. CLI `contact-sheet` and `batch --contact-sheet` render up to 256 tiles per sheet (including skipped outputs on batch resume) and print a note if more files exist.
-- **`suggest`**: `--local-only` (ignores `PIXELPATCH_AI_*`; conflicts with `--ai-url`, `--ai-model`, `--ai-key`), `--ai-url`, `--ai-model`, `--ai-key` (or `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, `PIXELPATCH_AI_KEY`) for an optional text-only endpoint; `-o/--output` saves the recipe.
+- **`suggest`**: `--local-only` (ignores `PIXELPATCH_AI_*`; conflicts with `--ai-url`, `--ai-model`, `--ai-key`), `--ai-url`, `--ai-model`, `--ai-key` (or `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, `PIXELPATCH_AI_KEY`) for an optional endpoint that receives only the prompt text and optional dimensions; `-o/--output` saves the recipe.
 - **`version` & `doctor`**: `--json` prints machine-readable `version`, `build_commit`, `build_tracked_dirty`, and `capabilities`; `doctor` also reports `PATH` resolution and shadowing warnings without executing competing binaries.
 - **`serve`**: `--host` (default `127.0.0.1`), `-p/--port` (default 7860, `0` picks a free port).
 
@@ -400,9 +402,9 @@ python3 scripts/benchmark.py
 
 ## Privacy & Security Boundary
 
-- **Zero pixel uploads**: Every decode, EXIF auto-rotation, transform, target-KB compression, audit check, and encode runs locally in Rust memory. `pixelpatch serve` binds to `127.0.0.1` by default, keeps zero server-side state, rejects external `Host` headers (DNS rebinding guard), rejects cross-origin `POST /api/*` writes with HTTP `403` (CSRF guard), and queues heavy image jobs (max 2 concurrent) to cap peak memory.
+- **No external image uploads**: Every decode, EXIF auto-rotation, transform, target-KB compression, audit check, and encode runs in Rust memory on the machine running PixelPatch. Studio sends images over HTTP only to the `pixelpatch serve` process. It binds to `127.0.0.1` by default; if you pass a non-loopback `--host`, images travel to that address and the `Host` check is off. On a loopback binding it rejects external `Host` headers (DNS rebinding guard). It keeps zero server-side state, rejects cross-origin `POST /api/*` writes with HTTP `403` (CSRF guard), and queues heavy image jobs (max 2 concurrent) to cap peak memory.
 - **Metadata** is stripped by default. `--keep-metadata` preserves it on unchanged, same-format pass-through; re-encoding strips it and emits a warning.
-- **Optional text-only AI endpoint**: If you configure `PIXELPATCH_AI_URL` (or the Studio **AI** drawer) for Ollama or an OpenAI-compatible API, PixelPatch sends **only your text prompt and optional `WxH` dimensions**—never image bytes—and automatically falls back to offline rules on failure.
+- **Optional text-only AI endpoint**: If you configure `PIXELPATCH_AI_URL` (or the Studio **AI** drawer) for Ollama or an OpenAI-compatible API, PixelPatch sends **only your text prompt and optional `WxH` dimensions** to that endpoint, never image bytes, and automatically falls back to offline rules on failure.
 - **Checksum-verified releases**: Every release publishes per-archive `.sha256` files and a combined `checksums.txt`.
 
 ## Supported Platforms & Known Limitations
@@ -421,7 +423,7 @@ python3 scripts/benchmark.py
 <details>
 <summary><strong>Does PixelPatch send my images to any AI or cloud server?</strong></summary>
 
-Never. By default, PixelPatch runs 100% offline with zero network requests. Even if you opt in to `PIXELPATCH_AI_URL` (such as local Ollama or an OpenAI-compatible model), only your text prompt and optional pixel dimensions are sent to draft a JSON recipe—image pixels never leave your machine.
+No. The CLI processes images without network requests. Studio sends images only to the `pixelpatch serve` process, which listens on loopback `127.0.0.1` by default. If you bind it to another address with `--host`, images travel to that machine. If you opt in to `PIXELPATCH_AI_URL` (such as local Ollama or an OpenAI-compatible model), only your text prompt and optional pixel dimensions are sent to draft a recipe, never image bytes.
 
 </details>
 

@@ -88,6 +88,9 @@ jobs:
       - name: Test the README preview revision checks
         run: python3 -m unittest discover -s tests -p test_readme_preview.py
 
+      - name: Test the public copy checks
+        run: python3 -m unittest discover -s tests -p test_public_copy.py
+
       - name: Test the Pages release gate
         run: python3 -m unittest discover -s tests -p test_pages.py
 

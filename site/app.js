@@ -3,7 +3,7 @@
     en: {
       pageTitle: "PixelPatch — Local image repair CLI and browser studio",
       pageDesc:
-        "Repair images locally with PixelPatch. Review offline recipes, compress to a size limit, export multi-size packs and ZIPs, audit files, and verify batch deliveries offline.",
+        "Repair images locally with PixelPatch. Review offline recipes, compress each image to a KB budget (1 KB = 1,024 bytes), export multi-size packs and ZIPs, audit files, and verify batch deliveries offline.",
       skip: "Skip to content",
       "nav.home": " home",
       "shot.local": "LOCALHOST ONLY",
@@ -14,10 +14,10 @@
       "nav.benchmarks": "Benchmarks",
       "nav.privacy": "Privacy",
       "nav.releases": "Releases",
-      "hero.eyebrow": "PURE RUST · ZERO PIXEL UPLOADS",
+      "hero.eyebrow": "PURE RUST · LOCAL PIXEL PROCESSING",
       "hero.title": "AI suggests.<br />Rust applies.",
       "hero.lead":
-        "Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, export complete ZIPs within a size limit, and verify received batches offline. Every pixel stays local.",
+        "Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, compress each image to a KB budget, export complete ZIPs, and verify received batches offline. Pixels are processed on your machine.",
       "hero.upgrade":
         "Upgrading? Rerun the installer, then check <code>pixelpatch doctor</code>. <a id=\"heroUpgradeLink\" href=\"https://github.com/wnzai/pixelpatch/blob/main/README.md#1-install\">Upgrade notes</a>",
       "hero.download": "Download v0.6.0",
@@ -29,8 +29,8 @@
       "spec.speedD": "marketplace-square · 57.3 MiB RSS",
       "spec.auditK": "Audit · local build",
       "spec.auditD": "3 files · read-only quality checks",
-      "spec.privacyK": "Pixel uploads",
-      "spec.privacyD": "127.0.0.1 memory · EXIF auto-rotated & stripped",
+      "spec.privacyK": "External image uploads",
+      "spec.privacyD": "Default 127.0.0.1 binding · EXIF auto-rotated & stripped",
       "shot.demo": "Demo",
       "shot.workbench": "Light",
       "shot.dark": "Dark",
@@ -49,10 +49,10 @@
       "preset.cleanDesc": "Auto-level, +0.16 EV lift, crisp micro-contrast & unsharp mask",
       "preset.docDesc": "High-legibility monochrome scan cleanup for dim paper photos",
       "preset.avatarDesc": "1:1 center-crop & Lanczos3 512px resize with tonal polish",
-      "devices.kicker": "EMBEDDED ZERO-UPLOAD STUDIO",
+      "devices.kicker": "EMBEDDED LOOPBACK STUDIO",
       "devices.title": "The local studio on desktop and mobile",
       "devices.sub":
-        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch EN/中文 without losing preview or history. Download complete batch or export-pack ZIPs (up to 64 MiB), filter <strong>Not generated</strong> items, enable opt-in tab drafts with <code>.txt</code> load/save, export recipe IDs, or inspect files with positioned audit JSON and extension-mismatch warnings.",
+        "Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch EN/中文 without losing preview or history. Download complete batch or export-pack ZIPs (fixed 64 MiB cap including file names and ZIP headers, separate from per-image KB budgets), filter <strong>Not generated</strong> items, enable opt-in tab drafts with <code>.txt</code> load/save, export recipe IDs, or inspect files with positioned audit JSON and extension-mismatch warnings.",
       "devices.macLight": "macOS Desktop · Light Studio (1440px)",
       "devices.macDark": "macOS Desktop · Obsidian Dark (1440px)",
       "devices.phoneCompare": "390px Mobile · Split Compare & Telemetry",
@@ -85,17 +85,17 @@
       "bench.ioAudit": "3-file folder → quality JSON",
       "bench.szAudit": "Read-only (no re-encode)",
       "privacy.kicker": "PRIVACY & SECURITY",
-      "privacy.title": "Your photos never leave localhost",
+      "privacy.title": "Your photos stay on your machine by default",
       "privacy.p1":
-        "<strong>Zero pixel uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in local Rust memory.",
+        "<strong>No external image uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in Rust memory on the machine running PixelPatch. Studio sends images only to the <code>pixelpatch serve</code> process, which listens on <code>127.0.0.1</code> by default. A non-loopback <code>--host</code> sends images to that address.",
       "privacy.p2":
         "<strong>Metadata and animation</strong> — <code>--keep-metadata</code> preserves metadata on unchanged same-format files. Re-encoding strips it and warns when this option is set. Animated inputs yield the first frame with a warning when re-encoded.",
       "privacy.p3":
-        "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback. Use <code>suggest --local-only</code> or Studio's local-rules switch to bypass it.",
+        "<strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions to that endpoint, never image bytes, with automatic offline fallback. Use <code>suggest --local-only</code> or Studio's local-rules switch to bypass it.",
       "privacy.p4":
         "<strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.",
       "privacy.p5":
-        "<strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received [--issues-only]</code> offline in read-only mode. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).",
+        "<strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Write the report outside the output folder and send it over a separate trusted channel. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received</code> with <code>--issues-only</code> or <code>--json</code> (not both), offline and read-only. Entries without a usable path or digest (<code>no_basis</code>) cannot pass. Studio ZIPs carry no delivery report. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).",
       "scope.kicker": "HONEST SCOPE & LIMITATIONS",
       "scope.title": "Clear boundaries, no hype",
       "scope.s1":
@@ -125,7 +125,7 @@
     zh: {
       pageTitle: "PixelPatch — 本地图像修复 CLI 与浏览器工作台",
       pageDesc:
-        "本地优先的确定性 Rust 图像修复 CLI 与零上传浏览器工作台：中英文离线配方建议、--target-kb 目标体积压缩、EXIF 自动旋正剥离、多尺寸导出包与完整 ZIP、交付质量门禁与离线收件核验。",
+        "本地优先的确定性 Rust 图像修复 CLI 与本机回环浏览器工作台：中英文离线配方建议、--target-kb 单图体积预算（1 KB = 1024 字节）、EXIF 自动旋正剥离、多尺寸导出包与完整 ZIP、交付质量门禁与离线收件核验。",
       skip: "跳到正文",
       "nav.home": " 首页",
       "shot.local": "仅限本机",
@@ -136,10 +136,10 @@
       "nav.benchmarks": "实测性能",
       "nav.privacy": "隐私边界",
       "nav.releases": "版本下载",
-      "hero.eyebrow": "纯 Rust · 零像素上传",
+      "hero.eyebrow": "纯 Rust · 像素本机处理",
       "hero.title": "AI 给配方，<br />Rust 做像素。",
       "hero.lead":
-        "修复商品图、增强文档扫描件、按比例裁切。离线审阅中英文配方，按目标体积导出完整 ZIP，并可离线核验收到的交付文件。所有像素都在本机处理。",
+        "修复商品图、增强文档扫描件、按比例裁切。离线审阅中英文配方，按 KB 预算压缩单张图片，导出完整 ZIP，并可离线核验收到的交付文件。像素在本机处理。",
       "hero.upgrade":
         "升级：重新运行安装命令后用 <code>pixelpatch doctor</code> 核对。<a id=\"heroUpgradeLink\" href=\"https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#1-安装\">升级说明</a>",
       "hero.download": "下载 v0.6.0",
@@ -152,7 +152,7 @@
       "spec.auditK": "审计 · 本地构建",
       "spec.auditD": "3 个文件 · 只读质量检查",
       "spec.privacyK": "外网像素上传",
-      "spec.privacyD": "127.0.0.1 本地内存 · EXIF 自动旋正并剥离",
+      "spec.privacyD": "默认绑定 127.0.0.1 · EXIF 自动旋正并剥离",
       "shot.demo": "演示",
       "shot.workbench": "亮色",
       "shot.dark": "暗色",
@@ -171,10 +171,10 @@
       "preset.cleanDesc": "自动色阶、+0.16 EV 提亮、微对比与锐化清理",
       "preset.docDesc": "暗淡纸质文档/发票高对比黑白扫描增强",
       "preset.avatarDesc": "1:1 居中裁切 + Lanczos3 512px 缩放与色调优化",
-      "devices.kicker": "内嵌零上传本地工作台",
+      "devices.kicker": "内嵌本机回环工作台",
       "devices.title": "桌面端精密掌控，移动端顺畅可用",
       "devices.sub":
-        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。切换中英文保留预览和历史。支持下载完整批次/套图 ZIP（上限 64 MiB）、筛选<strong>未生成</strong>项、可选开启标签页草稿并读写 <code>.txt</code>、导出带标识的配方，以及独立审计含原序号 JSON 和后缀不符提示。",
+        "执行 <code>pixelpatch serve</code> 并打开 <code>127.0.0.1:7860</code>。切换中英文保留预览和历史。支持下载完整批次/套图 ZIP（固定上限 64 MiB，计入文件名与 ZIP 头部，与单张图片的 KB 预算无关）、筛选<strong>未生成</strong>项、可选开启标签页草稿并读写 <code>.txt</code>、导出带标识的配方，以及独立审计含原序号 JSON 和后缀不符提示。",
       "devices.macLight": "macOS 桌面端 · 亮色工作台 (1440px)",
       "devices.macDark": "macOS 桌面端 · 黑曜石暗色 (1440px)",
       "devices.phoneCompare": "390px 移动端 · 分屏对比与遥测",
@@ -207,17 +207,17 @@
       "bench.ioAudit": "3 图目录 → 质量报告 JSON",
       "bench.szAudit": "只读扫描（不重编码）",
       "privacy.kicker": "隐私与安全边界",
-      "privacy.title": "你的照片永远停留在 localhost",
+      "privacy.title": "照片默认留在本机",
       "privacy.p1":
-        "<strong>零像素上传：</strong>解码、EXIF 自动旋正、像素运算、目标体积压缩与编码均在本机 Rust 内存中完成。",
+        "<strong>图片不上传外部服务：</strong>解码、EXIF 自动旋正、像素运算、目标体积压缩与编码均在运行 PixelPatch 的机器的 Rust 内存中完成。工作台只把图片发给 <code>pixelpatch serve</code> 进程，它默认监听 <code>127.0.0.1</code>；用 <code>--host</code> 绑定非回环地址时，图片会发到该地址。",
       "privacy.p2":
         "<strong>元数据与动图</strong> — <code>--keep-metadata</code> 仅在同格式原样透传时保留元数据。重新编码会剥离元数据，使用该参数时会警告。动图重新编码只处理首帧并提示。",
       "privacy.p3":
-        "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅发送文本意图和可选宽高，绝不传输图片字节，失败自动回退离线规则。可用 <code>suggest --local-only</code> 或工作台本地规则开关单次跳过。",
+        "<strong>可选纯文本 AI 端点：</strong>配置 <code>PIXELPATCH_AI_URL</code> 时仅向该端点发送文本意图和可选宽高，不传输图片字节，失败自动回退离线规则。可用 <code>suggest --local-only</code> 或工作台本地规则开关单次跳过。",
       "privacy.p4":
         "<strong>工作台访问</strong> — <code>serve --port 0</code> 打印实际端口。回环监听拒绝外部 Host，防止 DNS 重绑定；来自其他来源（包括本机其他端口）的 API 写请求会被拒绝。显式绑定非回环地址会提示网络可达。",
       "privacy.p5":
-        "<strong>离线收件核验</strong> — 发送方使用 <code>batch --include-delivery --audit-report report.json</code> 记录每项交付状态（<code>written</code>、<code>kept_unverified</code>、<code>verified</code>、<code>not_written</code>）、<code>output_relative_path</code> 与编码后 <code>sha256</code>。接收方离线只读运行 <code>pixelpatch verify-delivery --report report.json --root ./received [--issues-only]</code>。仅核对报告列出的文件，忽略多余文件，拒绝软链与路径穿越；字节一致不代表质量达标、符合当前配方或来源可信（<code>kept_unverified</code> 可能是更早版本的旧件）。",
+        "<strong>离线收件核验</strong> — 发送方使用 <code>batch --include-delivery --audit-report report.json</code> 记录每项交付状态（<code>written</code>、<code>kept_unverified</code>、<code>verified</code>、<code>not_written</code>）、<code>output_relative_path</code> 与编码后 <code>sha256</code>。报告写到输出目录之外，通过另一条可信渠道发送。接收方离线只读运行 <code>pixelpatch verify-delivery --report report.json --root ./received</code>，可加 <code>--issues-only</code> 或 <code>--json</code>（二者互斥）。缺少可用路径或摘要的条目（<code>no_basis</code>）不能通过。工作台 ZIP 不含交付报告。仅核对报告列出的文件，忽略多余文件，拒绝软链与路径穿越；字节一致不代表质量达标、符合当前配方或来源可信（<code>kept_unverified</code> 可能是更早版本的旧件）。",
       "scope.kicker": "清晰的能力边界",
       "scope.title": "不吹牛，诚实说明范围",
       "scope.s1":

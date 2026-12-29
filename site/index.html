@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>PixelPatch — Local image repair CLI and browser studio</title>
-  <meta name="description" content="Repair images locally with PixelPatch. Review offline recipes, compress to a size limit, export multi-size packs and ZIPs, audit files, and verify batch deliveries offline." />
+  <meta name="description" content="Repair images locally with PixelPatch. Review offline recipes, compress each image to a KB budget (1 KB = 1,024 bytes), export multi-size packs and ZIPs, audit files, and verify batch deliveries offline." />
   <link rel="canonical" href="https://wnzai.github.io/pixelpatch/" />
   <link rel="alternate" hreflang="en" href="https://wnzai.github.io/pixelpatch/" />
   <link rel="alternate" hreflang="zh-CN" href="https://wnzai.github.io/pixelpatch/?lang=zh" />
@@ -16,7 +16,7 @@
   <meta property="og:locale:alternate" content="zh_CN" />
   <meta property="og:site_name" content="PixelPatch" />
   <meta property="og:title" content="PixelPatch — Local image repair CLI and browser studio" />
-  <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-rotate, non-destructive history, export packs, quality audit gates, offline delivery verification, and zero pixel uploads." />
+  <meta property="og:description" content="Local-first deterministic Rust image repair pipeline with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-rotate, non-destructive history, export packs, quality audit gates, offline delivery verification, and no external image uploads." />
   <meta property="og:url" content="https://wnzai.github.io/pixelpatch/" />
   <meta property="og:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
   <meta property="og:image:width" content="1200" />
@@ -24,7 +24,7 @@
   <meta property="og:image:alt" content="PixelPatch v0.6.0 studio showing a split comparison, a recipe suggestion and undo history." />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="PixelPatch — Local image repair CLI and browser studio" />
-  <meta name="twitter:description" content="6.49 MiB local build on macOS arm64. Zero image uploads. Reproducible JSON recipes. Target-KB compression, export packs, quality audit gates &amp; offline delivery verification." />
+  <meta name="twitter:description" content="6.49 MiB local build on macOS arm64. No external image uploads. Reproducible JSON recipes. Target-KB compression, export packs, quality audit gates &amp; offline delivery verification." />
   <meta name="twitter:image" content="https://wnzai.github.io/pixelpatch/assets/og-preview.png" />
   <meta name="twitter:image:alt" content="PixelPatch v0.6.0 studio showing a split comparison, a recipe suggestion and undo history." />
   <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
@@ -47,7 +47,7 @@
     "url": "https://wnzai.github.io/pixelpatch/",
     "downloadUrl": "https://github.com/wnzai/pixelpatch/releases/tag/v0.6.0",
     "license": "https://github.com/wnzai/pixelpatch/blob/main/LICENSE-MIT",
-    "description": "Local-first deterministic Rust image repair CLI and zero-upload browser studio with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-orientation, export packs, quality audit gates, and offline delivery verification.",
+    "description": "Local-first deterministic Rust image repair CLI and loopback browser studio with offline EN/中文 recipe suggestions, target-KB compression, EXIF auto-orientation, export packs, quality audit gates, and offline delivery verification.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -148,11 +148,11 @@
           <div class="hero-copy">
             <div class="eyebrow">
               <span class="dot" aria-hidden="true"></span>
-              <span class="eyebrow-text" data-i18n="hero.eyebrow">PURE RUST · ZERO PIXEL UPLOADS</span>
+              <span class="eyebrow-text" data-i18n="hero.eyebrow">PURE RUST · LOCAL PIXEL PROCESSING</span>
             </div>
             <h1 data-i18n="hero.title">AI suggests.<br />Rust applies.</h1>
             <p class="lead" data-i18n="hero.lead">
-              Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, export complete ZIPs within a size limit, and verify received batches offline. Every pixel stays local.
+              Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, compress each image to a KB budget, export complete ZIPs, and verify received batches offline. Pixels are processed on your machine.
             </p>
 
             <div class="hero-install" id="install">
@@ -197,9 +197,9 @@
               <span class="spec-d" data-i18n="spec.auditD">3 files · read-only quality checks</span>
             </div>
             <div class="spec-row">
-              <span class="spec-k" data-i18n="spec.privacyK">Pixel uploads</span>
+              <span class="spec-k" data-i18n="spec.privacyK">External image uploads</span>
               <strong class="spec-v">0 bytes</strong>
-              <span class="spec-d" data-i18n="spec.privacyD">127.0.0.1 memory · EXIF auto-rotated &amp; stripped</span>
+              <span class="spec-d" data-i18n="spec.privacyD">Default 127.0.0.1 binding · EXIF auto-rotated &amp; stripped</span>
             </div>
           </aside>
         </div>
@@ -340,10 +340,10 @@
       <div class="container">
         <div class="section-head-split">
           <div>
-            <span class="kicker" data-i18n="devices.kicker">EMBEDDED ZERO-UPLOAD STUDIO</span>
+            <span class="kicker" data-i18n="devices.kicker">EMBEDDED LOOPBACK STUDIO</span>
             <h2 data-i18n="devices.title">The local studio on desktop and mobile</h2>
           </div>
-          <p class="section-sub" data-i18n="devices.sub">Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch EN/中文 without losing preview or history. Download complete batch or export-pack ZIPs (up to 64 MiB), filter <strong>Not generated</strong> items, enable opt-in tab drafts with <code>.txt</code> load/save, export recipe IDs, or inspect files with positioned audit JSON and extension-mismatch warnings.</p>
+          <p class="section-sub" data-i18n="devices.sub">Run <code>pixelpatch serve</code> and open <code>127.0.0.1:7860</code>. Switch EN/中文 without losing preview or history. Download complete batch or export-pack ZIPs (fixed 64 MiB cap including file names and ZIP headers, separate from per-image KB budgets), filter <strong>Not generated</strong> items, enable opt-in tab drafts with <code>.txt</code> load/save, export recipe IDs, or inspect files with positioned audit JSON and extension-mismatch warnings.</p>
         </div>
 
         <div class="device-mac-row">
@@ -508,13 +508,13 @@
         <div class="privacy-grid">
           <div class="privacy-card">
             <span class="kicker" data-i18n="privacy.kicker">PRIVACY &amp; SECURITY</span>
-            <h2 data-i18n="privacy.title">Your photos never leave localhost</h2>
+            <h2 data-i18n="privacy.title">Your photos stay on your machine by default</h2>
             <ul class="plain-list">
-              <li data-i18n="privacy.p1"><strong>Zero pixel uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in local Rust memory.</li>
+              <li data-i18n="privacy.p1"><strong>No external image uploads:</strong> All decoding, EXIF auto-orientation, pixel transforms, target-KB search, metrics, and encoding run in Rust memory on the machine running PixelPatch. Studio sends images only to the <code>pixelpatch serve</code> process, which listens on <code>127.0.0.1</code> by default. A non-loopback <code>--host</code> sends images to that address.</li>
               <li data-i18n="privacy.p2"><strong>Metadata and animation</strong> — <code>--keep-metadata</code> preserves metadata on unchanged same-format files. Re-encoding strips it and warns when this option is set. Animated inputs yield the first frame with a warning when re-encoded.</li>
-              <li data-i18n="privacy.p3"><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions—never image bytes—with automatic offline fallback. Use <code>suggest --local-only</code> or Studio's local-rules switch to bypass it.</li>
+              <li data-i18n="privacy.p3"><strong>Optional text-only AI:</strong> Configuring <code>PIXELPATCH_AI_URL</code> sends only your text prompt and optional dimensions to that endpoint, never image bytes, with automatic offline fallback. Use <code>suggest --local-only</code> or Studio's local-rules switch to bypass it.</li>
               <li data-i18n="privacy.p4"><strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.</li>
-              <li data-i18n="privacy.p5"><strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received [--issues-only]</code> offline in read-only mode. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).</li>
+              <li data-i18n="privacy.p5"><strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Write the report outside the output folder and send it over a separate trusted channel. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received</code> with <code>--issues-only</code> or <code>--json</code> (not both), offline and read-only. Entries without a usable path or digest (<code>no_basis</code>) cannot pass. Studio ZIPs carry no delivery report. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).</li>
             </ul>
           </div>
           <div class="privacy-card">

@@ -164,15 +164,31 @@ next_steps() {
   esac
 }
 
+check_destination() {
+  if [ -d "$dest" ]; then
+    printf 'error: Cannot install: %s is a directory or points to one. Its contents were left intact.\n' "$dest" >&2
+    printf '%s\n' 'Retry the same command with an unused directory. Keep your original version and archive options.' >&2
+    if [ -n "${PIXELPATCH_LOCAL_ARCHIVE:-}" ] || [ "$REQUESTED_VERSION" != latest ] || [ "$REPO" != wnzai/pixelpatch ]; then
+      printf '%s\n' 'Set PIXELPATCH_INSTALL_DIR="$HOME/PixelPatch alternate bin" on the original installer command.' >&2
+      exit 1
+    fi
+    printf '%s\n' 'Example: curl -fsSL https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.sh | PIXELPATCH_INSTALL_DIR="$HOME/PixelPatch alternate bin" sh' >&2
+    exit 1
+  fi
+}
+
 main() {
+  dest="${INSTALL_DIR}/pixelpatch"
+  check_destination
   need_cmd tar
   target="$(detect_target)"
 
   tmpdir="$(mktemp -d 2>/dev/null || mktemp -d -t pixelpatch-install)"
-  tmp_dest=""
+  stage=""
   cleanup() {
-    if [ -n "${tmp_dest:-}" ]; then
-      rm -f "$tmp_dest"
+    if [ -n "${stage:-}" ]; then
+      rm -f "$stage/pixelpatch"
+      rmdir "$stage"
     fi
     if [ -n "${tmpdir:-}" ]; then
       rm -rf "$tmpdir"
@@ -223,16 +239,19 @@ main() {
   [ -n "$extracted_bin" ] || err "pixelpatch binary not found inside archive"
 
   mkdir -p "$INSTALL_DIR"
-  dest="${INSTALL_DIR}/pixelpatch"
-  tmp_dest="$(mktemp "${INSTALL_DIR}/.pixelpatch.tmp.XXXXXX" 2>/dev/null || printf '%s/.pixelpatch.tmp.%s' "$INSTALL_DIR" "$$")"
+  # Give the staged binary its final name. A late directory at the target
+  # must not make mv place a hidden staging file inside the user's directory.
+  stage="$(mktemp -d "${INSTALL_DIR}/.pixelpatch.tmp.XXXXXX")"
+  tmp_dest="$stage/pixelpatch"
   cp "$extracted_bin" "$tmp_dest"
   chmod 755 "$tmp_dest"
   "$tmp_dest" --version >/dev/null || err "installed binary failed --version check"
-  mv -f "$tmp_dest" "$dest"
-  tmp_dest=""
+  check_destination
+  mv -f "$tmp_dest" "$INSTALL_DIR/"
 
+  installed_version="$("$dest" --version)" || err "installed binary failed --version check"
   log "Installed to ${dest}"
-  "$dest" --version || err "installed binary failed --version check"
+  log "$installed_version"
 
   next_steps
 }

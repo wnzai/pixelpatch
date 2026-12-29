@@ -43,6 +43,19 @@ function Get-ReleaseMetadata([string]$Url, [switch]$HeadersOnly) {
     }
 }
 
+$Dest = Join-Path $InstallDir "pixelpatch.exe"
+function Assert-InstallDestination {
+    if (Test-Path -LiteralPath $Dest -PathType Container) {
+        $Retry = "Cannot install: $Dest is a directory or points to one. Its contents were left intact. Retry the same command with an unused directory."
+        $Option = "-InstallDir (Join-Path `$env:LOCALAPPDATA 'PixelPatch alternate bin')"
+        if ($Version -ne 'latest' -or $Repo -cne 'wnzai/pixelpatch') {
+            throw "$Retry Keep your version and repository options and change only $Option"
+        }
+        throw "$Retry Example: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1))) $Option -NoModifyPath"
+    }
+}
+Assert-InstallDestination
+
 if ($Version -eq "latest") {
     $Recovery = "Cannot resolve a stable release. Choose a stable tag from https://github.com/$Repo/releases and retry, for example: & ([scriptblock]::Create((irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1))) -Version v0.6.0"
     if ($Repo -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}\z)[A-Za-z0-9_.-]+\z') {
@@ -116,11 +129,15 @@ try {
     }
 
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-    $Dest = Join-Path $InstallDir "pixelpatch.exe"
-    Copy-Item -Path $Exe.FullName -Destination $Dest -Force
+    Assert-InstallDestination
+    # File.Copy treats a last-minute directory as an error, never as a container.
+    $AbsoluteDest = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Dest)
+    [System.IO.File]::Copy($Exe.FullName, $AbsoluteDest, $true)
 
     # A relative InstallDir can inherit a separator from its parent directory.
     $Installed = Get-Item -LiteralPath $Dest
+    $InstalledVersion = & $Installed.FullName --version
+    if ($LASTEXITCODE -ne 0) { throw "Installed binary failed --version check: $Dest" }
     $AbsoluteDir = $Installed.DirectoryName
     $HasPathSeparator = $AbsoluteDir.Contains(";")
     if (-not $NoModifyPath -and -not $HasPathSeparator) {
@@ -135,7 +152,7 @@ try {
     }
 
     Write-Host "Installed to $($Installed.FullName)"
-    & $Installed.FullName --version
+    Write-Host $InstalledVersion
     Write-Host ""
     # Inspect PowerShell's actual choice without running a competing command.
     $Current = Get-Command pixelpatch -ErrorAction SilentlyContinue

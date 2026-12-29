@@ -717,6 +717,54 @@ function Invoke-WebRequest($Uri, $OutFile) {
     $source = if ($Uri.EndsWith('.sha256')) { "$Archive.sha256" } else { $Archive }
     Copy-Item -LiteralPath $source -Destination $OutFile
 }
+if ($Case -eq 'directory') {
+    foreach ($kind in 'directory', 'junction') {
+        $blocked = Join-Path $Destination "$kind blocked bin"
+        $target = Join-Path $blocked 'pixelpatch.exe'
+        New-Item -ItemType Directory -Path $blocked -Force | Out-Null
+        $contents = if ($kind -eq 'junction') { Join-Path $Destination 'linked contents' } else { $target }
+        New-Item -ItemType Directory -Path $contents -Force | Out-Null
+        if ($kind -eq 'junction') {
+            New-Item -ItemType Junction -Path $target -Target $contents | Out-Null
+        }
+        $inner = Join-Path $contents 'pixelpatch.exe'
+        $marker = Join-Path $contents 'other.txt'
+        Set-Content -LiteralPath $inner -Value 'user executable' -Encoding ascii
+        Set-Content -LiteralPath $marker -Value 'user data' -Encoding ascii
+        $before = Get-FileHash -LiteralPath $inner, $marker
+        foreach ($source in 'pinned', 'custom', 'default') {
+            $options = @{ InstallDir = $blocked }
+            if ($source -eq 'pinned') { $options.Version = $Tag }
+            if ($source -eq 'custom') { $options.Repo = 'example/repo' }
+            if ($env:PIXELPATCH_TEST_HOSTED_DEFAULTS -ne 'true') { $options.NoModifyPath = $true }
+            $reason = ''
+            $output = @()
+            try {
+                $output = & $Installer @options 6>&1
+            } catch {
+                $reason = $_.Exception.Message
+            }
+            if (!$reason.Contains($target) -or !$reason.Contains('is a directory') -or
+                !$reason.Contains('-InstallDir') -or !$reason.Contains('same command') -or
+                $reason.Contains('https://') -ne ($source -eq 'default') -or
+                "$output" -match 'Installed to|Added .*PATH') {
+                throw "Unexpected collision result: $reason $output"
+            }
+            Write-Output "Protected $kind ($source): $reason"
+        }
+        if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
+            $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
+        if ($kind -eq 'junction' -and !((Get-Item -LiteralPath $target).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Junction replaced'
+        }
+        if (@(Get-ChildItem -LiteralPath $contents -Force).Count -ne 2 -or
+            @(Get-ChildItem -LiteralPath $blocked -Force).Count -ne 1) { throw 'Unexpected residue' }
+        foreach ($file in $before) {
+            if ((Get-FileHash -LiteralPath $file.Path).Hash -ne $file.Hash) { throw 'User file changed' }
+        }
+        Write-Output "Protected $kind, nested files and all PATH scopes"
+    }
+}
 if ($Case -eq 'function') {
     function pixelpatch { throw 'Installer ran an unrelated command' }
 }
@@ -739,7 +787,8 @@ $command = Get-Command pixelpatch -ErrorAction SilentlyContinue
 if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 'Lookup: missing' }
 """)
     system = str(Path(os.environ["SystemRoot"]) / "System32")
-    cases = [("shadowed", [earlier, target], old), ("first", [target, earlier], binary),
+    cases = [("directory", [], None), ("shadowed", [earlier, target], old),
+             ("first", [target, earlier], binary),
              ("absent", [], None), ("function", [target], None)]
     # Only the disposable hosted runner may exercise the unflagged installer.
     if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
@@ -765,6 +814,11 @@ if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 
                 if label == "semicolon-default":
                     cwd = folder.parent
             argument = ".\\bin" if cwd != work else str(folder)
+            if label == "directory":
+                # Seed a real older file in the alternate bin before retrying.
+                folder.mkdir(exist_ok=True)
+                shutil.copyfile(old, binary)
+                require(sha(binary.read_bytes()) == old_hash, "Failed to seed the old CLI")
             log = run(shell + ["-File", str(probe), installer, argument, str(release[0]),
                                RESUME_RELEASE, label], env, cwd)
             print(f"Isolated Windows PATH {host} {label}:\n{log.strip()}")

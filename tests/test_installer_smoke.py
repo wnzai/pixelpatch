@@ -179,6 +179,107 @@ class PosixPathChecks(unittest.TestCase):
         self.env = {"HOME": str(self.home), "TMPDIR": str(self.home),
                     "PIXELPATCH_LOCAL_ARCHIVE": str(archive), "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
 
+    def test_directory_target_is_preserved_and_retry_upgrades_a_file(self):
+        retry = self.home / "working alternative"
+        retry.mkdir()
+        alternate = retry / "pixelpatch"
+        for kind in ("directory", "link"):
+            with self.subTest(kind=kind):
+                folder = self.home / f"{kind} install bin"
+                folder.mkdir()
+                target = folder / "pixelpatch"
+                data = target if kind == "directory" else self.home / "linked contents"
+                data.mkdir()
+                if data != target:
+                    target.symlink_to(data, target_is_directory=True)
+                nested = data / "pixelpatch"
+                nested.write_bytes(b"keep me")
+                marker = data / "other.txt"
+                marker.write_bytes(b"unrelated")
+                before = smoke.file_snapshot([nested, marker])
+                original = target.lstat()
+                scratch = self.home / "stage"
+                scratch.mkdir(exist_ok=True)
+                env = dict(self.env, PIXELPATCH_INSTALL_DIR=str(folder), TMPDIR=str(scratch))
+                result = subprocess.run(["sh"], input=(smoke.ROOT / "install.sh").read_text(),
+                                        cwd=self.home, env=env, text=True, capture_output=True, timeout=15)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("Installed to", result.stdout)
+                self.assertNotIn("export PATH=", result.stdout)
+                self.assertIn(str(target), result.stderr)
+                self.assertIn("PIXELPATCH_INSTALL_DIR=", result.stderr)
+                self.assertIn("is a directory", result.stderr)
+                self.assertIn("same command", result.stderr)
+                self.assertNotIn("https://", result.stderr)
+                for options in ({"PIXELPATCH_VERSION": "v0.5.1"}, {}, {"PIXELPATCH_REPO": "other/repo"}):
+                    remote = dict(env, **options)
+                    del remote["PIXELPATCH_LOCAL_ARCHIVE"]
+                    refused = subprocess.run(["sh", str(smoke.ROOT / "install.sh")], env=remote,
+                                             cwd=self.home, text=True, capture_output=True, timeout=5)
+                    self.assertEqual(refused.returncode, 1)
+                    self.assertIn(str(target), refused.stderr)
+                    self.assertIn("PIXELPATCH_INSTALL_DIR=", refused.stderr)
+                    self.assertEqual("curl -fsSL" in refused.stderr, not options)
+                self.assertEqual(target.lstat().st_ino, original.st_ino)
+                self.assertEqual(set(data.iterdir()), {nested, marker})
+                self.assertEqual(list(folder.iterdir()), [target])
+                self.assertEqual(list(scratch.iterdir()), [])
+                smoke.check_unchanged(before)
+                alternate.write_bytes(b"old version")
+                output = self.shell("-ec", 'PIXELPATCH_INSTALL_DIR="$1" sh "$2"', "retry",
+                                    str(retry), str(smoke.ROOT / "install.sh"))
+                self.assertIn(f"Installed to {alternate}", output)
+                self.assertEqual(alternate.read_bytes(), (self.home / "pixelpatch").read_bytes())
+                self.assertEqual(list(retry.iterdir()), [alternate])
+                smoke.check_unchanged(before)
+
+    def test_regular_file_and_symlink_install_layouts(self):
+        for kind in ("fresh", "regular", "file link", "dangling link", "linked bin"):
+            with self.subTest(kind=kind):
+                folder = self.home / kind
+                folder.mkdir()
+                dest = folder / "pixelpatch"
+                original = self.home / f"{kind} original"
+                if kind == "regular":
+                    dest.write_text("old")
+                if kind == "file link":
+                    original.write_text("do not overwrite the referent")
+                    dest.symlink_to(original)
+                if kind == "dangling link":
+                    dest.symlink_to(original)
+                if kind == "linked bin":
+                    link = self.home / "bin shortcut"
+                    link.symlink_to(folder, target_is_directory=True)
+                    folder = link
+                self.env["PIXELPATCH_INSTALL_DIR"] = str(folder)
+                output = self.install()
+                self.assertIn("Installed to", output)
+                self.assertTrue(output.index("Installed to") < output.index("target --version"))
+                self.assertEqual(dest.read_bytes(), (self.home / "pixelpatch").read_bytes())
+                self.assertFalse(dest.is_symlink())
+                if kind == "linked bin":
+                    self.assertTrue(folder.is_symlink())
+                if kind == "file link":
+                    self.assertEqual(original.read_text(), "do not overwrite the referent")
+                if kind == "dangling link":
+                    self.assertFalse(original.exists())
+                self.assertEqual(list(dest.parent.iterdir()), [dest])
+
+    def test_final_version_failure_never_announces_success(self):
+        fake = self.home / "pixelpatch"
+        fake.write_text('#!/bin/sh\n[ "$0" != "$PIXELPATCH_INSTALL_DIR/pixelpatch" ]\n')
+        archive = Path(self.env["PIXELPATCH_LOCAL_ARCHIVE"])
+        with tarfile.open(archive, "w:gz") as tar:
+            tar.add(fake, arcname="release/pixelpatch")
+        Path(str(archive) + ".sha256").write_text(smoke.sha(archive.read_bytes()))
+        result = subprocess.run(["sh", str(smoke.ROOT / "install.sh")],
+                                env=dict(self.env, PIXELPATCH_INSTALL_DIR=str(self.other)),
+                                capture_output=True, text=True, timeout=15)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--version check", result.stderr)
+        self.assertNotIn("Installed to", result.stdout)
+        self.assertFalse(list(self.other.glob(".pixelpatch.tmp.*")))
+
     def test_cancel_only_the_active_download(self):
         """Real curl, piped installer, blocked socket and an unrelated in-flight upgrade."""
         archive = Path(self.env.pop("PIXELPATCH_LOCAL_ARCHIVE"))

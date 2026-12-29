@@ -946,6 +946,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
 
     if summary.failed > 0 {
         if let Some(abort) = summary.verification_abort {
+            if !args.json {
+                eprintln!(
+                    "  Retry: resolve all direct errors first. Keep --verify-existing even in a new output directory to avoid partial publication on processing errors."
+                );
+            }
             // Log viewers often show only the last line. Keep small sets of
             // causes together and bound the summary for very large albums.
             const LIMIT: usize = 3;

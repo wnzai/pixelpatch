@@ -2135,6 +2135,7 @@ fn issues_only_keeps_causes_and_quality_findings_without_changing_delivery() {
         assert!(text.contains(&format!("{name} [cause]")) && errors.contains(name));
     }
     assert!(!errors.contains("See [rolled back]"));
+    assert!(errors.contains("Keep --verify-existing"));
     assert_eq!(snapshot(root), before);
     let last = errors.lines().last().unwrap();
     assert!(last.contains("c.png") && last.contains("d.png"), "{last}");

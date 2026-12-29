@@ -132,7 +132,7 @@ pub struct OutputPlan {
 enum Destination<'a> {
     Image { input: &'a Path, resume: bool },
     Output,
-    VerifiedAuxiliary,
+    BatchAuxiliary,
 }
 
 impl OutputPlan {
@@ -181,6 +181,51 @@ impl OutputPlan {
         Ok(())
     }
 
+    pub(crate) fn batch_auxiliaries(
+        &mut self,
+        sheet: Option<&Path>,
+        report: Option<&Path>,
+        overwrite: bool,
+    ) -> Result<()> {
+        let mut occupied = Vec::new();
+        for (flag, label, path) in [
+            ("--contact-sheet", "contact sheet", sheet),
+            ("--audit-report", "--audit-report", report),
+        ] {
+            let Some(path) = path else { continue };
+            if overwrite {
+                self.output(path, label, true)?;
+                continue;
+            }
+            // A mixed diagnostic names the option in its outer context.
+            let error_label = if occupied.is_empty() {
+                label
+            } else {
+                "destination"
+            };
+            match self.reserve(path, error_label, false, Destination::BatchAuxiliary) {
+                Ok(true) => {
+                    occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)))
+                }
+                Ok(false) => {}
+                Err(err) if occupied.is_empty() => return Err(err),
+                Err(err) => {
+                    return Err(PixelPatchError::BatchConflict(format!(
+                        "{}\nAdditional destination error for {flag}: {err}\nResolve both destination errors before retrying.",
+                        occupied.join("; ")
+                    )));
+                }
+            }
+        }
+        if !occupied.is_empty() {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "{}. To keep existing files, choose new paths only for the listed options. --overwrite also rewrites existing batch images",
+                occupied.join("; ")
+            )));
+        }
+        Ok(())
+    }
+
     /// Check both destinations through the normal alias and link checks before
     /// reporting occupied names. Never allow a verified batch to reuse them.
     pub(crate) fn verified_auxiliaries(
@@ -191,7 +236,7 @@ impl OutputPlan {
         let mut occupied = Vec::new();
         for (flag, path) in [("--contact-sheet", sheet), ("--audit-report", report)] {
             if let Some(path) = path
-                && self.reserve(path, flag, false, Destination::VerifiedAuxiliary)?
+                && self.reserve(path, flag, false, Destination::BatchAuxiliary)?
             {
                 occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)));
             }
@@ -215,7 +260,7 @@ impl OutputPlan {
     ) -> Result<bool> {
         let (input, resume) = match kind {
             Destination::Image { input, resume } => (Some(input), resume),
-            Destination::Output | Destination::VerifiedAuxiliary => (None, false),
+            Destination::Output | Destination::BatchAuxiliary => (None, false),
         };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
         if !path
@@ -331,7 +376,7 @@ impl OutputPlan {
             {
                 return Err(conflict(path, other));
             }
-            if !overwrite && !resume && !matches!(kind, Destination::VerifiedAuxiliary) {
+            if !overwrite && !resume && !matches!(kind, Destination::BatchAuxiliary) {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} already exists: `{}`; choose a new output path. Only after confirming intentional replacement, pass --overwrite to replace the existing file",
                     path.display()

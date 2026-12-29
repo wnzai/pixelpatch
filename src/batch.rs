@@ -306,12 +306,11 @@ pub fn run_batch_with_gate(
     if verify {
         plan.verified_auxiliaries(options.contact_sheet.as_deref(), report_path)?;
     } else {
-        if let Some(sheet) = &options.contact_sheet {
-            plan.output(sheet, "contact sheet", options.overwrite)?;
-        }
-        if let Some(report) = report_path {
-            plan.output(report, "--audit-report", options.overwrite)?;
-        }
+        plan.batch_auxiliaries(
+            options.contact_sheet.as_deref(),
+            report_path,
+            options.overwrite,
+        )?;
     }
     if !in_place {
         let mut transactions: Vec<_> = plan.publishing_transactions().collect();

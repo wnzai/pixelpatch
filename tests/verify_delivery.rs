@@ -338,6 +338,22 @@ fn malformed_legacy_or_ambiguous_reports_never_pass() {
     absent["items"][0]["output_relative_path"] = Value::Null;
     store(root, &absent);
     assert_eq!(verify(root, 1)["items"][0]["status"], "no_basis");
+    // Without an output path, neither a familiar basename nor an input id
+    // licenses an on-disk file. Extra files stay separate from missing evidence.
+    let strict = strict_json(root, 1);
+    assert_eq!(strict["counts"]["no_basis"], 1);
+    assert!(
+        strict["directory_check"]["issues"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"relative_path":"a/photo.jpg","status":"extra_file"}))
+    );
+    let mut unhashed = original;
+    unhashed["items"][0]["sha256"] = Value::Null;
+    store(root, &unhashed);
+    let strict = strict_json(root, 1);
+    assert_eq!(strict["counts"]["no_basis"], 1);
+    assert_eq!(strict["directory_check"]["extra_files"], 2);
 }
 
 #[test]
@@ -622,6 +638,20 @@ fn windows_directory_junction_is_not_followed() {
     let result = verify(root, 1);
     assert_eq!(result["items"][0]["status"], "unsafe_path");
     assert_eq!(result["items"][1]["status"], "match");
+    fs::write(root.join("outside/never-listed"), b"outside").unwrap();
+    let checked = strict_json(root, 1);
+    assert_eq!(checked["directory_check"]["unchecked"], 1);
+    assert!(
+        checked["directory_check"]["issues"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"relative_path":"a","status":"unsafe_entry"}))
+    );
+    assert!(
+        !checked["directory_check"]
+            .to_string()
+            .contains("never-listed")
+    );
     fs::remove_dir(root.join("received/a")).unwrap();
 }
 
@@ -982,4 +1012,389 @@ fn partial_delivery_columns_point_to_the_missing_row_and_field_in_any_position()
     current["delivery_counts"]["written"] = json!(2);
     store(root, &current);
     assert_eq!(verify(root, 2)["error"], "inconsistent delivery_counts");
+}
+
+fn strict(root: &Path, mode: &[&str], code: i32) -> String {
+    let mut args = vec![
+        "verify-delivery",
+        "--report",
+        "audit.json",
+        "--root",
+        "received",
+        "--reject-extra",
+    ];
+    args.extend_from_slice(mode);
+    let output = cli(root, &args, code);
+    assert!(output.stderr.is_empty());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn strict_json(root: &Path, code: i32) -> Value {
+    let data: Value = serde_json::from_str(&strict(root, &["--json"], code)).unwrap();
+    assert_eq!(data["all_matched"], code == 0);
+    data
+}
+
+#[test]
+fn strict_first_line_reports_the_combined_result_in_both_terminal_modes() {
+    let dir = album();
+    let root = dir.path();
+    let received = root.join("received");
+    for folder in ["a", "b"] {
+        fs::remove_file(received.join(folder).join("photo.png")).unwrap();
+    }
+    let listed = received.join("a/photo.jpg");
+    let old = received.join("older album");
+    fs::create_dir(&old).unwrap();
+    let extra = old.join("original.jpg");
+    let check = |unconfirmed: usize, extras: usize, unchecked: usize| {
+        let failed = unconfirmed + extras + unchecked > 0;
+        let outcome = if failed { "failed" } else { "passed" };
+        let headline = format!(
+            "Verification {outcome}. Unconfirmed listed items: {unconfirmed}. Extra files: {extras}. Unchecked entries: {unchecked}."
+        );
+        for mode in [&[][..], &["--issues-only"][..]] {
+            let text = strict(root, mode, i32::from(failed));
+            assert_eq!(text.lines().next(), Some(headline.as_str()), "{text}");
+            for label in [
+                "Unconfirmed listed items:",
+                "Extra files:",
+                "Unchecked entries:",
+            ] {
+                assert_eq!(text.matches(label).count(), 1, "{text}");
+            }
+            assert!(
+                !text.contains("All listed files match") && !text.contains("remain unconfirmed")
+            );
+            assert!(text.contains("Report quality") && text.contains("2 listed"));
+            assert_eq!(text.contains("[missing] \"a/photo.jpg\""), unconfirmed != 0);
+            assert_eq!(
+                text.contains("[extra_file] \"older album/original.jpg\""),
+                extras != 0
+            );
+            assert_eq!(text.contains("[match]"), mode.is_empty());
+            if failed && unconfirmed == 0 {
+                assert!(!text.contains("Ask the sender"), "{text}");
+                assert!(text.contains("before delivery"), "{text}");
+                assert!(!text.contains("delete") && !text.contains("overwrite"));
+            }
+            assert_eq!(text.contains("Review extra files"), extras > 0);
+            assert_eq!(text.contains("Complete the directory check"), unchecked > 0);
+        }
+    };
+    check(0, 0, 0);
+    fs::write(&extra, b"left over").unwrap();
+    check(0, 1, 0);
+    fs::rename(&listed, root.join("saved.jpg")).unwrap();
+    check(1, 1, 0);
+    fs::remove_file(&extra).unwrap();
+    check(1, 0, 0);
+    fs::rename(root.join("saved.jpg"), listed).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("absent", received.join("link")).unwrap();
+        check(0, 0, 1);
+        fs::write(&extra, b"old").unwrap();
+        check(0, 1, 1);
+    }
+}
+
+#[test]
+fn reject_extra_scans_all_files_and_preserves_the_original_verification() {
+    let dir = album();
+    let root = dir.path();
+    let received = root.join("received");
+    fs::remove_file(received.join("a/photo.png")).unwrap();
+    fs::remove_file(received.join("b/photo.png")).unwrap();
+    fs::create_dir_all(received.join("empty/nothing")).unwrap();
+    let baseline = verify(root, 0);
+    assert!(baseline.get("directory_check").is_none());
+    let clean = strict_json(root, 0);
+    assert_eq!(
+        clean["directory_check"],
+        json!({"extra_files": 0, "unchecked": 0, "issues":[]})
+    );
+    assert_eq!(clean["items"], baseline["items"]);
+    assert_eq!(clean["counts"], baseline["counts"]);
+    assert!(!strict(root, &["--issues-only"], 0).contains("Extra files are ignored"));
+
+    let old = received.join("old batch");
+    fs::create_dir(&old).unwrap();
+    fs::copy(received.join("a/photo.jpg"), old.join("photo.jpg")).unwrap();
+    fs::write(received.join(".DS_Store"), b"hidden").unwrap();
+    fs::create_dir(received.join("__MACOSX")).unwrap();
+    fs::write(received.join("__MACOSX/._photo"), b"attachment").unwrap();
+    fs::copy(root.join("audit.json"), received.join("report.json")).unwrap();
+    let before = inventory(root);
+    assert_eq!(verify(root, 0), baseline);
+    let result = strict_json(root, 1);
+    assert_eq!(result["items"], baseline["items"]);
+    assert_eq!(result["counts"], baseline["counts"]);
+    let paths = [
+        ".DS_Store",
+        "__MACOSX/._photo",
+        "old batch/photo.jpg",
+        "report.json",
+    ];
+    assert_eq!(result["directory_check"]["extra_files"], 4);
+    assert_eq!(result["directory_check"]["unchecked"], 0);
+    assert_eq!(
+        result["directory_check"]["issues"],
+        json!(paths.map(|path| { json!({"relative_path":path,"status":"extra_file"}) }))
+    );
+    let inside = cli(
+        root,
+        &[
+            "verify-delivery",
+            "--root",
+            "received",
+            "--report",
+            "received/report.json",
+            "--reject-extra",
+            "--json",
+        ],
+        1,
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&inside.stdout).unwrap(),
+        result
+    );
+    let compact = strict(root, &["--issues-only"], 1);
+    assert!(compact.starts_with("Verification failed. Unconfirmed listed items: 0."));
+    assert!(!compact.contains("a/photo.jpg"));
+    for mode in [&[][..], &["--issues-only"][..]] {
+        let text = strict(root, mode, 1);
+        assert!(!text.contains("Extra files are ignored"));
+        assert!(!text.contains(root.to_str().unwrap()));
+        assert!(text.contains("2 listed, 2 matched"));
+        for path in paths {
+            assert!(text.contains(&format!("[extra_file] {path:?}")), "{text}");
+        }
+    }
+    assert_eq!(inventory(root), before);
+
+    let a = received.join("a/photo.jpg");
+    let b = received.join("b/photo.jpg");
+    let bytes = fs::read(&a).unwrap();
+    fs::write(&a, b"damaged").unwrap();
+    fs::rename(&b, root.join("backup")).unwrap();
+    let mixed = strict_json(root, 1);
+    assert_eq!(mixed["counts"]["mismatched"], 1);
+    assert_eq!(mixed["counts"]["missing"], 1);
+    assert_eq!(mixed["directory_check"], result["directory_check"]);
+    let issues = strict(root, &["--issues-only"], 1);
+    assert!(
+        issues.contains("[mismatch]")
+            && issues.contains("[missing]")
+            && issues.contains("[extra_file]")
+    );
+    fs::write(a, bytes).unwrap();
+    fs::rename(root.join("backup"), b).unwrap();
+    for path in paths {
+        fs::remove_file(received.join(path)).unwrap();
+    }
+    assert_eq!(strict_json(root, 0), clean);
+}
+
+#[test]
+fn strict_invalid_inputs_still_exit_two_before_inspecting_the_tree() {
+    let dir = album();
+    let root = dir.path();
+    let data = report(root);
+    let mut invalid = data.clone();
+    invalid["items"][1]["output_relative_path"] =
+        invalid["items"][0]["output_relative_path"].clone();
+    store(root, &invalid);
+    let error = strict_json(root, 2);
+    assert!(error["error"].is_string() && error.get("directory_check").is_none());
+    store(root, &data);
+    cli(
+        root,
+        &[
+            "verify-delivery",
+            "--root",
+            "received",
+            "--report",
+            "audit.json",
+            "--reject-extra",
+            "--issues-only",
+            "--json",
+        ],
+        2,
+    );
+    fs::rename(root.join("received"), root.join("gone")).unwrap();
+    assert!(strict_json(root, 2)["error"].is_string());
+    let help = String::from_utf8(cli(root, &["verify-delivery", "--help"], 0).stdout).unwrap();
+    for term in [
+        "--reject-extra",
+        "hidden",
+        "report itself",
+        "Empty directories",
+        "exit 1",
+    ] {
+        assert!(help.contains(term), "{help}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_never_enters_links_or_reads_special_and_unlisted_files() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = album();
+    let root = dir.path();
+    let out = root.join("received");
+    let outside = root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("never-listed"), b"outside").unwrap();
+    symlink(&outside, out.join("dir-link")).unwrap();
+    symlink("../outside/never-listed", out.join("leaf-link")).unwrap();
+    symlink("nonexistent", out.join("dangling")).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(out.join("pipe"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let sealed = out.join("sealed");
+    fs::create_dir(&sealed).unwrap();
+    fs::write(sealed.join("under-seal"), b"no").unwrap();
+    let extra = out.join("opaque.bin");
+    fs::write(&extra, b"content unnecessary").unwrap();
+    let original = fs::metadata(&sealed).unwrap().permissions();
+    fs::set_permissions(&sealed, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&extra, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = fs::read_dir(&sealed).is_err();
+    let checked = strict_json(root, 1);
+    fs::set_permissions(&sealed, original).unwrap();
+    fs::set_permissions(&extra, fs::Permissions::from_mode(0o600)).unwrap();
+    let issues = &checked["directory_check"]["issues"];
+    for name in ["dir-link", "leaf-link", "dangling", "pipe"] {
+        assert!(
+            issues
+                .as_array()
+                .unwrap()
+                .contains(&json!({"relative_path":name, "status":"unsafe_entry"}))
+        );
+    }
+    assert!(!issues.to_string().contains("never-listed"));
+    assert_eq!(
+        checked["directory_check"]["unchecked"],
+        if denied { 5 } else { 4 }
+    );
+    if denied {
+        assert!(
+            issues
+                .as_array()
+                .unwrap()
+                .contains(&json!({"relative_path":"sealed","status":"unreadable"}))
+        );
+        assert!(!issues.to_string().contains("under-seal"));
+    }
+    assert!(
+        issues
+            .as_array()
+            .unwrap()
+            .contains(&json!({"relative_path":"opaque.bin","status":"extra_file"}))
+    );
+    let text = strict(root, &["--issues-only"], 1);
+    assert!(text.contains("[unsafe_entry]") && text.contains("[extra_file]"));
+    assert_eq!(fs::read(outside.join("never-listed")).unwrap(), b"outside");
+}
+
+#[cfg(unix)]
+#[test]
+fn strict_preserves_literal_names_controls_and_non_unicode_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+    let dir = album();
+    let root = dir.path();
+    let out = root.join("received");
+    let name = "a\\photo.jpg\n\u{1b}[31m";
+    fs::write(out.join(name), b"x").unwrap();
+    let mut expected = Vec::new();
+    for raw in [b"odd-\xfe".as_slice(), b"odd-\xff".as_slice()] {
+        let file = out.join(std::ffi::OsStr::from_bytes(raw));
+        match fs::write(file, b"y") {
+            Ok(()) => expected.push(json!({"unix_bytes":raw})),
+            // APFS rejects invalid UTF-8 with EILSEQ (Darwin 92).
+            #[cfg(target_os = "macos")]
+            Err(e) if e.raw_os_error() == Some(92) => continue,
+            Err(e) => panic!("{e}"),
+        }
+    }
+    let result = strict_json(root, 1);
+    let issues = result["directory_check"]["issues"].as_array().unwrap();
+    assert!(issues.iter().any(|entry| entry["relative_path"] == name));
+    for raw in expected {
+        assert!(
+            issues.iter().any(|entry| entry["relative_path"] == raw),
+            "{issues:?}"
+        );
+    }
+    let text = strict(root, &["--issues-only"], 1);
+    assert!(text.contains(&format!("{name:?}")));
+    assert!(!text.contains('\u{1b}'));
+}
+
+#[test]
+fn strict_keeps_each_extra_even_when_names_share_a_platform_key() {
+    let dir = album();
+    let root = dir.path();
+    let folder = root.join("received/a");
+    let original = folder.join("photo.jpg");
+    let alias = folder.join("PHOTO.jpg");
+    if !alias.exists() {
+        fs::write(&alias, b"distinct").unwrap();
+        let result = strict_json(root, 1);
+        let issues = result["directory_check"]["issues"].as_array().unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|entry| entry["relative_path"] == "a/PHOTO.jpg")
+        );
+        assert!(
+            !issues
+                .iter()
+                .any(|entry| entry["relative_path"] == "a/photo.jpg")
+        );
+        fs::remove_file(alias).unwrap();
+    } else {
+        let mut data = report(root);
+        data["items"][0]["output_relative_path"] = json!("a/PHOTO.jpg");
+        data["items"][0]["filename"] = json!("PHOTO.jpg");
+        store(root, &data);
+        let checked = strict_json(root, 1);
+        assert_eq!(checked["counts"]["matched"], 2);
+        assert_eq!(checked["directory_check"]["extra_files"], 2);
+    }
+    assert!(original.is_file());
+}
+
+#[test]
+fn strict_many_unlisted_files_are_complete_sorted_and_repeatable() {
+    let dir = album();
+    let root = dir.path();
+    let folder = root.join("received/old/files");
+    fs::create_dir_all(&folder).unwrap();
+    for i in (0..1024).rev() {
+        fs::write(folder.join(format!("hidden-{i:05}.dat")), []).unwrap();
+    }
+    let first = strict(root, &["--json"], 1);
+    let second = strict(root, &["--json"], 1);
+    assert_eq!(first, second);
+    let data: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(data["directory_check"]["extra_files"], 1026);
+    let rows = data["directory_check"]["issues"].as_array().unwrap();
+    assert_eq!(rows.len(), 1026);
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0]["relative_path"].as_str() < pair[1]["relative_path"].as_str())
+    );
+    assert_eq!(
+        strict(root, &["--issues-only"], 1)
+            .lines()
+            .filter(|l| l.starts_with("[extra_file]"))
+            .count(),
+        1026
+    );
 }

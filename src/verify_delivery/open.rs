@@ -15,7 +15,77 @@ pub(super) struct Root {
     _lock: File,
 }
 
+pub(super) enum Kind {
+    File,
+    Directory,
+    Unsafe,
+    Unreadable,
+}
+
 impl Root {
+    // The caller retains every parent until the subtree is finished. Never
+    // resolve a descendant from an unchecked directory entry.
+    #[cfg(unix)]
+    pub(super) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        use rustix::fs::{Mode, OFlags, openat};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let dir = openat(&self.dir, name, flags, Mode::empty())?;
+        Ok(Self { dir: dir.into() })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn child(&self, name: &std::ffi::OsStr) -> io::Result<Self> {
+        Self::new(&self.dir.join(name))
+    }
+
+    #[cfg(unix)]
+    pub(super) fn visit(&self, mut entry: impl FnMut(&std::ffi::OsStr, Kind)) -> io::Result<()> {
+        use rustix::fs::{AtFlags, Dir, FileType, statat};
+        use std::os::unix::ffi::OsStrExt;
+
+        for result in Dir::read_from(&self.dir)? {
+            let item = result?;
+            let name = item.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            // Metadata only: even an unreadable regular file can be identified
+            // as extra. Never open a FIFO, device, link or unlisted image.
+            let kind = match statat(&self.dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => match FileType::from_raw_mode(stat.st_mode) {
+                    FileType::RegularFile => Kind::File,
+                    FileType::Directory => Kind::Directory,
+                    _ => Kind::Unsafe,
+                },
+                Err(_) => Kind::Unreadable,
+            };
+            entry(std::ffi::OsStr::from_bytes(name.to_bytes()), kind);
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    pub(super) fn visit(&self, mut entry: impl FnMut(&std::ffi::OsStr, Kind)) -> io::Result<()> {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        // The root and all ancestors are locked against write/delete sharing.
+        // DirEntry metadata comes from enumeration and never follows a reparse point.
+        for item in std::fs::read_dir(&self.dir)? {
+            let item = item?;
+            let name = item.file_name();
+            let kind = match item.metadata() {
+                Err(_) => Kind::Unreadable,
+                Ok(m) if m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 => Kind::Unsafe,
+                Ok(m) if m.is_file() => Kind::File,
+                Ok(m) if m.is_dir() => Kind::Directory,
+                _ => Kind::Unsafe,
+            };
+            entry(&name, kind);
+        }
+        Ok(())
+    }
+
     pub(super) fn new(path: &Path) -> io::Result<Self> {
         // Rebuilding removes a trailing slash that would otherwise cause
         // symlink_metadata to follow a final directory link.
@@ -155,4 +225,29 @@ pub(super) fn report(path: &Path) -> io::Result<File> {
     {
         checked_handle(&dir.dir.join(name), false)
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_check_stays_on_the_open_root_and_rejects_a_replaced_child() {
+    use std::os::unix::fs::symlink;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("received");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(root.join("child")).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("do-not-list"), b"private").unwrap();
+    let opened = Root::new(&root).unwrap();
+    let pinned = tmp.path().join("pinned");
+    std::fs::rename(&root, &pinned).unwrap();
+    symlink(&outside, &root).unwrap();
+    let mut children = Vec::new();
+    opened
+        .visit(|name, _| children.push(name.to_owned()))
+        .unwrap();
+    assert_eq!(children, ["child"]);
+    std::fs::remove_dir(pinned.join("child")).unwrap();
+    symlink(&outside, pinned.join("child")).unwrap();
+    assert!(opened.child(&children[0]).is_err());
 }

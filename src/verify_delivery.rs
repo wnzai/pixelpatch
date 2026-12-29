@@ -1,4 +1,5 @@
 //! Read-only verification of a trusted, published batch report.
+mod directory;
 mod open;
 
 use std::collections::HashSet;
@@ -11,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const SCOPE: &str = "Only listed files are checked. A match means the bytes agree with the trusted report. It does not prove quality, recipe or origin. Kept outputs may predate the recipe.";
+
+const STRICT_SCOPE: &str = "Listed files are checked against the trusted report. The entire root is also checked for extra files and uninspectable entries. A match does not prove quality, recipe or origin. Kept outputs may predate the recipe.";
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -119,6 +122,8 @@ struct Verification {
     overall_status: AuditSeverity,
     delivery_counts: DeliveryCounts,
     items: Vec<Checked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    directory_check: Option<directory::Check>,
 }
 
 fn valid_path(path: &str) -> bool {
@@ -318,7 +323,7 @@ fn hash_file(mut file: std::fs::File) -> io::Result<String> {
     }
 }
 
-fn verify(report: &Path, root: &Path) -> Result<Verification> {
+fn verify(report: &Path, root: &Path, reject_extra: bool) -> Result<Verification> {
     let file = open::report(report).context("cannot open trusted report as a regular file")?;
     let report: Report =
         serde_json::from_reader(BufReader::new(file)).context("invalid delivery report")?;
@@ -372,9 +377,12 @@ fn verify(report: &Path, root: &Path) -> Result<Verification> {
             status,
         });
     }
+    let directory_check = reject_extra.then(|| directory::scan(root, &items));
     Ok(Verification {
-        scope: SCOPE,
-        all_matched: counts.matched == report.total_items,
+        scope: if reject_extra { STRICT_SCOPE } else { SCOPE },
+        all_matched: counts.matched == report.total_items
+            && directory_check.as_ref().is_none_or(directory::Check::clean),
+        directory_check,
         total_items: report.total_items,
         counts,
         policy_id: report.policy_id,
@@ -430,14 +438,16 @@ fn print_issues(checked: &Verification) {
             }
         }
     }
-    if checked.all_matched {
-        println!("All listed files match the trusted report byte for byte.");
-    } else {
-        let remaining = checked.total_items - checked.counts.matched;
-        if remaining == 1 {
-            println!("1 listed item remains unconfirmed.");
+    if checked.directory_check.is_none() {
+        if checked.counts.matched == checked.total_items {
+            println!("All listed files match the trusted report byte for byte.");
         } else {
-            println!("{remaining} listed items remain unconfirmed.");
+            let remaining = checked.total_items - checked.counts.matched;
+            if remaining == 1 {
+                println!("1 listed item remains unconfirmed.");
+            } else {
+                println!("{remaining} listed items remain unconfirmed.");
+            }
         }
     }
     let warnings = checked
@@ -461,13 +471,23 @@ fn print_issues(checked: &Verification) {
     } else {
         println!("Sender: 0 kept_unverified.");
     }
+    if checked.directory_check.is_some() {
+        println!("{STRICT_SCOPE}");
+        return;
+    }
     println!(
         "Only listed files are compared with the trusted report. Extra files are ignored. A match does not prove quality, recipe or origin."
     );
 }
 
-pub(super) fn command(report: &Path, root: &Path, json: bool, issues_only: bool) -> i32 {
-    let checked = match verify(report, root) {
+pub(super) fn command(
+    report: &Path,
+    root: &Path,
+    json: bool,
+    issues_only: bool,
+    reject_extra: bool,
+) -> i32 {
+    let checked = match verify(report, root, reject_extra) {
         Ok(value) => value,
         Err(err) => {
             let message = format!("{err:#}");
@@ -488,10 +508,16 @@ pub(super) fn command(report: &Path, root: &Path, json: bool, issues_only: bool)
             serde_json::to_string_pretty(&checked).expect("serializable verification")
         );
     } else {
+        if let Some(directory) = &checked.directory_check {
+            directory.print_summary(
+                checked.all_matched,
+                checked.total_items - checked.counts.matched,
+            );
+        }
         if issues_only {
             print_issues(&checked);
         } else {
-            println!("{SCOPE}");
+            println!("{}", checked.scope);
             for item in &checked.items {
                 print_item(item);
             }
@@ -510,6 +536,9 @@ pub(super) fn command(report: &Path, root: &Path, json: bool, issues_only: bool)
             checked.policy_id,
             checked.overall_status.as_str()
         );
+        if let Some(directory) = &checked.directory_check {
+            directory.print_issues();
+        }
     }
     i32::from(!checked.all_matched)
 }

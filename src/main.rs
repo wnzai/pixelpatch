@@ -129,7 +129,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Print PixelPatch version and platform metadata.
+    /// Show version, platform, CLI capabilities and build commit (source reference only).
     Version {
         /// Output version metadata as JSON.
         #[arg(long)]
@@ -557,10 +557,39 @@ async fn run() -> anyhow::Result<()> {
     }
 }
 
+// Command spellings are shared between the machine and terminal diagnostics.
+// The integration test checks each capability against the installed parser.
+const CAPABILITIES: [&str; 4] = [
+    "batch --include-delivery",
+    "batch --issues-only",
+    "verify-delivery",
+    "verify-delivery --issues-only",
+];
+const BUILD_COMMIT: &str = env!("PIXELPATCH_BUILD_COMMIT");
+
+fn build_dirty() -> Option<bool> {
+    env!("PIXELPATCH_BUILD_DIRTY").parse().ok()
+}
+
+fn print_build_info() {
+    let state = match build_dirty() {
+        Some(true) => "dirty",
+        Some(false) => "clean",
+        None => "working tree unknown",
+    };
+    println!("  Build commit     : {BUILD_COMMIT} ({state}, source reference only)");
+    for command in CAPABILITIES {
+        println!("  Supports         : {command}");
+    }
+}
+
 fn cmd_version(json: bool) -> anyhow::Result<()> {
     let info = serde_json::json!({
         "name": env!("CARGO_PKG_NAME"),
         "version": env!("CARGO_PKG_VERSION"),
+        "build_commit": BUILD_COMMIT,
+        "build_dirty": build_dirty(),
+        "capabilities": CAPABILITIES,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "local_only_pixels": true,
@@ -575,6 +604,7 @@ fn cmd_version(json: bool) -> anyhow::Result<()> {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
+        print_build_info();
     }
     Ok(())
 }
@@ -618,6 +648,9 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
     let report = serde_json::json!({
         "name": env!("CARGO_PKG_NAME"),
         "version": env!("CARGO_PKG_VERSION"),
+        "build_commit": BUILD_COMMIT,
+        "build_dirty": build_dirty(),
+        "capabilities": CAPABILITIES,
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
         "executable": exe_path,
@@ -644,6 +677,7 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
             std::env::consts::OS,
             std::env::consts::ARCH
         );
+        print_build_info();
         println!("  Executable       : {exe_path}");
         println!(
             "  In PATH          : {}",

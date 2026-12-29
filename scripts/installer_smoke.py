@@ -26,6 +26,9 @@ TARGET = "x86_64-pc-windows-msvc.zip" if WINDOWS else "x86_64-unknown-linux-gnu.
 EXE = "pixelpatch.exe" if WINDOWS else "pixelpatch"
 OLD, NEW = "v0.4.8", "v0.5.0"
 RESUME_RELEASE = "v0.5.1"
+DELIVERY_RELEASE = "v0.6.0"
+DELIVERY_CAPABILITIES = {"batch --include-delivery", "verify-delivery", "verify-delivery --issues-only"}
+STABLE_TAG = r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 
 
 def require(condition, message):
@@ -37,7 +40,7 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def run(args, env, cwd, failure=None, *, warn_gate=False):
+def run(args, env, cwd, failure=None, *, warn_gate=False, expected_code=0):
     # CreateProcess searches the parent's PATH, even when given a new
     # environment. Resolve against the isolated PATH before launching.
     if args[0] == "pixelpatch":
@@ -53,8 +56,9 @@ def run(args, env, cwd, failure=None, *, warn_gate=False):
     elif failure:
         require(result.returncode != 0 and failure in result.stderr,
                 f"Expected {failure}, got {result}")
-    elif result.returncode:
-        raise RuntimeError(f"{args} failed: {result.stdout}\n{result.stderr}")
+    elif result.returncode != expected_code:
+        raise RuntimeError(f"{args} exited {result.returncode}, expected {expected_code}: "
+                           f"{result.stdout}\n{result.stderr}")
     return result.stdout
 
 
@@ -136,6 +140,7 @@ def check_cli(tag, destination, env, work):
             and doctor["engine_self_test_ok"] and doctor["localhost_bind_ok"],
             f"Unexpected doctor result: {doctor}")
     print(f"{version} {doctor['executable']} doctor engine, PATH and loopback OK")
+    return doctor
 
 
 def process_images(work, env, label, originals):
@@ -269,19 +274,20 @@ def linux_resume(work, destination, env):
     check_cli(latest, latest_bin, env, work)
 
 
-def check_delivery(report, result, outputs):
+def check_delivery(report, result, outputs, *, fresh=False):
     require(result["audit"] == report, "Published report differs from JSON audit")
     count = len(outputs)
     require((result["total_files"], result["succeeded"], result["skipped"], result["failed"])
-            == (count, 0, count, 0), "Upgrade did not skip every existing image")
-    require(report["delivery_counts"] == dict(verified=count, written=0, kept_unverified=0,
+            == ((count, count, 0, 0) if fresh else (count, 0, count, 0)), "Unexpected batch outcomes")
+    written = count if fresh else 0
+    require(report["delivery_counts"] == dict(verified=count - written, written=written, kept_unverified=0,
                                                not_written=0), "Unexpected delivery counts")
     items = report["items"]
     require(len(items) == count and {row["output_relative_path"] for row in items} == set(outputs),
             "Missing or duplicate delivery paths")
     for row in items:
         name = row["output_relative_path"]
-        require(row["delivery"] == "verified" and row["sha256"] == outputs[name],
+        require(row["delivery"] == ("written" if fresh else "verified") and row["sha256"] == outputs[name],
                 f"Incorrect delivery evidence for {name}")
 
 
@@ -291,7 +297,7 @@ def release_expectations():
     if not tag and not commit:
         return None
     require(tag and commit, "Supply expected_tag and expected_commit together")
-    require(re.fullmatch(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", tag),
+    require(re.fullmatch(STABLE_TAG, tag),
             "expected_tag must be a stable vMAJOR.MINOR.PATCH tag")
     require(re.fullmatch(r"[0-9a-fA-F]{40}", commit), "expected_commit must be a full Git SHA")
     require(tuple(map(int, tag[1:].split("."))) >= (0, 6, 0),
@@ -542,6 +548,95 @@ esac
         print(f"{command[0]} simulated API 403, verified redirect upgrade {RESUME_RELEASE} -> {latest}")
 
 
+def strict_upgrade_required(tag):
+    require(re.fullmatch(STABLE_TAG, tag),
+            f"Unexpected stable release: {tag}")
+    version = tuple(map(int, tag[1:].split(".")))
+    baseline = tuple(map(int, DELIVERY_RELEASE[1:].split(".")))
+    require(version >= baseline, f"Expected a delivery-capable latest, got {tag}")
+    return version > baseline
+
+
+def strict_upgrade(work, destination, latest, package, expected, protected, outputs):
+    """Preserve a report actually written by the first delivery-capable release."""
+    print(f"Strict public upgrade: {DELIVERY_RELEASE} -> {latest}")
+    binary = destination / EXE
+    previous = reference(DELIVERY_RELEASE, work)
+    env = install(DELIVERY_RELEASE, destination, work, previous)
+    check_cli(DELIVERY_RELEASE, destination, env, work)
+    published = work / "strict published"
+    report = work / "strict delivery.json"
+    sheet = work / "strict sheet.png"
+    batch = json.loads(run([binary, "batch", "-i", "delivery album", "-o", published,
+                            "--recipe", "saved.json", "--include-delivery", "--audit-report", report,
+                            "--contact-sheet", sheet, "--json"], env, work))
+    check_delivery(json.loads(report.read_bytes()), batch, outputs, fresh=True)
+    protected.update(file_snapshot([report, sheet, *(published / name for name in outputs)]))
+    check_unchanged(protected)
+
+    env = install(None, destination, work, package)
+    doctor = check_cli(latest, destination, env, work)
+    version = json.loads(run([binary, "version", "--json"], env, work))
+    require(doctor.get("path_same_file") is True, "Another executable is first on PATH")
+    commit = version.get("build_commit")
+    require(isinstance(commit, str) and re.fullmatch(r"[a-f0-9]{40}", commit)
+            and (not expected or (latest, commit) == expected), f"Unexpected installed release: {version}")
+    flag = "verify-delivery --reject-extra"
+    for name, data in (("version", version), ("doctor", doctor)):
+        caps = data.get("capabilities")
+        require(data.get("version") == latest[1:] and isinstance(caps, list)
+                and all(isinstance(item, str) for item in caps) and caps.count(flag) == 1
+                and DELIVERY_CAPABILITIES.issubset(caps),
+                f"Invalid {name} diagnostics for {binary}: {data}")
+        require(data.get("build_commit") == commit,
+                f"Unexpected {name} build_commit for {binary}: {data}")
+    require(version["capabilities"] == doctor["capabilities"], "Inconsistent installed capabilities")
+    check_unchanged(protected)
+    print(f"Strict candidate {binary} tag={latest} build_commit={commit}: version and doctor declare {flag}")
+
+    extra = published / "smoke-unlisted.txt"
+
+    def verify(strict, unlisted=False):
+        args = [binary, "verify-delivery", "--report", report, "--root", published, "--json"]
+        if strict:
+            args.append("--reject-extra")
+        code = int(strict and unlisted)
+        data = json.loads(run(args, env, work, expected_code=code))
+        counts = dict(matched=len(outputs), mismatched=0, missing=0, unreadable=0,
+                      unsafe_path=0, no_basis=0, not_written=0)
+        require(data.get("all_matched") is (code == 0) and data.get("total_items") == len(outputs)
+                and data.get("counts") == counts
+                and len(data.get("items", [])) == len(outputs)
+                and {item["output_relative_path"]: item["actual_sha256"] for item in data["items"]} == outputs
+                and all(item["status"] == "match" and item["expected_sha256"] == item["actual_sha256"]
+                        for item in data["items"]), f"Unexpected listed-file verification: {data}")
+        if strict:
+            issues = [dict(relative_path=extra.name, status="extra_file")] if unlisted else []
+            scan = data.get("directory_check")
+            require(isinstance(scan, dict) and type(scan.get("extra_files")) is int
+                    and type(scan.get("unchecked")) is int
+                    and scan == dict(extra_files=len(issues), unchecked=0, issues=issues),
+                    f"Unexpected directory check: {data}")
+        else:
+            require("directory_check" not in data, f"Default verification scanned extra files: {data}")
+        check_unchanged(protected)
+        print(f"{binary} strict={strict} unlisted={unlisted} exit={code} matched={len(outputs)}")
+
+    verify(True)
+    with extra.open("xb") as handle:
+        handle.write(b"not in the delivery report")
+    try:
+        sentinel = file_snapshot([extra])
+        verify(False, True)
+        check_unchanged(sentinel)
+        verify(True, True)
+        check_unchanged(sentinel)
+    finally:
+        extra.unlink()
+    verify(True)
+    print(f"{DELIVERY_RELEASE} -> {latest}: strict verification recovered, old delivery unchanged")
+
+
 def latest_upgrade(work, destination, originals):
     expected = release_expectations()
     latest = latest_tag()
@@ -551,8 +646,7 @@ def latest_upgrade(work, destination, originals):
     elif latest == RESUME_RELEASE:
         print(f"SKIP in-place delivery upgrade: public latest is still {latest}")
         return
-    require(tuple(map(int, latest[1:].split("."))) >= (0, 6, 0),
-            f"Expected a delivery-capable latest, got {latest}")
+    strict = strict_upgrade_required(latest)
     require({name: sha((work / name).read_bytes()) for name in originals} == originals,
             "Original images changed before delivery upgrade")
     print(f"In-place public upgrade: {RESUME_RELEASE} -> {latest}")
@@ -585,8 +679,7 @@ def latest_upgrade(work, destination, originals):
           f"build_commit={version.get('build_commit')}")
     if expected:
         require(version.get("build_commit") == expected[1], "Installed build_commit differs from expected_commit")
-    required = {"batch --include-delivery", "verify-delivery", "verify-delivery --issues-only"}
-    require(version["version"] == latest[1:] and required.issubset(version["capabilities"]),
+    require(version["version"] == latest[1:] and DELIVERY_CAPABILITIES.issubset(version["capabilities"]),
             f"Unexpected delivery capabilities: {version}")
     require(process_images(work, env, "replayed", originals) == outputs, "Old recipe replay changed")
     result = json.loads(run([*args, "--verify-existing", "--include-delivery",
@@ -599,6 +692,11 @@ def latest_upgrade(work, destination, originals):
     check_unchanged(protected)
     print(summary.strip())
     redirect_upgrade(work, previous, latest, package)
+    if strict:
+        strict_upgrade(work, work / "strict delivery bin", latest, package, expected, protected, outputs)
+    else:
+        print(f"SKIP strict delivery upgrade: public latest is still {DELIVERY_RELEASE}")
+    check_unchanged(protected)
     if expected:
         print(f"PASS public in-place upgrade tag={latest} build_commit={expected[1]}")
     print(f"{RESUME_RELEASE} -> {latest}: {len(outputs)} verified, recipe, images and attachments unchanged")

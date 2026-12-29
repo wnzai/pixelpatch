@@ -107,7 +107,7 @@ class DeliveryUpgradeChecks(unittest.TestCase):
                     smoke.check_delivery(report, result, outputs)
 
     def test_in_place_upgrade_and_attachment_faults(self):
-        for fault in ("none", "prior.png", "prior.json", "saved.json", "published/a.png",
+        for fault in ("none", "future", "strict failure", "prior.png", "prior.json", "saved.json", "published/a.png",
                       "missing capability", "verification failure", "wrong version", "wrong commit", "absent commit"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
@@ -116,6 +116,8 @@ class DeliveryUpgradeChecks(unittest.TestCase):
                     (work / name).write_bytes(b"old")
                 digest = smoke.sha(b"old")
                 installs = []
+                future = fault in ("future", "strict failure")
+                latest = "v0.6.1" if future else "v0.6.0"
 
                 def install(tag, destination, cwd, expected):
                     installs.append((tag, destination))
@@ -125,7 +127,7 @@ class DeliveryUpgradeChecks(unittest.TestCase):
 
                 def run(args, env, cwd):
                     if args[1] == "version":
-                        return json.dumps(dict(version="0.6.1" if fault == "wrong version" else "0.6.0",
+                        return json.dumps(dict(version="0.6.1" if fault == "wrong version" else latest[1:],
                                                build_commit={"wrong commit": "b" * 40,
                                                              "absent commit": None}.get(fault, "a" * 40),
                                                capabilities=[] if fault == "missing capability"
@@ -147,22 +149,165 @@ class DeliveryUpgradeChecks(unittest.TestCase):
                     (work / "delivery.json").write_text(json.dumps(report))
                     return json.dumps(dict(total_files=1, skipped=1, succeeded=0, failed=0, audit=report))
 
-                with patch.dict(os.environ, PIXELPATCH_EXPECTED_TAG="v0.6.0",
+                with patch.dict(os.environ, PIXELPATCH_EXPECTED_TAG=latest,
                                 PIXELPATCH_EXPECTED_COMMIT="a" * 40), \
-                        patch.object(smoke, "latest_tag", return_value="v0.6.0"), \
+                        patch.object(smoke, "latest_tag", return_value=latest), \
                         patch.object(smoke, "install", install), patch.object(smoke, "reference"), \
                         patch.object(smoke, "redirect_upgrade"), \
+                        patch.object(smoke, "strict_upgrade", side_effect=RuntimeError("strict gate")
+                                     if fault == "strict failure" else None) as strict, \
                         patch.object(smoke, "check_cli"), patch.object(smoke, "run", run), \
                         patch.object(smoke, "process_images", return_value={"a.png": digest}), \
                         contextlib.redirect_stdout(io.StringIO()) as log:
-                    if fault == "none":
+                    if fault in ("none", "future"):
                         smoke.latest_upgrade(work, dest, {"a.png": digest})
                     else:
                         with self.assertRaises(RuntimeError):
                             smoke.latest_upgrade(work, dest, {"a.png": digest})
-                    self.assertEqual("PASS public in-place upgrade" in log.getvalue(), fault == "none")
+                    self.assertEqual("PASS public in-place upgrade" in log.getvalue(), fault in ("none", "future"))
+                    self.assertEqual(strict.call_count, int(future))
                     self.assertIn("build_commit=", log.getvalue())
+                    if fault == "none":
+                        self.assertIn("SKIP strict delivery upgrade", log.getvalue())
                     self.assertEqual(installs, [("v0.5.1", dest), (None, dest)])
+
+
+class StrictUpgradeChecks(unittest.TestCase):
+    def test_numeric_release_boundary(self):
+        for tag, enabled in [("v0.6.0", False), ("v0.6.1", True), ("v0.6.10", True),
+                             ("v0.7.0", True), ("v0.10.0", True), ("v1.0.0", True)]:
+            with self.subTest(tag=tag):
+                self.assertEqual(smoke.strict_upgrade_required(tag), enabled)
+        for tag in ("v0.5.9", "v0.6.1-rc.1", "0.7.0", "v0.6.1\n", "v0.6", "v0.6.01"):
+            with self.subTest(tag=tag), self.assertRaises(RuntimeError):
+                smoke.strict_upgrade_required(tag)
+
+    def test_extra_exit_is_exact(self):
+        for code in (0, 1, 2, -1):
+            result = subprocess.CompletedProcess([], code, "{}", "bad arguments")
+            with self.subTest(code=code), patch.object(subprocess, "run", return_value=result):
+                if code == 1:
+                    self.assertEqual(smoke.run(["binary"], {}, Path("."), expected_code=1), "{}")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        smoke.run(["binary"], {}, Path("."), expected_code=1)
+
+    def test_strict_upgrade_checks_old_evidence_diagnostics_and_recovery(self):
+        for fault in ("none", "missing", "substring", "duplicate", "doctor", "wrong commit",
+                      "wrong tag", "wrong path", "broken json", "ignored", "wrong count", "wrong path issue",
+                      "default strict", "extra unchecked", "modified file", "report changed", "recipe changed",
+                      "original changed", "extra changed", "restore failed", "sheet changed", "missing commit",
+                      "doctor commit", "invalid directory counts", "bad report", "listed mismatch", "broken verify"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as folder:
+                work = Path(folder)
+                dest = work / "same bin"
+                dest.mkdir()
+                binary = dest / smoke.EXE
+                original = work / "a.png"
+                recipe = work / "saved.json"
+                for path in (original, recipe):
+                    path.write_bytes(b"original")
+                protected = smoke.file_snapshot([original, recipe])
+                digest = smoke.sha(b"output")
+                report = dict(delivery_counts=dict(verified=0, written=1, kept_unverified=0, not_written=0),
+                              items=[dict(output_relative_path="a.png", delivery="written", sha256=digest)])
+                installs = []
+                calls = []
+                caps = ["batch --include-delivery", "verify-delivery", "verify-delivery --issues-only",
+                        "verify-delivery --reject-extra"]
+                if fault == "missing":
+                    caps.pop()
+                elif fault == "substring":
+                    caps[-1] += "-typo"
+                elif fault == "duplicate":
+                    caps.append(caps[-1])
+                info = dict(version="0.7.0" if fault == "wrong tag" else "0.6.1",
+                            build_commit={"wrong commit": "b" * 40, "missing commit": None}.get(fault, "a" * 40),
+                            capabilities=caps)
+
+                def install(tag, destination, cwd, package):
+                    installs.append((tag, destination))
+                    binary.write_bytes(b"old" if tag else b"new")
+                    return {"PATH": str(dest)}
+
+                def doctor(tag, destination, env, cwd):
+                    return dict(info, path_same_file=fault != "wrong path",
+                                build_commit="b" * 40 if fault == "doctor commit" else info["build_commit"],
+                                capabilities=[] if fault == "doctor" else caps)
+
+                def run(args, env, cwd, *, expected_code=0):
+                    self.assertEqual(Path(args[0]), binary)
+                    if args[1] == "batch":
+                        self.assertEqual(binary.read_bytes(), b"old")
+                        self.assertIn("--include-delivery", args)
+                        published = cwd / args[args.index("-o") + 1]
+                        published.mkdir()
+                        (published / "a.png").write_bytes(b"output")
+                        if fault == "bad report":
+                            report["items"][0]["sha256"] = "f" * 64
+                        (cwd / args[args.index("--audit-report") + 1]).write_text(json.dumps(report))
+                        (cwd / args[args.index("--contact-sheet") + 1]).write_bytes(b"sheet")
+                        return json.dumps(dict(total_files=1, succeeded=1, failed=0, skipped=0, audit=report))
+                    self.assertEqual(binary.read_bytes(), b"new")
+                    if args[1] == "version":
+                        return "{" if fault == "broken json" else json.dumps(info)
+                    self.assertEqual(args[1], "verify-delivery")
+                    self.assertIn("--json", args)
+                    directory = cwd / args[args.index("--root") + 1]
+                    evidence = cwd / args[args.index("--report") + 1]
+                    if fault == "broken verify":
+                        return "not JSON"
+                    extra = [p for p in directory.iterdir() if p.name != "a.png"]
+                    strict = "--reject-extra" in args
+                    calls.append((strict, len(extra), expected_code))
+                    for key, path in [("modified file", directory / "a.png"), ("report changed", evidence),
+                                      ("recipe changed", recipe), ("original changed", original),
+                                      ("sheet changed", cwd / "strict sheet.png")]:
+                        if fault == key:
+                            path.write_bytes(b"changed")
+                    if extra and fault == "extra changed":
+                        extra[0].write_bytes(b"changed")
+                    if fault == "restore failed" and len(calls) == 4:
+                        raise RuntimeError("not restored")
+                    bad = bool(strict and extra)
+                    if fault == "ignored":
+                        bad = False
+                    if fault == "default strict" and extra:
+                        bad = True
+                    counts = dict(matched=1, mismatched=0, missing=0, unreadable=0,
+                                  unsafe_path=0, no_basis=0, not_written=0)
+                    if fault == "listed mismatch":
+                        counts["mismatched"] = 1
+                    doc = dict(all_matched=not bad, total_items=1, counts=counts,
+                               items=[dict(output_relative_path="a.png", actual_sha256=digest,
+                                           expected_sha256=digest, status="match")])
+                    if strict and not (fault == "ignored" and extra):
+                        issues = [dict(relative_path="wrong" if fault == "wrong path issue" else p.name,
+                                       status="extra_file") for p in extra]
+                        doc["directory_check"] = dict(extra_files=2 if fault == "wrong count" else len(extra),
+                                                      unchecked=int(fault == "extra unchecked"), issues=issues)
+                        if fault == "invalid directory counts":
+                            doc["directory_check"]["extra_files"] = bool(extra)
+                    return json.dumps(doc)
+
+                with patch.object(smoke, "reference"), patch.object(smoke, "install", install), \
+                        patch.object(smoke, "check_cli", doctor), patch.object(smoke, "run", run), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    def exercise():
+                        smoke.strict_upgrade(work, dest, "v0.6.1", None, ("v0.6.1", "a" * 40),
+                                             protected, {"a.png": digest})
+                    if fault == "none":
+                        exercise()
+                        self.assertEqual(calls, [(True, 0, 0), (False, 1, 0), (True, 1, 1), (True, 0, 0)])
+                    else:
+                        with self.assertRaises((RuntimeError, ValueError)):
+                            exercise()
+                    expected = [("v0.6.0", dest)]
+                    if fault != "bad report":
+                        expected.append((None, dest))
+                    self.assertEqual(installs, expected)
+                    self.assertNotIn("PASS public", out.getvalue())
+                    self.assertFalse(list(work.rglob("smoke-unlisted.txt")))
 
 
 class RestrictedLogChecks(unittest.TestCase):

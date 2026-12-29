@@ -582,11 +582,12 @@ async fn run() -> anyhow::Result<()> {
 
 // Command spellings are shared between the machine and terminal diagnostics.
 // The integration test checks each capability against the installed parser.
-const CAPABILITIES: [&str; 4] = [
+const CAPABILITIES: &[&str] = &[
     "batch --include-delivery",
     "batch --issues-only",
     "verify-delivery",
     "verify-delivery --issues-only",
+    "verify-delivery --reject-extra",
 ];
 const BUILD_COMMIT: &str = env!("PIXELPATCH_BUILD_COMMIT");
 

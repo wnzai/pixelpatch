@@ -3,6 +3,15 @@ use std::process::Command;
 
 use serde_json::Value;
 
+fn supports(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter_map(|line| {
+            let (label, value) = line.split_once(':')?;
+            (label.trim() == "Supports").then(|| value.trim())
+        })
+        .collect()
+}
+
 fn run(root: &Path, args: &[&str]) -> String {
     // The installed binary must work offline with neither Git nor a checkout.
     let bin = Path::new(env!("CARGO_BIN_EXE_pixelpatch"));
@@ -65,19 +74,21 @@ fn diagnostics_describe_the_same_binary_without_changing_installer_version() {
             human.contains(commit) && human.contains("source reference only"),
             "{human}"
         );
-        let capabilities = json["capabilities"].as_array().unwrap();
-        for command in [
+        let expected_commands = [
             "batch --include-delivery",
             "batch --issues-only",
             "verify-delivery",
             "verify-delivery --issues-only",
-        ] {
-            assert!(capabilities.iter().any(|entry| entry == command), "{json}");
-            assert!(human.contains(command), "{human}");
+            "verify-delivery --reject-extra",
+        ];
+        assert_eq!(json["capabilities"], serde_json::json!(expected_commands));
+        assert_eq!(supports(&human), expected_commands);
+        for command in expected_commands {
             let mut parts = command.split_whitespace();
             let help = run(root, &[parts.next().unwrap(), "--help"]);
             if let Some(flag) = parts.next() {
-                assert!(help.contains(flag), "{help}");
+                // A usage example can still mention an option removed from Clap.
+                assert!(help.lines().any(|line| line.trim() == flag), "{help}");
             }
         }
         let identity = (
@@ -232,6 +243,7 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
     let conflict = doctor(&[&old, &new]);
     assert_eq!(conflict["path_first_executable"], shadow.to_str().unwrap());
     assert_eq!(conflict["path_same_file"], false);
+    assert_eq!(conflict["capabilities"], doctor(&[&new])["capabilities"]);
     assert!(
         conflict["path_warning"]
             .as_str()
@@ -245,11 +257,9 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
         .arg("doctor")
         .output()
         .unwrap();
-    assert!(
-        String::from_utf8(human.stdout)
-            .unwrap()
-            .contains("PATH conflict")
-    );
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("PATH conflict"));
+    assert_eq!(serde_json::json!(supports(&text)), conflict["capabilities"]);
     assert!(!tmp.path().join("ran").exists());
     let preferred = doctor(&[&new, &old]);
     assert_eq!(preferred["path_same_file"], true);

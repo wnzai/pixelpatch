@@ -1100,6 +1100,38 @@ fn strict_first_line_reports_the_combined_result_in_both_terminal_modes() {
 }
 
 #[test]
+fn advertised_reject_extra_checks_a_real_batch_with_the_same_binary() {
+    let temp = album();
+    let root = temp.path();
+    let output = cli(root, &["version", "--json"], 0);
+    let version: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        version["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry == "verify-delivery --reject-extra")
+    );
+
+    // The batch fixture keeps two source PNGs beside the delivered JPEGs.
+    for folder in ["a", "b"] {
+        fs::remove_file(root.join("received").join(folder).join("photo.png")).unwrap();
+    }
+    let clean = strict_json(root, 0);
+    assert_eq!(clean["directory_check"]["extra_files"], 0);
+    fs::write(root.join("received/extra.txt"), b"unlisted").unwrap();
+    let strict = strict_json(root, 1);
+    assert_eq!(strict["directory_check"]["extra_files"], 1);
+    assert_eq!(
+        strict["directory_check"]["issues"][0]["relative_path"],
+        "extra.txt"
+    );
+    let default = verify(root, 0);
+    assert!(default.get("directory_check").is_none());
+    assert_eq!(default["items"], clean["items"]);
+}
+
+#[test]
 fn reject_extra_scans_all_files_and_preserves_the_original_verification() {
     let dir = album();
     let root = dir.path();

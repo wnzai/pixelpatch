@@ -937,16 +937,17 @@ async function checkEditorTextLoad(browser, url, locale, theme, width) {
   const drafts = page.locator("#savedDrafts button");
   const load = el("loadEditorTextBtn");
   const activate = target => touch ? target.tap() : target.click();
-  const pick = async buffer => {
+  const pick = async (buffer, keyboard = false) => {
     const event = page.waitForEvent("filechooser");
-    if (touch) await load.tap();
-    else await load.press("Enter");
+    if (keyboard) await page.keyboard.press("Enter");
+    else await activate(load);
     const chooser = await event;
+    assert.equal(await chooser.element().getAttribute("id"), "editorTextInput");
     assert.match(await chooser.element().getAttribute("accept"), /\.txt/);
     await chooser.setFiles({name: "原文.txt", mimeType: "text/plain", buffer});
   };
-  const open = async text => {
-    await pick(Buffer.from(text));
+  const open = async (text, keyboard = false) => {
+    await pick(Buffer.from(text), keyboard);
     await page.waitForFunction(value => document.querySelector("#recipeJsonArea").value === value, text);
   };
   const stored = () => page.evaluate(key => sessionStorage.getItem(key), tabDraftKey);
@@ -964,9 +965,15 @@ async function checkEditorTextLoad(browser, url, locale, theme, width) {
     page.on("request", request => { if (request.url().startsWith("http")) requests.push(request.url()); });
     await context.setOffline(true);
     await editor.fill("C");
+    // WebKit uses Option+Tab for button traversal with full keyboard access off.
+    const tab = touch ? "Alt+Tab" : "Tab";
+    for (const id of ["recipeJsonArea", "saveEditorTextBtn", "loadEditorTextBtn"]) {
+      if (id !== "recipeJsonArea") await page.keyboard.press(tab);
+      assert.equal(await page.evaluate(() => document.activeElement.id), id);
+    }
     const values = ["C", "  D 🌿\n未完成\n", '{"E":', "", "  \n\t "];
     for (const [index, value] of values.slice(1).entries()) {
-      await open(value);
+      await open(value, index === 0);
       assert.equal(await drafts.count(), index + 1);
       assert.equal(await stored(), null);
       const download = page.waitForEvent("download");
@@ -6754,7 +6761,7 @@ async function checkRecipeToast(browser, url, binary) {
       const controls = [document.querySelector(trigger), document.activeElement,
         ...document.querySelectorAll(".topbar button, .topbar input, .topbar select"),
         ...document.querySelectorAll("#loadRecipeFileBtn, #saveRecipeFileBtn, #copyJsonBtn, " +
-          "#applyJsonBtn, .recipe-id summary, #saveRecipeIdBtn")];
+          "#loadEditorTextBtn, #applyJsonBtn, .recipe-id summary, #saveRecipeIdBtn")];
       return {
         visible: box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= innerWidth &&
           box.top >= 0 && box.bottom <= innerHeight,
@@ -6871,10 +6878,23 @@ async function checkRecipeToast(browser, url, binary) {
     const pending = page.waitForEvent("download", {timeout: 10000});
     await page.press("#saveRecipeIdBtn", "Enter");
     const saved = await pending;
-    // WebKit skips buttons when full keyboard access is disabled.
-    for (let i = 0; i < 4; i++) {
+    // The ID disclosure is open, the draft differs, and no recovery is pending.
+    // WebKit can skip buttons when full keyboard access is disabled.
+    const active = () => page.evaluate(() => document.activeElement.matches(".recipe-id summary")
+      ? "recipe ID summary" : document.activeElement.id || document.activeElement.tagName);
+    const pathBack = [await active()];
+    const expected = ["saveRecipeIdBtn", "recipe ID summary", "applyJsonBtn", "loadEditorTextBtn",
+      "saveEditorTextBtn", "recipeJsonArea"];
+    while (pathBack.length < expected.length) {
       await page.keyboard.press("Shift+Tab");
-      if (await editor.evaluate(el => el === document.activeElement)) break;
+      pathBack.push(await active());
+      if (pathBack.at(-1) === "recipeJsonArea") break;
+    }
+    console.log("Recipe Shift+Tab", pathBack.join(" → "));
+    if (browser.browserType().name() === "webkit" && !pathBack.includes("applyJsonBtn")) {
+      assert.deepEqual(pathBack, ["saveRecipeIdBtn", "recipe ID summary", "recipeJsonArea"]);
+    } else {
+      assert.deepEqual(pathBack, expected);
     }
     assert.ok(await editor.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Control+End");

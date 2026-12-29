@@ -57,23 +57,63 @@ try {
     $Dest = Join-Path $InstallDir "pixelpatch.exe"
     Copy-Item -Path $Exe.FullName -Destination $Dest -Force
 
-    if (-not $NoModifyPath) {
+    # A relative InstallDir can inherit a separator from its parent directory.
+    $Installed = Get-Item -LiteralPath $Dest
+    $AbsoluteDir = $Installed.DirectoryName
+    $HasPathSeparator = $AbsoluteDir.Contains(";")
+    if (-not $NoModifyPath -and -not $HasPathSeparator) {
         $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if (-not $UserPath) { $UserPath = "" }
-        $Entries = $UserPath -split ";" | Where-Object { $_ -ne "" }
-        if ($Entries -notcontains $InstallDir) {
-            $NewPath = ($Entries + $InstallDir) -join ";"
+        $Entries = $UserPath -split ";"
+        if ($Entries -notcontains $AbsoluteDir) {
+            $NewPath = if ($UserPath -and -not $UserPath.EndsWith(";")) { "$UserPath;$AbsoluteDir" } else { "$UserPath$AbsoluteDir" }
             [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
-            Write-Host "Added $InstallDir to your User PATH (open a new terminal to use 'pixelpatch')."
+            Write-Host "Added $AbsoluteDir to your User PATH (open a new terminal to load the change)."
         }
     }
 
-    Write-Host "Installed to $Dest"
-    & $Dest --version
+    Write-Host "Installed to $($Installed.FullName)"
+    & $Installed.FullName --version
     Write-Host ""
-    Write-Host "Next steps:"
-    Write-Host "  pixelpatch doctor"
-    Write-Host "  pixelpatch serve --port 7860"
+    # Inspect PowerShell's actual choice without running a competing command.
+    $Current = Get-Command pixelpatch -ErrorAction SilentlyContinue
+    # Normalize both sides: a runner or terminal may use an 8.3 path such as RUNNER~1.
+    $Resolved = if ($Current -and $Current.CommandType -eq "Application") {
+        Get-Item -LiteralPath $Current.Path -ErrorAction SilentlyContinue
+    }
+    if (-not $HasPathSeparator -and $Resolved -and $Resolved.FullName -ieq $Installed.FullName) {
+        Write-Host "Current session: pixelpatch resolves to the installed executable."
+        Write-Host "Next steps:"
+        Write-Host "  pixelpatch doctor"
+        Write-Host "  pixelpatch serve --port 7860"
+    } else {
+        if ($Current) {
+            $Selected = if ($Current.CommandType -eq "Application") { $Current.Path } else { $Current.CommandType }
+            Write-Host "Current session: another command takes precedence: $Selected"
+        } else {
+            Write-Host "Current session: pixelpatch was not found on PATH."
+        }
+        # Escape apostrophes for literal, copyable PowerShell arguments.
+        $QuotedExe = $Installed.FullName.Replace("'", "''")
+        $QuotedDir = $AbsoluteDir.Replace("'", "''")
+        Write-Host "Use the installed executable directly:"
+        Write-Host "  & '$QuotedExe' --version"
+        Write-Host "  & '$QuotedExe' doctor"
+        Write-Host "  & '$QuotedExe' serve --port 7860"
+        Write-Host ""
+        if ($HasPathSeparator) {
+            Write-Host "Skipped User PATH: a directory containing ';' cannot be one PATH entry. Use the full path above."
+        } else {
+            Write-Host "To put this directory first for this session only, then check command precedence:"
+            Write-Host "  `$env:Path = '$QuotedDir;' + `$env:Path"
+            Write-Host "  Get-Command pixelpatch -All"
+        }
+        if ($NoModifyPath) {
+            Write-Host "User PATH was not changed (-NoModifyPath)."
+        } elseif (-not $HasPathSeparator) {
+            Write-Host "In a new terminal, check Get-Command pixelpatch. Earlier PATH entries can still take precedence."
+        }
+    }
 } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }

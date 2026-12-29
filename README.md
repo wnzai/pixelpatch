@@ -103,6 +103,20 @@ command -v pixelpatch
 pixelpatch --version
 ```
 
+On **Windows (PowerShell)**, the installer appends a missing directory to User PATH unless you pass `-NoModifyPath`. For a relative `-InstallDir` such as `.\regular`, it records the absolute directory so the command works from other folders. Existing entries retain their order, including any old relative entries. It checks the installer session. A new terminal can pick up the change, but an earlier copy, alias or function can still take precedence. Check with `Get-Command pixelpatch -All`. To use the default installation directly and optionally put its directory first for this session only:
+
+```powershell
+$bin = Join-Path $env:LOCALAPPDATA 'Programs\PixelPatch\bin'
+& "$bin\pixelpatch.exe" --version
+& "$bin\pixelpatch.exe" doctor
+$env:Path = "$bin;$env:Path"
+Get-Command pixelpatch
+```
+
+For a custom `-InstallDir`, use the full-path commands printed by the installer. If an alias or function wins, keep using the full path. Changing PATH only affects executable lookup.
+
+If the absolute installation directory contains a semicolon (`;`), Windows would split it into multiple PATH entries. The installer still installs the executable, skips the User PATH update and prints quoted commands to run it directly. Use those commands even in a new terminal, or choose a directory without a semicolon to use PATH.
+
 ### 2. Run a full local pipeline in 30 seconds
 
 ```sh

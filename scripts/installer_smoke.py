@@ -263,12 +263,219 @@ def linux_resume(work, destination, env):
     check_cli(latest, latest_bin, env, work)
 
 
-def windows_defaults(work, originals, baseline, old, new):
-    """Exercise persistent user PATH only on a disposable hosted runner."""
+def require_hosted_windows():
     require(os.environ.get("GITHUB_ACTIONS") == "true"
             and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
             and os.environ.get("RUNNER_OS") == "Windows"
             and os.environ.get("RUNNER_ARCH") == "X64", "Requires a hosted Windows x64 runner")
+
+
+def check_semicolon_examples(shell, env, work, binary, log):
+    """Run only the three exact, validated examples in a disposable runner."""
+    quoted = "& '" + str(binary.resolve()).replace("'", "''") + "'"
+    examples = [line.strip() for line in log.splitlines() if line.startswith("  & ")]
+    require(examples == [quoted + " --version", quoted + " doctor", quoted + " serve --port 7860"],
+            f"Missing or invalid direct invocation: {examples}")
+    # Keep the native server in our job so cleanup affects only this process tree.
+    output = run(shell + ["-Command", """
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+""" + "\n".join(examples[:2]) + """
+if ($LASTEXITCODE -ne 0) { throw 'Direct doctor failed' }
+$job = Start-Job -ScriptBlock { """ + examples[2] + """ }
+try {
+    $url = 'http://127.0.0.1:7860'
+    $until = [DateTime]::UtcNow.AddSeconds(15)
+    while (-not ((Receive-Job $job -Keep) -like "*$url*")) {
+        if ($job.State -in 'Failed','Stopped','Completed' -or [DateTime]::UtcNow -gt $until) { throw 'Server failed to start' }
+        Start-Sleep -Milliseconds 100
+    }
+    $sample = Invoke-WebRequest -UseBasicParsing -Uri "$url/api/sample" -TimeoutSec 5
+    if ($sample.StatusCode -ne 200 -or $sample.RawContentLength -le 0) { throw 'Missing sample' }
+    Write-Output "Serve OK $url"
+} finally {
+    Stop-Job $job
+    Remove-Job $job
+}
+"""], env, work)
+    require(f"pixelpatch {RESUME_RELEASE[1:]}" in output and "Serve OK" in output,
+            f"Direct commands failed: {output}")
+
+
+def check_relative_install(shell, work, probe, installer, release):
+    """Only called after the hosted Windows guard. Restore the disposable user's PATH."""
+    env = os.environ.copy()
+    env["PSMODULEPATH"] = str(Path(shell[0]).parent / "Modules")
+    parent = work / "relative install"
+    elsewhere = work / "elsewhere"
+    parent.mkdir(exist_ok=True)
+    elsewhere.mkdir(exist_ok=True)
+    binary = parent / "regular" / EXE
+    original = run(shell + ["-Command", "[Environment]::GetEnvironmentVariable('Path','User') | ConvertTo-Json"], env, work)
+    env["PP_ORIGINAL"] = json.loads(original) or ""
+    env["PP_TARGET"] = str(parent.resolve() / "regular" / EXE)
+    try:
+        # Include historical relative entries and an empty entry.
+        run(shell + ["-Command", r"""
+            [Environment]::SetEnvironmentVariable('Path', '.\legacy;;.\prior', 'User')
+        """], env, work)
+        for case in ("relative-explicit", "relative-default"):
+            log = run(shell + ["-File", str(probe), installer, r".\regular", str(release[0]),
+                               RESUME_RELEASE, case], env, parent)
+            require(f"Installed to {binary.resolve()}" in log, log)
+            if case == "relative-explicit":
+                require("User PATH was not changed" in log, log)
+                continue
+            require(log.count("Added ") == 1 and f"Added {binary.resolve().parent} to" in log, log)
+            path = run(shell + ["-Command", """
+                ([Environment]::GetEnvironmentVariable('Path','Machine') + ';' +
+                    [Environment]::GetEnvironmentVariable('Path','User')) | ConvertTo-Json
+            """], env, work)
+            terminal = {**env, "PATH": json.loads(path)}
+            result = run(shell + ["-Command", """
+                $ErrorActionPreference = 'Stop'
+                # Native doctor output includes a Unicode dash. Decode and relay it as UTF-8.
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                if ((Get-Command pixelpatch).Source -ine $env:PP_TARGET) { throw 'Wrong target' }
+                pixelpatch --version
+                if ($LASTEXITCODE) { throw 'Version failed' }
+                pixelpatch doctor
+                if ($LASTEXITCODE) { throw 'Doctor failed' }
+            """], terminal, elsewhere)
+            require(f"pixelpatch {RESUME_RELEASE[1:]}" in result
+                    and f"PixelPatch doctor — {RESUME_RELEASE}" in result
+                    and sha(binary.read_bytes()) == release[2], result)
+            print(f"{shell[0]} fresh elsewhere, absolute PATH once: {result.strip()}")
+    finally:
+        run(shell + ["-Command", """
+            [Environment]::SetEnvironmentVariable('Path', $env:PP_ORIGINAL, 'User')
+            if ([Environment]::GetEnvironmentVariable('Path','User') -cne $env:PP_ORIGINAL) {
+                throw 'User PATH restoration failed'
+            }
+        """], env, work)
+
+
+def windows_resolution(work, originals, baseline, earlier, release):
+    """Isolate command precedence in child processes and check every PATH scope."""
+    installer = str(ROOT / "install.ps1")
+    target = work / "Pat's new bin $tools & files"
+    binary = target / EXE
+    old = earlier / EXE
+    old_hash = sha(old.read_bytes())
+    probe = work / "resolution.ps1"
+    # Use the same public ZIP and sidecar, already checked against checksums.txt,
+    # for each shell. The unmocked upgrade and default tests still use HTTPS.
+    probe.write_text("""param($Installer, $Destination, $Archive, $Tag, $Case)
+$ErrorActionPreference = 'Stop'
+# Windows PowerShell 5.1 cannot render Expand-Archive progress in a redirected console.
+$ProgressPreference = 'SilentlyContinue'
+$process = $env:Path
+$user = [Environment]::GetEnvironmentVariable('Path', 'User')
+$machine = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+function Invoke-WebRequest($Uri, $OutFile) {
+    $source = if ($Uri.EndsWith('.sha256')) { "$Archive.sha256" } else { $Archive }
+    Copy-Item -LiteralPath $source -Destination $OutFile
+}
+if ($Case -eq 'function') {
+    function pixelpatch { throw 'Installer ran an unrelated command' }
+}
+if ($Case -in 'semicolon-default', 'relative-default') {
+    & $Installer -InstallDir $Destination -Version $Tag
+} else {
+    & $Installer -InstallDir $Destination -Version $Tag -NoModifyPath
+}
+if ($Case -eq 'relative-default') {
+    $dir = (Get-Item -LiteralPath $Destination).FullName
+    $expected = "$user;$dir"
+    if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $expected) { throw 'Wrong persisted directory' }
+    & $Installer -InstallDir $dir -Version $Tag
+    & $Installer -InstallDir $Destination -Version $Tag
+    $user = $expected
+}
+if ($env:Path -cne $process -or $user -cne [Environment]::GetEnvironmentVariable('Path', 'User') -or
+    $machine -cne [Environment]::GetEnvironmentVariable('Path', 'Machine')) { throw 'PATH changed' }
+$command = Get-Command pixelpatch -ErrorAction SilentlyContinue
+if ($command) { Write-Output "Lookup: $($command.Source)" } else { Write-Output 'Lookup: missing' }
+""")
+    system = str(Path(os.environ["SystemRoot"]) / "System32")
+    cases = [("shadowed", [earlier, target], old), ("first", [target, earlier], binary),
+             ("absent", [], None), ("function", [target], None)]
+    # Only the disposable hosted runner may exercise the unflagged installer.
+    if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+        require_hosted_windows()
+        cases.extend([("semicolon-default", [], None), ("semicolon-explicit", [earlier], old)])
+    exe = "& '" + str(binary.resolve()).replace("'", "''") + "'"
+    prepend = "$env:Path = '" + str(target.resolve()).replace("'", "''") + ";' + $env:Path"
+    for host in ("pwsh", "powershell.exe"):
+        shell = [shutil.which(host), "-NoProfile", "-NonInteractive"]
+        if os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
+            check_relative_install(shell, work, probe, installer, release)
+        for label, entries, expected in cases:
+            env = os.environ.copy()
+            # A runner launched under pwsh can leave Windows PowerShell 5.1
+            # looking in the wrong module directory for Get-FileHash.
+            env["PSMODULEPATH"] = str(Path(shell[0]).parent / "Modules")
+            env["PATH"] = os.pathsep.join(map(str, [*entries, system]))
+            folder, cwd = target, work
+            if label.startswith("semicolon-"):
+                # The relative case has no separator in the argument itself.
+                folder = work / "Pat's tools; $tools & files" / "bin"
+                folder.parent.mkdir(exist_ok=True)
+                if label == "semicolon-default":
+                    cwd = folder.parent
+            argument = ".\\bin" if cwd != work else str(folder)
+            log = run(shell + ["-File", str(probe), installer, argument, str(release[0]),
+                               RESUME_RELEASE, label], env, cwd)
+            print(f"Isolated Windows PATH {host} {label}:\n{log.strip()}")
+            require(sha((folder / EXE).read_bytes()) == release[2] and sha(old.read_bytes()) == old_hash,
+                    "The target or earlier copy changed unexpectedly")
+            if label != "function":
+                lookup = next(line[8:] for line in log.splitlines() if line.startswith("Lookup: "))
+                require(lookup == "missing" if not expected else expected.samefile(lookup),
+                        f"Unexpected resolution: {log}")
+            if label.startswith("semicolon-"):
+                require("Skipped User PATH" in log and "cannot be one PATH entry" in log
+                        and ("-NoModifyPath" in log) == (label == "semicolon-explicit"),
+                        f"Missing reason for skipping PATH: {label}")
+                for wrong in ("Added ", "new terminal", "$env:Path =", "put this directory first",
+                              "  pixelpatch doctor", "  pixelpatch serve"):
+                    require(wrong not in log, f"Unsafe guidance for {label}: {wrong}")
+                check_semicolon_examples(shell, env, work, folder / EXE, log)
+                print(f"{host} {label}: all PATH scopes unchanged, direct version, doctor and serve OK")
+                continue
+            if expected == binary:
+                require("resolves to the installed executable" in log and "  pixelpatch doctor" in log
+                        and "  pixelpatch serve --port 7860" in log and prepend not in log,
+                        "A matching executable must not trigger a PATH repair")
+                continue
+            require("  pixelpatch doctor" not in log and "  pixelpatch serve" not in log,
+                    "Bare next steps select a different command or no command")
+            reason = "not found on PATH" if label == "absent" else "another command takes precedence"
+            require(reason in log and "User PATH was not changed" in log, f"Wrong diagnosis: {label}")
+            if label == "shadowed":
+                require(str(old) in log, "Missing the actual command path")
+            for command in [exe + " --version", exe + " doctor", exe + " serve --port 7860", prepend]:
+                require("  " + command in log.splitlines(), f"Missing literal example: {command}")
+            # Exercise the validated snippets without starting a long-lived server.
+            output = run(shell + ["-Command", f"""
+$ErrorActionPreference = 'Stop'
+{exe} --version
+{exe} doctor
+{exe} serve --help
+{prepend}
+(Get-Command pixelpatch).Source
+"""], env, work)
+            require(f"pixelpatch {RESUME_RELEASE[1:]}" in output and "--port" in output
+                    and binary.samefile(output.strip().splitlines()[-1]), f"Invalid PowerShell guidance: {output}")
+            print(f"{host} {label}: quoted version, doctor, serve help and temporary PATH OK")
+    fixed = {**env, "PATH": str(target) + os.pathsep + system}
+    check_cli(RESUME_RELEASE, target, fixed, work)
+    require(process_images(work, fixed, "resolved", originals) == baseline, "Saved recipe mismatch")
+
+
+def windows_defaults(work, originals, baseline, old, new):
+    """Exercise persistent user PATH only on a disposable hosted runner."""
+    require_hosted_windows()
     destination = Path(os.environ["LOCALAPPDATA"]) / "Programs" / "PixelPatch" / "bin"
     binary = destination / EXE
     installer = str(ROOT / "install.ps1")
@@ -291,7 +498,7 @@ def windows_defaults(work, originals, baseline, old, new):
     def verify(tag, expected):
         current = paths()
         require(current["machine"] == before["machine"], "Machine PATH changed")
-        require(current["user"].split(";") == entries + [str(destination)],
+        require([item for item in current["user"].split(";") if item] == entries + [str(destination)],
                 "User PATH did not preserve its entries and append the default directory once")
         terminal = env.copy()
         terminal["PATH"] = os.pathsep.join([current["machine"], current["user"]])
@@ -403,9 +610,24 @@ def smoke(work):
     require((work / "saved.json").read_bytes() == recipe, "Saved recipe changed")
     if not WINDOWS:
         linux_resume(work, upgrade, env)
+    if WINDOWS:
+        windows_resolution(work, originals, baseline, fresh, reference(RESUME_RELEASE, work))
     if WINDOWS and os.environ.get("PIXELPATCH_TEST_HOSTED_DEFAULTS") == "true":
         windows_defaults(work, originals, baseline, old, new)
         require((work / "saved.json").read_bytes() == recipe, "Default retry changed the saved recipe")
+
+
+def report_restricted_log(log, code):
+    log.seek(0)
+    message = log.read().decode("utf-8", errors="backslashreplace")
+    # A redirected Windows runner may expose only cp1252 to the parent.
+    try:
+        print(message, flush=True)
+    except UnicodeEncodeError:
+        print(message.encode(sys.stdout.encoding, "backslashreplace").decode(sys.stdout.encoding), flush=True)
+    if code:
+        print(f"Restricted smoke test exited with {code}", file=sys.stderr)
+        raise SystemExit(code)
 
 
 def restricted_windows_smoke():
@@ -489,9 +711,7 @@ def restricted_windows_smoke():
         code = w.DWORD()
         if not kernel.GetExitCodeProcess(handle, c.byref(code)):
             raise c.WinError(c.get_last_error())
-        log.seek(0)
-        print(log.read().decode("utf-8", errors="replace"))
-        require(code.value == 0, f"Restricted smoke test exited with {code.value}")
+        report_restricted_log(log, code.value)
     finally:
         if medium:
             kernel.LocalFree(medium)
@@ -505,6 +725,9 @@ def restricted_windows_smoke():
 
 
 def main():
+    if WINDOWS:
+        for stream in (sys.stdout, sys.stderr):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     if WINDOWS and sys.argv[1:] != ["--restricted"]:
         restricted_windows_smoke()
         return

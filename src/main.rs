@@ -2164,6 +2164,15 @@ fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
 }
 
 fn cmd_sample(output: PathBuf, width: u32, height: u32, overwrite: bool) -> anyhow::Result<()> {
+    if output
+        .extension()
+        .is_some_and(|extension| !extension.eq_ignore_ascii_case("png"))
+    {
+        bail!(
+            "sample output path {} has a non-PNG extension; choose an unused .png path",
+            display_path(&output)
+        );
+    }
     OutputPlan::default().output(&output, "sample", overwrite)?;
     let bytes = generate_sample_png_bytes(width, height)?;
     if let Some(parent) = output.parent()

@@ -1240,6 +1240,46 @@ fn explicit_overwrite_and_resume_keep_their_intended_scope() {
 }
 
 #[test]
+fn sample_rejects_non_png_suffix_before_generation_and_recovers_on_png_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let occupied = root.join("album150.LMTw/real.jpg");
+    fs::create_dir_all(occupied.parent().unwrap()).unwrap();
+    fs::write(&occupied, b"keep this JPEG named file").unwrap();
+    let before = snapshot(root);
+
+    let rejected = run(root, "sample -o album150.LMTw/check.log --overwrite");
+    let stderr = String::from_utf8_lossy(&rejected.stderr);
+    assert!(!rejected.status.success());
+    assert!(stderr.contains("album150.LMTw/check.log"), "{stderr}");
+    assert!(stderr.contains("choose an unused .png path"), "{stderr}");
+    assert_eq!(
+        stderr.matches("album150.LMTw/check.log").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(snapshot(root), before);
+
+    succeed(
+        root,
+        "sample -o album150.LMTw/recovered.PNG --width 32 --height 24",
+    );
+    assert!(root.join("album150.LMTw/recovered.PNG").is_file());
+    succeed(root, "sample -o legacy-sample --width 16 --height 16");
+    assert!(root.join("legacy-sample").is_file());
+    assert_eq!(fs::read(&occupied).unwrap(), b"keep this JPEG named file");
+}
+
+#[test]
+fn sample_png_extension_check_preserves_existing_conflict_protection() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let before = fs::read(root.join("src/a.png")).unwrap();
+    reject(root, "sample -o src/a.png", &["src/a.png", "--overwrite"]);
+    assert_eq!(fs::read(root.join("src/a.png")).unwrap(), before);
+}
+
+#[test]
 fn new_names_use_the_destination_filesystems_equivalence() {
     let tmp = fixture();
     let root = tmp.path();

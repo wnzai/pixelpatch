@@ -122,17 +122,10 @@ pub struct OutputPlan {
     root: Option<PathBuf>,
     inputs: HashMap<PathBuf, PathBuf>,
     outputs: HashMap<PathBuf, PathBuf>,
-    // The input whose image job reserved each output key.
-    image_inputs: HashMap<PathBuf, PathBuf>,
-    // Planned image output for each image input, as spelled by the caller.
-    // A recipe or other non-image input never appears here.
-    image_jobs: HashMap<PathBuf, PathBuf>,
     // Inputs read as a recipe, keyed like `inputs`, with the `-r` spelling.
     recipes: HashMap<PathBuf, PathBuf>,
     // A recipe the image scan also listed: (scanned spelling, `-r` spelling).
     scanned_recipe: Option<(PathBuf, PathBuf)>,
-    // Every planned output shared by several scanned inputs, in scan order.
-    shared_outputs: Vec<(PathBuf, Vec<PathBuf>)>,
     directories: HashMap<PathBuf, PathBuf>,
     checked_overwrites: HashSet<PathBuf>,
     batch_destinations: HashSet<PathBuf>,
@@ -140,8 +133,69 @@ pub struct OutputPlan {
     writes: Vec<PathBuf>,
 }
 
+/// A batch scan and its planned outputs, borrowed from the caller so the plan
+/// keeps no second copy of either list. Only collision wording reads it.
+#[derive(Clone, Copy)]
+pub(crate) struct ImageJobs<'a> {
+    pub(crate) inputs: &'a [PathBuf],
+    pub(crate) outputs: &'a [PathBuf],
+    pub(crate) output_dir: &'a Path,
+}
+
+impl<'a> ImageJobs<'a> {
+    // The input of the earlier job that reserved `output`. Jobs reserve in
+    // scan order and stop at the first conflict, so every job before
+    // `before` holds its reservation and the first matching spelling won.
+    fn reserved_by(&self, output: &Path, before: usize) -> Option<&'a Path> {
+        let inputs = self.inputs;
+        self.outputs[..before]
+            .iter()
+            .position(|planned| planned == output)
+            .map(|index| inputs[index].as_path())
+    }
+
+    // True only when `other` is an image input whose own job writes the same
+    // file, as when converting `a.jpg` in place next to `a.png`.
+    fn maps_here(&self, other: &Path, key_here: &Path) -> bool {
+        self.inputs
+            .iter()
+            .position(|input| input == other)
+            .and_then(|index| fs::canonicalize(&self.outputs[index]).ok())
+            .is_some_and(|planned| key(&planned) == key_here)
+    }
+
+    // Group planned outputs by name only, without filesystem queries, so a
+    // conflict can name every input sharing an output, not just one pair.
+    // Built on the error path from the whole scan, in scan order.
+    fn shared_outputs(&self) -> Vec<(&'a Path, Vec<&'a Path>)> {
+        let mut groups: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+        for (index, output) in self.outputs.iter().enumerate() {
+            let rel = output.strip_prefix(self.output_dir).unwrap_or(output);
+            groups.entry(key(rel)).or_default().push(index);
+        }
+        let mut shared: Vec<_> = groups
+            .into_values()
+            .filter(|members| members.len() > 1)
+            .collect();
+        shared.sort();
+        let (inputs, outputs) = (self.inputs, self.outputs);
+        shared
+            .into_iter()
+            .map(|members| {
+                let images = members.iter().map(|&i| inputs[i].as_path()).collect();
+                (outputs[members[0]].as_path(), images)
+            })
+            .collect()
+    }
+}
+
 enum Destination<'a> {
-    Image { input: &'a Path, resume: bool },
+    Image {
+        input: &'a Path,
+        resume: bool,
+        // The batch job being reserved, by index into the scan.
+        job: Option<(ImageJobs<'a>, usize)>,
+    },
     Output,
     BatchAuxiliary,
 }
@@ -184,31 +238,30 @@ impl OutputPlan {
         Ok(())
     }
 
-    /// Record that `input` is an image whose job will write `output`, before
-    /// any reservation. Only affects which diagnostic a conflict reports.
-    pub(crate) fn image_job(&mut self, input: &Path, output: &Path) {
-        self.image_jobs.insert(input.to_owned(), output.to_owned());
-    }
-
-    /// Planned outputs that several scanned inputs share, computed by the
-    /// caller from the whole scan. Only used to word a conflict.
-    pub(crate) fn shared_outputs(&mut self, shared: Vec<(PathBuf, Vec<PathBuf>)>) {
-        self.shared_outputs = shared;
-    }
-
-    // True only when `other` is an image input whose own job writes the same
-    // file, as when converting `a.jpg` in place next to `a.png`.
-    fn maps_here(&self, other: &Path, key_here: &Path) -> bool {
-        self.image_jobs
-            .get(other)
-            .and_then(|planned| fs::canonicalize(planned).ok())
-            .is_some_and(|planned| key(&planned) == key_here)
+    /// Reserve every batch image output in scan order. `jobs` stays borrowed
+    /// only for this call and only words a conflict.
+    pub(crate) fn images(&mut self, jobs: ImageJobs<'_>, overwrite: bool) -> Result<()> {
+        assert_eq!(jobs.inputs.len(), jobs.outputs.len());
+        for (index, (input, output)) in jobs.inputs.iter().zip(jobs.outputs).enumerate() {
+            self.reserve(
+                output,
+                "image",
+                overwrite,
+                Destination::Image {
+                    input,
+                    resume: true,
+                    job: Some((jobs, index)),
+                },
+            )?;
+        }
+        Ok(())
     }
 
     // Word an image collision from the whole scan. When the scan also listed
     // the recipe, a single pair can hide the other half of the fix.
     fn duplicate_image(
         &self,
+        jobs: &ImageJobs<'_>,
         first: &Path,
         second: &Path,
         earlier: &Path,
@@ -219,17 +272,17 @@ impl OutputPlan {
         };
         let mut recipe_output = None;
         let mut pairs = Vec::new();
-        for (output, inputs) in &self.shared_outputs {
+        for (output, inputs) in jobs.shared_outputs() {
             let images: Vec<&Path> = inputs
                 .iter()
+                .copied()
                 .filter(|input| *input != scanned)
-                .map(PathBuf::as_path)
                 .collect();
             if images.len() < inputs.len() {
-                recipe_output = Some((output.as_path(), images.clone()));
+                recipe_output = Some((output, images.clone()));
             }
             if images.len() > 1 {
-                pairs.push((output.as_path(), images));
+                pairs.push((output, images));
             }
         }
         // The planned groups mirror the reservations. Keep the actual pair
@@ -253,7 +306,11 @@ impl OutputPlan {
             path,
             "image",
             overwrite,
-            Destination::Image { input, resume },
+            Destination::Image {
+                input,
+                resume,
+                job: None,
+            },
         )?;
         Ok(())
     }
@@ -340,9 +397,9 @@ impl OutputPlan {
         overwrite: bool,
         kind: Destination<'_>,
     ) -> Result<bool> {
-        let (input, resume) = match kind {
-            Destination::Image { input, resume } => (Some(input), resume),
-            Destination::Output | Destination::BatchAuxiliary => (None, false),
+        let (input, resume, job) = match kind {
+            Destination::Image { input, resume, job } => (Some(input), resume, job),
+            Destination::Output | Destination::BatchAuxiliary => (None, false, None),
         };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
         if !path
@@ -420,9 +477,10 @@ impl OutputPlan {
         let key = key(&resolved);
         if let Some(other) = self.outputs.get(&key) {
             if let Some(input) = input
-                && let Some(first) = self.image_inputs.get(&key)
+                && let Some((jobs, index)) = &job
+                && let Some(first) = jobs.reserved_by(other, *index)
             {
-                return Err(self.duplicate_image(first, input, other, path));
+                return Err(self.duplicate_image(jobs, first, input, other, path));
             }
             return Err(duplicate(path, other, label));
         }
@@ -456,9 +514,10 @@ impl OutputPlan {
                 // Another input already owns this name and also maps to it.
                 if let Some(input) = input
                     && input != other
-                    && self.maps_here(other, &key)
+                    && let Some((jobs, _)) = &job
+                    && jobs.maps_here(other, &key)
                 {
-                    return Err(self.duplicate_image(other, input, other, path));
+                    return Err(self.duplicate_image(jobs, other, input, other, path));
                 }
                 if let Some(input) = input
                     && self.recipes.contains_key(&key)
@@ -485,9 +544,6 @@ impl OutputPlan {
         }
         if overwrite || meta.is_none() {
             self.writes.push(path.to_owned());
-        }
-        if let Some(input) = input {
-            self.image_inputs.insert(key.clone(), input.to_owned());
         }
         self.outputs.insert(key, path.to_owned());
         Ok(meta.is_some())
@@ -1263,6 +1319,86 @@ mod tests {
         tx.commit().unwrap();
         assert_eq!(fs::read(&output).unwrap(), b"updated");
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    // A batch plan borrows the scan instead of keeping per-job copies, so the
+    // wording of a late collision must still come from the whole scan: the
+    // earlier input that holds the name, and every group sharing an output.
+    #[test]
+    fn batch_images_word_late_collisions_from_the_borrowed_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("in");
+        let output = tmp.path().join("out");
+        fs::create_dir(&input).unwrap();
+        fs::create_dir(&output).unwrap();
+        let mut inputs = Vec::new();
+        for i in 0..400 {
+            inputs.push(input.join(format!("photo-{i:03}.png")));
+        }
+        // Three late inputs share one output, and so do two earlier ones.
+        for name in ["late.bmp", "late.jpg", "late.png", "early.jpg", "early.png"] {
+            inputs.push(input.join(name));
+        }
+        for path in &inputs {
+            fs::write(path, b"x").unwrap();
+        }
+        let outputs: Vec<PathBuf> = inputs
+            .iter()
+            .map(|path| output.join(path.file_name().unwrap()).with_extension("png"))
+            .collect();
+        let plan_with = |recipe: Option<&Path>| {
+            let mut plan = OutputPlan::under_root(key(&output.canonicalize().unwrap()));
+            for path in &inputs {
+                plan.input(path).unwrap();
+            }
+            if let Some(recipe) = recipe {
+                plan.recipe(recipe).unwrap();
+            }
+            plan.images(
+                ImageJobs {
+                    inputs: &inputs,
+                    outputs: &outputs,
+                    output_dir: &output,
+                },
+                false,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let show = |path: &Path| diagnostic_path(path);
+        let error = plan_with(None);
+        assert!(
+            error.contains(&format!(
+                "inputs `{}` and `{}` both map",
+                show(&inputs[400]),
+                show(&inputs[401])
+            )),
+            "{error}"
+        );
+        // With the recipe scanned too, every shared group is named at once,
+        // ordered by its first input in the scan.
+        let error = plan_with(Some(&inputs[0]));
+        assert!(
+            error.contains(&format!(
+                "The input scan includes the recipe `{}`",
+                show(&inputs[0])
+            )),
+            "{error}"
+        );
+        assert!(
+            error.contains(&format!(
+                "`{}`, `{}` and `{}` map to `{}`; `{}` and `{}` map to `{}`.",
+                show(&inputs[400]),
+                show(&inputs[401]),
+                show(&inputs[402]),
+                show(&outputs[400]),
+                show(&inputs[403]),
+                show(&inputs[404]),
+                show(&outputs[403]),
+            )),
+            "{error}"
+        );
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
     }
 
     #[cfg(unix)]

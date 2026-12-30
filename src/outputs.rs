@@ -27,7 +27,11 @@ fn file_id(path: &Path) -> Result<FileId> {
 // Match the batch collision policy for names that do not yet exist.
 pub(crate) fn key(path: &Path) -> PathBuf {
     if cfg!(any(target_os = "macos", target_os = "windows")) {
-        let folded = path.to_string_lossy().to_lowercase();
+        let folded = path
+            .to_string_lossy()
+            .to_lowercase()
+            .replace('ς', "σ")
+            .replace('ſ', "s");
         #[cfg(target_os = "macos")]
         let folded = icu_normalizer::DecomposingNormalizer::new_nfd()
             .normalize(&folded)
@@ -208,6 +212,7 @@ enum Destination<'a> {
     Output,
     Recipe,
     Report,
+    AuditReport,
     BatchAuxiliary,
 }
 
@@ -388,6 +393,15 @@ impl OutputPlan {
     }
 
     pub fn report_output(&mut self, path: &Path, label: &str, overwrite: bool) -> Result<bool> {
+        self.reserve(path, label, overwrite, Destination::AuditReport)
+    }
+
+    pub(crate) fn attachment_report_output(
+        &mut self,
+        path: &Path,
+        label: &str,
+        overwrite: bool,
+    ) -> Result<bool> {
         self.reserve(path, label, overwrite, Destination::Report)
     }
 
@@ -405,7 +419,7 @@ impl OutputPlan {
             let Some(path) = path else { continue };
             if overwrite {
                 if flag == "--audit-report" {
-                    self.report_output(path, label, true)?;
+                    self.attachment_report_output(path, label, true)?;
                 } else {
                     self.output(path, label, true)?;
                 }
@@ -491,6 +505,7 @@ impl OutputPlan {
             Destination::Output
             | Destination::Recipe
             | Destination::Report
+            | Destination::AuditReport
             | Destination::BatchAuxiliary => (None, false, None),
         };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
@@ -530,10 +545,6 @@ impl OutputPlan {
         ensure_user_path(&dir)?;
         let destination = dir.join(name);
         let meta = metadata(&destination)?;
-        let report_under_root = self
-            .root
-            .as_ref()
-            .is_some_and(|root| key(&destination).starts_with(key(root)));
         if let Some(meta) = &meta
             && !meta.is_file()
         {
@@ -638,13 +649,19 @@ impl OutputPlan {
             {
                 return Err(conflict(path, other));
             }
-            if matches!(kind, Destination::Recipe | Destination::Report)
-                && (!report_under_root || meta.is_some())
-                && has_image_extension(path)
+            if matches!(
+                kind,
+                Destination::Recipe | Destination::Report | Destination::AuditReport
+            ) && has_image_extension(path)
             {
+                let noun = if matches!(kind, Destination::Recipe) {
+                    "recipe output path"
+                } else {
+                    label
+                };
                 return Err(PixelPatchError::BatchConflict(format!(
-                    "recipe output path {} has an image extension; choose an unused .json path",
-                    diagnostic_path(path)
+                    "{noun} {} has an image extension; choose an unused .json path",
+                    diagnostic_path(path),
                 )));
             }
             if !overwrite
@@ -658,14 +675,20 @@ impl OutputPlan {
             }
             self.existing.insert(id, path.to_owned());
         }
-        if matches!(kind, Destination::Recipe | Destination::Report)
-            && meta.is_none()
-            && !report_under_root
+        if matches!(
+            kind,
+            Destination::Recipe | Destination::Report | Destination::AuditReport
+        ) && meta.is_none()
             && has_image_extension(path)
         {
+            let noun = if matches!(kind, Destination::Recipe) {
+                "recipe output path"
+            } else {
+                label
+            };
             return Err(PixelPatchError::BatchConflict(format!(
-                "recipe output path {} has an image extension; choose an unused .json path",
-                diagnostic_path(path)
+                "{noun} {} has an image extension; choose an unused .json path",
+                diagnostic_path(path),
             )));
         }
         if overwrite || meta.is_none() {

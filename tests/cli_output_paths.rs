@@ -1272,6 +1272,21 @@ fn report_outputs_reject_image_paths_before_audit_batch_or_pack_work() {
         &["inside-out/other.jpg", "unused .json"],
     );
     assert_eq!(fs::read(&inside).unwrap(), inside_bytes);
+    for mode in ["", "--overwrite", "--verify-existing"] {
+        reject(
+            root,
+            &format!("batch -i src -o inside-out {mode} --audit-report inside-out/missing.jpg"),
+            &["--audit-report", "inside-out/missing.jpg", "unused .json"],
+        );
+    }
+    assert!(!root.join("inside-out/missing.jpg").exists());
+    fs::create_dir(root.join("pack-out")).unwrap();
+    reject(
+        root,
+        "export-pack -i src/a.png -o pack-out --audit-report pack-out/未用换行图.JPG --overwrite",
+        &["--audit-report", "pack-out/未用换行图.JPG", "unused .json"],
+    );
+    assert!(!root.join("pack-out/未用换行图.JPG").exists());
     reject(
         root,
         "export-pack -i src/a.png -o fresh-pack --audit-report missing/report.JPEG --overwrite",

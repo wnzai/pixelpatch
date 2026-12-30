@@ -1101,14 +1101,55 @@ fn strict_first_line_reports_the_combined_result_in_both_terminal_modes() {
 
 #[test]
 fn extra_file_guidance_preserves_the_check_and_describes_a_safe_retry() {
-    let dir = album();
+    let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
+    for folder in ["a", "b"] {
+        fs::create_dir_all(root.join("source").join(folder)).unwrap();
+        fs::write(
+            root.join("source").join(folder).join("photo.png"),
+            generate_sample_png_bytes(112, 64).unwrap(),
+        )
+        .unwrap();
+    }
+    fs::create_dir(root.join("received")).unwrap();
+    cli(
+        root,
+        &[
+            "batch",
+            "-i",
+            "source",
+            "-o",
+            "received",
+            "--recursive",
+            "--format",
+            "jpeg",
+            "--include-delivery",
+            "--audit-report",
+            "received/audit.json",
+            "--contact-sheet",
+            "received/contact-sheet.png",
+        ],
+        0,
+    );
+    fs::remove_dir_all(root.join("source")).unwrap();
     let received = root.join("received");
-    fs::write(received.join("audit.json"), b"report").unwrap();
-    fs::write(received.join("contact-sheet.png"), b"sheet").unwrap();
     let before = inventory(root);
+    let strict = |root: &Path, scan_root: &str, mode: &[&str], code: i32| {
+        let mut args = vec![
+            "verify-delivery",
+            "--report",
+            "received/audit.json",
+            "--root",
+            scan_root,
+            "--reject-extra",
+        ];
+        args.extend_from_slice(mode);
+        let output = cli(root, &args, code);
+        assert!(output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
     for mode in [&[][..], &["--issues-only"][..]] {
-        let text = strict(root, mode, 1);
+        let text = strict(root, "received", mode, 1);
         assert!(
             text.contains("Unlisted reports, contact sheets, and other attachments are counted as extra entries."),
             "{text}"
@@ -1125,6 +1166,43 @@ fn extra_file_guidance_preserves_the_check_and_describes_a_safe_retry() {
         assert!(!text.contains("delete"), "{text}");
     }
     assert_eq!(inventory(root), before);
+
+    let retry = root.join("retry");
+    for folder in ["a", "b"] {
+        fs::create_dir_all(retry.join(folder)).unwrap();
+        fs::copy(
+            received.join(folder).join("photo.jpg"),
+            retry.join(folder).join("photo.jpg"),
+        )
+        .unwrap();
+    }
+    let clean = cli(
+        root,
+        &[
+            "verify-delivery",
+            "--report",
+            "received/audit.json",
+            "--root",
+            "retry",
+            "--reject-extra",
+            "--json",
+        ],
+        0,
+    );
+    let clean: Value = serde_json::from_slice(&clean.stdout).unwrap();
+    assert!(clean["all_matched"].as_bool().unwrap());
+    fs::remove_file(retry.join("b/photo.jpg")).unwrap();
+    fs::write(retry.join("unlisted.txt"), b"extra").unwrap();
+    let mixed = strict(root, "retry", &[], 1);
+    assert!(mixed.contains("[missing] \"b/photo.jpg\""), "{mixed}");
+    assert!(mixed.contains("[extra_file] \"unlisted.txt\""), "{mixed}");
+    fs::remove_file(retry.join("unlisted.txt")).unwrap();
+    let missing = strict(root, "retry", &[], 1);
+    assert!(missing.contains("[missing] \"b/photo.jpg\""), "{missing}");
+    assert_eq!(
+        inventory(root).get(Path::new("received/audit.json")),
+        before.get(Path::new("received/audit.json"))
+    );
 }
 
 #[test]

@@ -1496,6 +1496,131 @@ fn recipe_image_extension_error_escapes_special_paths_on_one_line() {
 }
 
 #[test]
+fn all_recipe_and_report_writers_reject_tiff_and_raw_extensions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(root.join("src/photo.png"), image_bytes("photo.png")).unwrap();
+    let old_tiff = root.join("old.TIFF");
+    fs::write(&old_tiff, image_bytes("old.tiff")).unwrap();
+    let old_bytes = fs::read(&old_tiff).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let cases = [
+        vec![
+            "suggest",
+            "--local-only",
+            "-o",
+            "old.TIFF",
+            "grayscale",
+            "--overwrite",
+        ],
+        vec![
+            "apply",
+            "-i",
+            "src/photo.png",
+            "-o",
+            "applied.png",
+            "--preset",
+            "clean-product",
+            "--save-recipe",
+            "old.TIFF",
+            "--overwrite",
+        ],
+        vec!["audit", "-i", "src", "--report", "old.TIFF", "--overwrite"],
+        vec![
+            "batch",
+            "-i",
+            "src",
+            "-o",
+            "out",
+            "--audit-report",
+            "old.TIFF",
+            "--overwrite",
+        ],
+        vec![
+            "export-pack",
+            "-i",
+            "src/photo.png",
+            "-o",
+            "pack",
+            "--audit-report",
+            "old.TIFF",
+            "--overwrite",
+        ],
+    ];
+    for args in cases {
+        let result = run(&args);
+        assert!(!result.status.success(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(stderr.contains("old.TIFF"), "{args:?}: {stderr}");
+        assert!(stderr.contains(".json"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("pass --overwrite"), "{args:?}: {stderr}");
+    }
+    assert_eq!(fs::read(&old_tiff).unwrap(), old_bytes);
+    assert!(!root.join("applied.png").exists());
+    assert!(!root.join("out").exists());
+    assert!(!root.join("pack").exists());
+
+    for (name, command) in [
+        (
+            "missing/develop.DNG",
+            vec![
+                "suggest",
+                "--local-only",
+                "-o",
+                "missing/develop.DNG",
+                "grayscale",
+            ],
+        ),
+        (
+            "missing/camera.CR3",
+            vec![
+                "batch",
+                "-i",
+                "src",
+                "-o",
+                "fresh",
+                "--audit-report",
+                "missing/camera.CR3",
+            ],
+        ),
+        (
+            "missing/large.JXL",
+            vec![
+                "export-pack",
+                "-i",
+                "src/photo.png",
+                "-o",
+                "fresh-pack",
+                "--audit-report",
+                "missing/large.JXL",
+            ],
+        ),
+    ] {
+        let result = run(&command);
+        assert!(!result.status.success(), "{name}: {command:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains(name) && stderr.contains(".json"),
+            "{name}: {stderr}"
+        );
+    }
+    assert!(!root.join("missing").exists());
+    assert!(
+        run(&["audit", "-i", "src", "--report", "recovered.json"])
+            .status
+            .success()
+    );
+    assert!(root.join("recovered.json").is_file());
+}
+
+#[test]
 fn sample_rejects_non_png_suffix_before_generation_and_recovers_on_png_path() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -3612,6 +3737,7 @@ fn image_bytes(name: &str) -> Vec<u8> {
                 .unwrap();
             return bmp.into_inner();
         }
+        "tif" | "tiff" => return real_tiff(),
         other => panic!("{other}"),
     };
     encode_image(
@@ -3624,6 +3750,31 @@ fn image_bytes(name: &str) -> Vec<u8> {
     )
     .unwrap()
     .0
+}
+
+fn real_tiff() -> Vec<u8> {
+    let mut bytes = b"II*\0\x08\0\0\0".to_vec();
+    let entries = [
+        (256u16, 3u16, 1u32, 1u32),
+        (257, 3, 1, 1),
+        (258, 3, 1, 8),
+        (259, 3, 1, 1),
+        (262, 3, 1, 1),
+        (273, 4, 1, 122),
+        (277, 3, 1, 1),
+        (278, 4, 1, 1),
+        (279, 4, 1, 1),
+    ];
+    bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        bytes.extend_from_slice(&tag.to_le_bytes());
+        bytes.extend_from_slice(&kind.to_le_bytes());
+        bytes.extend_from_slice(&count.to_le_bytes());
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.push(128);
+    bytes
 }
 
 // The scan order of a recipe among colliding images, plus a recipe that

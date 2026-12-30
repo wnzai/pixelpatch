@@ -48,6 +48,27 @@ pub fn paths_equivalent(first: &Path, second: &Path) -> bool {
 pub fn has_image_extension(path: &Path) -> bool {
     crate::batch::is_supported_image(path)
         || crate::ops::unsupported_camera_extension(path).is_some()
+        || path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "tif"
+                        | "tiff"
+                        | "dng"
+                        | "cr2"
+                        | "cr3"
+                        | "nef"
+                        | "arw"
+                        | "raf"
+                        | "orf"
+                        | "rw2"
+                        | "jxl"
+                        | "jp2"
+                        | "j2k"
+                )
+            })
 }
 
 fn conflict(path: &Path, other: &Path) -> PixelPatchError {

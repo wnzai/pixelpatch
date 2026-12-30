@@ -688,6 +688,17 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
     let warning = (same == Some(false)).then_some(
         "PATH conflict: another pixelpatch comes first. Use the explicit executable path above.",
     );
+    // `in_path` describes literal PATH directory membership. `same` describes
+    // the executable actually selected by the native lookup, which can be the
+    // same file through a symlink, `/var` vs `/private/var`, or a relative entry.
+    let path_guidance = match (&first, same) {
+        (None, _) => "no executable found in PATH (add its directory to PATH)",
+        (Some(_), Some(true)) => {
+            "yes (PATH already points to this executable; no PATH change needed)"
+        }
+        (Some(_), Some(false)) => "no (a different pixelpatch comes first)",
+        (Some(_), None) => "unknown (PATH hit identity could not be verified)",
+    };
 
     let self_test = (|| -> anyhow::Result<f64> {
         let sample = generate_sample_png_bytes(32, 32)?;
@@ -747,14 +758,7 @@ fn cmd_doctor(json: bool) -> anyhow::Result<()> {
         );
         print_build_info();
         println!("  Executable       : {exe_path}");
-        println!(
-            "  In PATH          : {}",
-            if in_path {
-                "yes"
-            } else {
-                "no (add its directory to PATH)"
-            }
-        );
+        println!("  PATH selects     : {path_guidance}");
         println!(
             "  First PATH hit   : {:?} (native command only, excludes shell aliases and caches)",
             first

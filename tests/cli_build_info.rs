@@ -258,12 +258,59 @@ fn doctor_distinguishes_path_membership_from_first_native_command() {
         .output()
         .unwrap();
     let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("PATH selects     : no (a different pixelpatch comes first)"));
     assert!(text.contains("PATH conflict"));
     assert_eq!(serde_json::json!(supports(&text)), conflict["capabilities"]);
     assert!(!tmp.path().join("ran").exists());
     let preferred = doctor(&[&new, &old]);
     assert_eq!(preferred["path_same_file"], true);
     assert!(preferred["path_warning"].is_null());
+    // A relative PATH entry directly naming the current `new` directory is
+    // portable across platforms and still exercises PATH selection separately
+    // from literal directory membership.
+    let relative_dir = new.file_name().unwrap().to_str().unwrap();
+    let relative_human = Command::new(&bin)
+        .current_dir(tmp.path())
+        .env("PATH", relative_dir)
+        .args(["doctor"])
+        .output()
+        .unwrap();
+    assert!(relative_human.status.success());
+    let relative_text = String::from_utf8(relative_human.stdout).unwrap();
+    assert!(relative_text.contains(
+        "PATH selects     : yes (PATH already points to this executable; no PATH change needed)"
+    ));
+    let relative_hit = Command::new(&bin)
+        .current_dir(tmp.path())
+        .env("PATH", relative_dir)
+        .args(["doctor", "--json"])
+        .output()
+        .unwrap();
+    assert!(relative_hit.status.success());
+    let relative_hit: Value = serde_json::from_slice(&relative_hit.stdout).unwrap();
+    assert_eq!(relative_hit["path_same_file"], true);
+    assert!(relative_hit["path_warning"].is_null());
+    assert_eq!(relative_hit["executable_in_path"], false);
+    // Unix symlinks remain covered as an alias-specific regression.
+    #[cfg(unix)]
+    {
+        let alias = tmp.path().join("alias");
+        std::fs::create_dir(&alias).unwrap();
+        std::os::unix::fs::symlink(&bin, alias.join(&name)).unwrap();
+        let alias_hit = doctor(&[&alias]);
+        assert_eq!(alias_hit["path_same_file"], true);
+        assert!(alias_hit["path_warning"].is_null());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let private = new.to_str().unwrap().replace("/var/", "/private/var/");
+        let private = Path::new(&private);
+        if private.is_dir() {
+            let private_hit = doctor(&[private]);
+            assert_eq!(private_hit["path_same_file"], true);
+            assert!(private_hit["path_warning"].is_null());
+        }
+    }
     let missing = doctor(&[&empty]);
     assert!(missing["path_first_executable"].is_null());
     assert!(missing["path_same_file"].is_null());

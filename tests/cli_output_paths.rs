@@ -5272,3 +5272,223 @@ fn unsupported_output_suffix_is_named_once_on_one_line() {
     assert!(root.join("普通.图\n[PASS] 行.png").is_file());
     assert_eq!(fs::read(root.join("a.jpg")).unwrap(), photo);
 }
+
+// sample, inspect and suggest name every path once, escaped, on one line.
+// Real files, JSON, bytes and exit codes are unchanged, and the generated
+// sample and recipe still work with apply.
+#[cfg(unix)]
+#[test]
+fn sample_inspect_and_suggest_paths_stay_on_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let plain_sample = {
+        let out = exec_in(root, &["sample", "-o", "plain.png"]);
+        assert_eq!(out.status.code(), Some(0));
+        fs::read(root.join("plain.png")).unwrap()
+    };
+    let plain_recipe = {
+        let out = exec_in(
+            root,
+            &["suggest", "--local-only", "brighten", "-o", "plain.json"],
+        );
+        assert_eq!(out.status.code(), Some(0));
+        fs::read(root.join("plain.json")).unwrap()
+    };
+    let no_fake = |text: &str| {
+        assert!(!text.lines().any(|l| l.starts_with("[FAIL]")), "{text}");
+    };
+    for (tag, shown) in [
+        ("\n[FAIL] 记录", r"\n[FAIL] 记录"),
+        (r"\n[FAIL] 记录", r"\\n[FAIL] 记录"),
+        ("\t\u{2028}e\u{301}", "\\t\\u{2028}e\u{301}"),
+    ] {
+        let pic = format!("样本{tag}.png");
+        let cfg = format!("配方{tag}.json");
+        let pic_shown = format!("样本{shown}.png");
+        let cfg_shown = format!("配方{shown}.json");
+
+        // sample and inspect success.
+        let out = exec_in(root, &["sample", "-o", &pic]);
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        no_fake(&stdout);
+        assert!(
+            stdout.ends_with(&format!(" at {pic_shown}\n")),
+            "{stdout:?}"
+        );
+        assert_eq!(fs::read(root.join(&pic)).unwrap(), plain_sample);
+        let out = exec_in(root, &["inspect", "-i", &pic]);
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            stdout.starts_with(&format!("File       : {pic_shown}\nFormat     : Png\n")),
+            "{stdout:?}"
+        );
+        let json = exec_in(root, &["inspect", "-i", &pic, "--json"]);
+        let plain_json = exec_in(root, &["inspect", "-i", "plain.png", "--json"]);
+        assert_eq!(json.stdout, plain_json.stdout);
+
+        // suggest writes the same recipe as for a plain name.
+        let out = exec_in(root, &["suggest", "--local-only", "brighten", "-o", &cfg]);
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(fs::read(root.join(&cfg)).unwrap(), plain_recipe);
+
+        // Occupied targets keep the old file.
+        one_line_failure(
+            root,
+            &["sample", "-o", &pic],
+            &format!("sample already exists: `{pic_shown}`"),
+        );
+        one_line_failure(
+            root,
+            &["suggest", "--local-only", "brighten", "-o", &cfg],
+            &format!("suggested recipe already exists: `{cfg_shown}`"),
+        );
+        assert_eq!(fs::read(root.join(&pic)).unwrap(), plain_sample);
+        assert_eq!(fs::read(root.join(&cfg)).unwrap(), plain_recipe);
+
+        // Missing, corrupt, directory and HEIC inputs.
+        let missing = format!("缺{tag}.png");
+        one_line_failure(
+            root,
+            &["inspect", "-i", &missing],
+            &format!("input file does not exist: 缺{shown}.png"),
+        );
+        let bad = format!("坏{tag}.png");
+        fs::write(root.join(&bad), b"x").unwrap();
+        one_line_failure(
+            root,
+            &["inspect", "-i", &bad],
+            &format!("failed to decode image 坏{shown}.png: "),
+        );
+        let dir = format!("夹{tag}");
+        fs::create_dir(root.join(&dir)).unwrap();
+        one_line_failure(
+            root,
+            &["inspect", "-i", &dir],
+            &format!("input path is a directory, not an image file: 夹{shown} "),
+        );
+        let heic = format!("相{tag}.heic");
+        fs::write(root.join(&heic), b"x").unwrap();
+        one_line_failure(
+            root,
+            &["inspect", "-i", &heic],
+            &format!("cannot read 相{shown}.heic: "),
+        );
+
+        // A file used as a parent, then a read-only parent.
+        let file_parent = format!("档{tag}");
+        fs::write(root.join(&file_parent), b"f").unwrap();
+        for args in [
+            vec![
+                "sample".to_owned(),
+                "-o".to_owned(),
+                format!("{file_parent}/x.png"),
+            ],
+            vec![
+                "suggest".to_owned(),
+                "--local-only".to_owned(),
+                "brighten".to_owned(),
+                "-o".to_owned(),
+                format!("{file_parent}/x.json"),
+            ],
+        ] {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            one_line_failure(root, &args, &format!("档{shown}/x."));
+        }
+        let ro = format!("只读{tag}");
+        fs::create_dir(root.join(&ro)).unwrap();
+        fs::set_permissions(root.join(&ro), fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::write(root.join(&ro).join("probe"), b"").is_err() {
+            one_line_failure(
+                root,
+                &["sample", "-o", &format!("{ro}/x.png")],
+                &format!("failed to write sample PNG to 只读{shown}/x.png: Permission denied"),
+            );
+            one_line_failure(
+                root,
+                &[
+                    "suggest",
+                    "--local-only",
+                    "brighten",
+                    "-o",
+                    &format!("{ro}/x.json"),
+                ],
+                &format!(
+                    "failed to write suggested recipe to 只读{shown}/x.json: Permission denied"
+                ),
+            );
+            one_line_failure(
+                root,
+                &["sample", "-o", &format!("{ro}/子/x.png")],
+                &format!("failed to create directory 只读{shown}/子: Permission denied"),
+            );
+            assert!(fs::read_dir(root.join(&ro)).unwrap().next().is_none());
+        }
+        fs::set_permissions(root.join(&ro), fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = fs::remove_file(root.join(&ro).join("probe"));
+
+        // Recovery: retry into a writable path, then hand the sample and the
+        // recipe to apply.
+        let out = exec_in(root, &["sample", "-o", &format!("{ro}/x.png")]);
+        assert_eq!(out.status.code(), Some(0));
+        let applied = format!("{ro}/out.png");
+        let out = exec_in(root, &["apply", "-i", &pic, "-o", &applied, "-r", &cfg]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let reference = format!("ref-{}.png", applied.len());
+        succeed(
+            root,
+            &format!("apply -i plain.png -o {reference} -r plain.json"),
+        );
+        assert_eq!(
+            fs::read(root.join(&applied)).unwrap(),
+            fs::read(root.join(&reference)).unwrap()
+        );
+    }
+}
+
+// Ordinary names print as given on every platform.
+#[test]
+fn ordinary_sample_inspect_and_suggest_paths_print_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let path = native(&["样 本", "a.png"]);
+    let out = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(["sample", "-o", &path])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .ends_with(&format!(" at {path}\n"))
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(["inspect", "-i", &path])
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .starts_with(&format!("File       : {path}\n"))
+    );
+    let out = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(["inspect", "-i", "缺 一.png"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("input file does not exist: 缺 一.png")
+    );
+}

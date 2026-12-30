@@ -920,7 +920,7 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     }
     plan.image(&args.output, &args.input, args.overwrite, false)?;
     if let Some(path) = &args.save_recipe {
-        plan.output(path, "--save-recipe", args.overwrite)?;
+        plan.recipe_output(path, "--save-recipe", args.overwrite)?;
     }
     validate_quality(args.quality)?;
 
@@ -2036,7 +2036,7 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
     }
 
     if let Some(out_path) = &args.output {
-        OutputPlan::default().output(out_path, "suggested recipe", args.overwrite)?;
+        OutputPlan::default().recipe_output(out_path, "suggested recipe", args.overwrite)?;
     }
     let suggestion = if args.local_only {
         suggest_recipe_offline(&prompt)

@@ -1199,7 +1199,7 @@ fn explicit_overwrite_and_resume_keep_their_intended_scope() {
     reject(
         root,
         "suggest grayscale -o src/a.png",
-        &["src/a.png", "--overwrite"],
+        &["src/a.png", "unused .json"],
     );
     succeed(root, "sample -o sample.png --width 96 --height 64");
     succeed(
@@ -1237,6 +1237,170 @@ fn explicit_overwrite_and_resume_keep_their_intended_scope() {
         &["audit.json", "--overwrite"],
     );
     succeed(root, "audit -i src --report audit.json --overwrite");
+}
+
+#[test]
+fn recipe_outputs_reject_image_paths_before_any_work_and_accept_recipe_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let input = root.join("photo.jpg");
+    let png_input = root.join("photo.png");
+    fs::write(&input, image_bytes("photo.jpg")).unwrap();
+    fs::write(&png_input, image_bytes("photo.png")).unwrap();
+    let original = fs::read(&input).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let occupied = root.join("occupied.jpg");
+    fs::write(&occupied, image_bytes("occupied.jpg")).unwrap();
+    let occupied_bytes = fs::read(&occupied).unwrap();
+    let suggest_occupied = run(&[
+        "suggest",
+        "--local-only",
+        "--output",
+        occupied.to_str().unwrap(),
+        "grayscale",
+        "--overwrite",
+    ]);
+    assert!(!suggest_occupied.status.success());
+    assert!(
+        String::from_utf8_lossy(&suggest_occupied.stderr).contains("choose an unused .json path")
+    );
+    assert_eq!(fs::read(&occupied).unwrap(), occupied_bytes);
+
+    let occupied_png = root.join("occupied.PNG");
+    fs::write(&occupied_png, image_bytes("occupied.png")).unwrap();
+    let occupied_png_bytes = fs::read(&occupied_png).unwrap();
+    let suggest_occupied_png = run(&[
+        "suggest",
+        "--local-only",
+        "--output",
+        occupied_png.to_str().unwrap(),
+        "grayscale",
+        "--overwrite",
+    ]);
+    assert!(!suggest_occupied_png.status.success());
+    assert_eq!(fs::read(&occupied_png).unwrap(), occupied_png_bytes);
+
+    let empty_upper = root.join("missing").join("recipe.PNG");
+    let suggest_empty = run(&[
+        "suggest",
+        "--local-only",
+        "--output",
+        empty_upper.to_str().unwrap(),
+        "grayscale",
+        "--overwrite",
+    ]);
+    assert!(!suggest_empty.status.success());
+    assert!(!empty_upper.parent().unwrap().exists());
+    assert!(!String::from_utf8_lossy(&suggest_empty.stderr).contains("request"));
+
+    let empty_camera = root.join("missing-camera").join("recipe.HEIC");
+    let suggest_camera = run(&[
+        "suggest",
+        "--local-only",
+        "--output",
+        empty_camera.to_str().unwrap(),
+        "grayscale",
+    ]);
+    assert!(!suggest_camera.status.success());
+    assert!(!empty_camera.parent().unwrap().exists());
+
+    let apply_bad = root.join("apply-bad.webp");
+    let apply_bad_bytes = image_bytes("apply-bad.webp");
+    fs::write(&apply_bad, &apply_bad_bytes).unwrap();
+    let apply_out = root.join("published.png");
+    let apply_rejected = run(&[
+        "apply",
+        "-i",
+        input.to_str().unwrap(),
+        "-o",
+        apply_out.to_str().unwrap(),
+        "--preset",
+        "clean-product",
+        "--save-recipe",
+        apply_bad.to_str().unwrap(),
+        "--overwrite",
+    ]);
+    assert!(!apply_rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&apply_rejected.stderr).contains("choose an unused .json path")
+    );
+    assert_eq!(fs::read(&input).unwrap(), original);
+    assert_eq!(fs::read(&apply_bad).unwrap(), apply_bad_bytes);
+    assert!(!apply_out.exists());
+
+    let saved = root.join("saved.recipe");
+    let first_out = root.join("first.png");
+    let applied = run(&[
+        "apply",
+        "-i",
+        png_input.to_str().unwrap(),
+        "-o",
+        first_out.to_str().unwrap(),
+        "--preset",
+        "clean-product",
+        "--save-recipe",
+        saved.to_str().unwrap(),
+    ]);
+    assert!(applied.status.success());
+    let saved_json = root.join("saved.json");
+    fs::rename(&saved, &saved_json).unwrap();
+    let second_out = root.join("second.png");
+    let reapplied = run(&[
+        "apply",
+        "-i",
+        png_input.to_str().unwrap(),
+        "-o",
+        second_out.to_str().unwrap(),
+        "--recipe",
+        saved_json.to_str().unwrap(),
+    ]);
+    assert!(reapplied.status.success());
+    assert_eq!(fs::read(first_out).unwrap(), fs::read(second_out).unwrap());
+
+    for recipe_path in [root.join("suggested"), root.join("suggested.recipe")] {
+        let suggested = run(&[
+            "suggest",
+            "--local-only",
+            "--output",
+            recipe_path.to_str().unwrap(),
+            "grayscale",
+        ]);
+        assert!(suggested.status.success());
+        assert!(recipe_path.is_file());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn recipe_image_extension_error_escapes_special_paths_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let input = root.join("photo.png");
+    fs::write(&input, image_bytes("photo.png")).unwrap();
+    let special = "recipe\n[PASS] photo.jpg";
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args([
+            "suggest",
+            "--local-only",
+            "--output",
+            special,
+            "grayscale",
+            "--overwrite",
+        ])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(stderr.contains(r"recipe\n[PASS] photo.jpg"), "{stderr:?}");
 }
 
 #[test]

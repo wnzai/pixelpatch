@@ -197,6 +197,7 @@ enum Destination<'a> {
         job: Option<(ImageJobs<'a>, usize)>,
     },
     Output,
+    Recipe,
     BatchAuxiliary,
 }
 
@@ -371,6 +372,11 @@ impl OutputPlan {
         Ok(())
     }
 
+    pub fn recipe_output(&mut self, path: &Path, label: &str, overwrite: bool) -> Result<()> {
+        self.reserve(path, label, overwrite, Destination::Recipe)?;
+        Ok(())
+    }
+
     pub(crate) fn batch_auxiliaries(
         &mut self,
         sheet: Option<&Path>,
@@ -450,7 +456,9 @@ impl OutputPlan {
     ) -> Result<bool> {
         let (input, resume, job) = match kind {
             Destination::Image { input, resume, job } => (Some(input), resume, job),
-            Destination::Output | Destination::BatchAuxiliary => (None, false, None),
+            Destination::Output | Destination::Recipe | Destination::BatchAuxiliary => {
+                (None, false, None)
+            }
         };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
         if !path
@@ -593,6 +601,15 @@ impl OutputPlan {
             {
                 return Err(conflict(path, other));
             }
+            if matches!(kind, Destination::Recipe)
+                && (crate::batch::is_supported_image(path)
+                    || crate::ops::unsupported_camera_extension(path).is_some())
+            {
+                return Err(PixelPatchError::BatchConflict(format!(
+                    "recipe output path {} has an image extension; choose an unused .json path",
+                    diagnostic_path(path)
+                )));
+            }
             if !overwrite && !resume && !matches!(kind, Destination::BatchAuxiliary) {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} already exists: `{}`; choose a new output path. Only after confirming intentional replacement, pass --overwrite to replace the existing file",
@@ -600,6 +617,16 @@ impl OutputPlan {
                 )));
             }
             self.existing.insert(id, path.to_owned());
+        }
+        if matches!(kind, Destination::Recipe)
+            && meta.is_none()
+            && (crate::batch::is_supported_image(path)
+                || crate::ops::unsupported_camera_extension(path).is_some())
+        {
+            return Err(PixelPatchError::BatchConflict(format!(
+                "recipe output path {} has an image extension; choose an unused .json path",
+                diagnostic_path(path)
+            )));
         }
         if overwrite || meta.is_none() {
             self.writes.push(path.to_owned());

@@ -26,7 +26,7 @@ use pixelpatch::ops::{
     EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
     render_file_with_step,
 };
-use pixelpatch::outputs::{OutputPlan, SourceGuard, display_message, display_text};
+use pixelpatch::outputs::{OutputPlan, SourceGuard, display_message, display_paths, display_text};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -542,12 +542,48 @@ async fn main() {
     }
 }
 
+// Attachment paths as the user gave them. Only those with a control
+// character need escaping, so ordinary errors pass through unchanged.
+fn attachment_paths(paths: [Option<&Path>; 2]) -> Vec<String> {
+    paths
+        .into_iter()
+        .flatten()
+        .map(|path| path.display().to_string())
+        .filter(|path| path.chars().any(char::is_control))
+        .collect()
+}
+
+// Keep a report or sheet path on one line in the final error. Escapes only
+// raw occurrences of those paths, so text that diagnostic_path already
+// escaped, and intended line breaks, are left alone.
+fn escape_attachments(err: anyhow::Error, paths: &[String]) -> anyhow::Error {
+    if paths.is_empty() {
+        return err;
+    }
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let message = format!("{err:#}");
+    let escaped = display_paths(&message, &paths);
+    if escaped == message {
+        err
+    } else {
+        anyhow::anyhow!(escaped)
+    }
+}
+
 async fn run() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
         Commands::Apply(args) => cmd_apply(args).await,
-        Commands::Batch(args) => cmd_batch(args).await,
+        Commands::Batch(args) => {
+            let paths = attachment_paths([
+                args.audit.audit_report.as_deref(),
+                args.contact_sheet.as_deref(),
+            ]);
+            cmd_batch(args)
+                .await
+                .map_err(|err| escape_attachments(err, &paths))
+        }
         Commands::VerifyDelivery {
             report,
             root,
@@ -563,7 +599,10 @@ async fn run() -> anyhow::Result<()> {
         )),
         Commands::ExportPack(args) => cmd_export_pack(args).await,
         Commands::ContactSheet(args) => cmd_contact_sheet(args),
-        Commands::Audit(args) => cmd_audit(args),
+        Commands::Audit(args) => {
+            let paths = attachment_paths([args.report.as_deref(), None]);
+            cmd_audit(args).map_err(|err| escape_attachments(err, &paths))
+        }
         Commands::Templates { json } => cmd_templates(json),
         Commands::Suggest(args) => cmd_suggest(args).await,
         Commands::Presets { json } => cmd_presets(json),
@@ -1377,6 +1416,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             println!("  Verified {count} existing output(s) byte for byte");
         }
         if let Some(sheet) = &summary.contact_sheet {
+            let sheet = display_text(sheet);
             if let Some(tiles) = summary.contact_sheet_tiles {
                 println!("  Contact sheet: {sheet} ({tiles} tiles)");
             } else {
@@ -1436,7 +1476,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             sheet_written,
         );
         if let Some(report_path) = report_path {
-            println!("  Audit report : {}", report_path.display());
+            println!(
+                "  Audit report : {}",
+                display_text(&report_path.display().to_string())
+            );
         }
     }
 
@@ -1704,7 +1747,10 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         );
         print_audit_human(&summary, None, false);
         if let Some(report_path) = &args.report {
-            println!("  Audit report : {}", report_path.display());
+            println!(
+                "  Audit report : {}",
+                display_text(&report_path.display().to_string())
+            );
         }
     }
 

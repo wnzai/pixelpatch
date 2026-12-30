@@ -4229,3 +4229,147 @@ fn terminal_listings_escape_control_characters_and_literal_backslashes() {
             .is_file()
     );
 }
+
+// A report or sheet path with a newline must not split the summary into a
+// fake `[PASS]` line, in the normal, issues-only and verified summaries
+// and in the related error. Real names, JSON and exit codes are unchanged.
+#[cfg(unix)]
+#[test]
+fn attachment_paths_stay_on_one_summary_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    let report = "报告\n[PASS] X.json";
+    let sheet = "表\t[PASS] Y.png";
+    let report_shown = r"报告\n[PASS] X.json";
+    let sheet_shown = r"表\t[PASS] Y.png";
+    let cmd = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let no_fake_lines = |text: &str| {
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("[PASS] X") || l.starts_with("[PASS] Y")),
+            "{text}"
+        );
+        assert!(!text.contains('\t'), "{text}");
+    };
+
+    // audit --report
+    let out = cmd(&["audit", "-i", "in", "--report", report]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    no_fake_lines(&stdout);
+    assert!(
+        stdout.contains(&format!("  Audit report : {report_shown}\n")),
+        "{stdout}"
+    );
+    assert!(root.join(report).is_file());
+    let audit_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(report)).unwrap()).unwrap();
+    assert_eq!(audit_json["total_items"], 1);
+    // Occupied report: the error names it once on one line.
+    let out = cmd(&["audit", "-i", "in", "--report", report]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains(&format!("`{report_shown}`")), "{stderr}");
+    fs::remove_file(root.join(report)).unwrap();
+
+    // batch: normal, issues-only, then verify-existing with fresh names.
+    for (mode, flags) in [("normal", &[][..]), ("issues", &["--issues-only"][..])] {
+        let out_dir = format!("out-{mode}");
+        let mut args = vec![
+            "batch",
+            "-i",
+            "in",
+            "-o",
+            &out_dir,
+            "--audit-report",
+            report,
+            "--contact-sheet",
+            sheet,
+        ];
+        args.extend(flags);
+        let out = cmd(&args);
+        assert_eq!(out.status.code(), Some(0), "{mode}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        no_fake_lines(&stdout);
+        assert!(
+            stdout.contains(&format!("  Audit report : {report_shown}\n")),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("  Contact sheet: {sheet_shown} (1 tiles)\n")),
+            "{stdout}"
+        );
+        assert!(root.join(report).is_file() && root.join(sheet).is_file());
+        // Occupied attachments: one error line that names both, escaped once.
+        let out = cmd(&args);
+        assert_eq!(out.status.code(), Some(1), "{mode}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "--contact-sheet `{sheet_shown}` already exists; --audit-report `{report_shown}` already exists"
+            )),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(r"\\n"), "{stderr}");
+        fs::remove_file(root.join(report)).unwrap();
+        fs::remove_file(root.join(sheet)).unwrap();
+    }
+    let out = cmd(&[
+        "batch",
+        "-i",
+        "in",
+        "-o",
+        "out-normal",
+        "--verify-existing",
+        "--audit-report",
+        report,
+        "--contact-sheet",
+        sheet,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    no_fake_lines(&stdout);
+    assert!(
+        stdout.contains("Verified 1 existing output(s) byte for byte"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("  Audit report : {report_shown}\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("  Contact sheet: {sheet_shown}")),
+        "{stdout}"
+    );
+
+    // --json keeps the real sheet name.
+    fs::remove_file(root.join(sheet)).unwrap();
+    let out = cmd(&[
+        "batch",
+        "-i",
+        "in",
+        "-o",
+        "out-json",
+        "--json",
+        "--contact-sheet",
+        sheet,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["contact_sheet"], sheet);
+
+    // Ordinary paths print as before.
+    let stdout = succeed(root, "batch -i in -o plain --audit-report plain.json");
+    assert!(stdout.contains("  Audit report : plain.json\n"), "{stdout}");
+}

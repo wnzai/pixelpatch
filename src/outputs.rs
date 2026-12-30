@@ -656,6 +656,17 @@ pub fn display_text(text: &str) -> String {
 /// only control characters elsewhere. Text that already holds escaped paths,
 /// such as a conflict diagnostic, is therefore not escaped twice.
 pub fn display_message(message: &str, paths: &[&str]) -> String {
+    escape_paths_in(message, paths, true)
+}
+
+/// Escape only the occurrences of `paths` in `message`, like `display_text`,
+/// and keep every other character, including intended line breaks. For
+/// command errors that may already span lines or hold escaped paths.
+pub fn display_paths(message: &str, paths: &[&str]) -> String {
+    escape_paths_in(message, paths, false)
+}
+
+fn escape_paths_in(message: &str, paths: &[&str], controls: bool) -> String {
     let mut paths: Vec<&str> = paths.iter().copied().filter(|p| !p.is_empty()).collect();
     // Prefer the longest match, so a full path wins over its file name.
     paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
@@ -667,7 +678,7 @@ pub fn display_message(message: &str, paths: &[&str]) -> String {
             rest = &rest[path.len()..];
             continue;
         }
-        if ch.is_control() {
+        if controls && ch.is_control() {
             escaped.extend(ch.escape_debug());
         } else {
             escaped.push(ch);
@@ -1580,6 +1591,19 @@ mod tests {
         // Escaping agrees with the conflict diagnostics for the same name.
         let name = "x\ty\n`z`.png";
         assert_eq!(display_text(name), diagnostic_path(Path::new(name)));
+    }
+
+    #[test]
+    fn display_paths_escapes_only_the_given_paths() {
+        let report = "报告\n[PASS] X.json";
+        // Raw occurrences are escaped; intended line breaks stay.
+        assert_eq!(
+            display_paths(&format!("exists: `{report}`\nhint"), &[report]),
+            "exists: `报告\\n[PASS] X.json`\nhint"
+        );
+        // An already escaped path is not escaped again.
+        let escaped = format!("`{}` exists", diagnostic_path(Path::new(report)));
+        assert_eq!(display_paths(&escaped, &[report]), escaped);
     }
 
     #[cfg(windows)]

@@ -1245,8 +1245,24 @@ fn sample_rejects_non_png_suffix_before_generation_and_recovers_on_png_path() {
     let root = tmp.path();
     let occupied = root.join("album150.LMTw/real.jpg");
     fs::create_dir_all(occupied.parent().unwrap()).unwrap();
-    fs::write(&occupied, b"keep this JPEG named file").unwrap();
+    let jpeg = image::RgbImage::from_pixel(32, 24, image::Rgb([31, 97, 163]));
+    jpeg.save_with_format(&occupied, image::ImageFormat::Jpeg)
+        .unwrap();
+    let original_jpeg = fs::read(&occupied).unwrap();
     let before = snapshot(root);
+
+    let rejected_jpeg = run(root, "sample -o album150.LMTw/real.jpg --overwrite");
+    let jpeg_stderr = String::from_utf8_lossy(&rejected_jpeg.stderr);
+    assert!(!rejected_jpeg.status.success());
+    assert!(
+        jpeg_stderr.contains("album150.LMTw/real.jpg"),
+        "{jpeg_stderr}"
+    );
+    assert!(
+        jpeg_stderr.contains("choose an unused .png path"),
+        "{jpeg_stderr}"
+    );
+    assert_eq!(fs::read(&occupied).unwrap(), original_jpeg);
 
     let rejected = run(root, "sample -o album150.LMTw/check.log --overwrite");
     let stderr = String::from_utf8_lossy(&rejected.stderr);
@@ -1260,6 +1276,14 @@ fn sample_rejects_non_png_suffix_before_generation_and_recovers_on_png_path() {
     );
     assert_eq!(snapshot(root), before);
 
+    for path in [
+        "missing/levels/sample.webp",
+        "missing/other/levels/sample.heic",
+    ] {
+        reject(root, &format!("sample -o {path} --overwrite"), &[path]);
+    }
+    assert!(!root.join("missing").exists());
+
     succeed(
         root,
         "sample -o album150.LMTw/recovered.PNG --width 32 --height 24",
@@ -1267,7 +1291,7 @@ fn sample_rejects_non_png_suffix_before_generation_and_recovers_on_png_path() {
     assert!(root.join("album150.LMTw/recovered.PNG").is_file());
     succeed(root, "sample -o legacy-sample --width 16 --height 16");
     assert!(root.join("legacy-sample").is_file());
-    assert_eq!(fs::read(&occupied).unwrap(), b"keep this JPEG named file");
+    assert_eq!(fs::read(&occupied).unwrap(), original_jpeg);
 }
 
 #[test]

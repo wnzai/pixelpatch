@@ -14,7 +14,7 @@ use crate::contact_sheet::{BatchSheet, MAX_CONTACT_SHEET_TILES};
 use crate::error::{PixelPatchError, Result};
 use crate::metrics::ProcessReport;
 use crate::ops::{EncodeOptions, OutputFormat, decode_rgba, process_bytes_with_step};
-use crate::outputs::{ImageJobs, OutputPlan, SourceGuard, key, resolve_dir};
+use crate::outputs::{ImageJobs, OutputPlan, SourceGuard, diagnostic_path, key, resolve_dir};
 use crate::recipe::Recipe;
 
 const SUPPORTED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "bmp", "gif"];
@@ -397,7 +397,7 @@ pub fn run_batch_observing_errors(
     if !options.input_dir.exists() || !options.input_dir.is_dir() {
         return Err(PixelPatchError::BatchConflict(format!(
             "input directory does not exist or is not a folder: {}",
-            options.input_dir.display()
+            diagnostic_path(&options.input_dir)
         )));
     }
 
@@ -406,14 +406,14 @@ pub fn run_batch_observing_errors(
     if canon_in == canon_out && !options.overwrite {
         return Err(PixelPatchError::BatchConflict(format!(
             "output directory {} matches input directory; pass --overwrite to allow in-place updates",
-            options.output_dir.display()
+            diagnostic_path(&options.output_dir)
         )));
     }
     if options.recursive && canon_out != canon_in && canon_out.starts_with(&canon_in) {
         return Err(PixelPatchError::BatchConflict(format!(
             "output directory `{}` cannot be nested inside input directory `{}` when --recursive is enabled",
-            options.output_dir.display(),
-            options.input_dir.display()
+            diagnostic_path(&options.output_dir),
+            diagnostic_path(&options.input_dir)
         )));
     }
 
@@ -425,7 +425,7 @@ pub fn run_batch_observing_errors(
     if files.is_empty() {
         return Err(PixelPatchError::BatchConflict(format!(
             "no supported images in {}",
-            options.input_dir.display()
+            diagnostic_path(&options.input_dir)
         )));
     }
 
@@ -442,8 +442,8 @@ pub fn run_batch_observing_errors(
         let rel = input.strip_prefix(&options.input_dir).map_err(|_| {
             PixelPatchError::BatchConflict(format!(
                 "input `{}` outside `{}`",
-                input.display(),
-                options.input_dir.display()
+                diagnostic_path(input),
+                diagnostic_path(&options.input_dir)
             ))
         })?;
         let mut output = options.output_dir.join(rel);
@@ -656,7 +656,7 @@ pub fn run_batch_observing_errors(
             Err(err) if in_place => {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "in-place batch aborted at `{}`: {err}",
-                    input_path.display()
+                    diagnostic_path(&input_path)
                 )));
             }
             Err(err) => {

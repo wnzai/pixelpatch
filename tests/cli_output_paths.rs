@@ -4373,3 +4373,154 @@ fn attachment_paths_stay_on_one_summary_line() {
     let stdout = succeed(root, "batch -i in -o plain --audit-report plain.json");
     assert!(stdout.contains("  Audit report : plain.json\n"), "{stdout}");
 }
+
+// A real control character and its literal spelling are different files.
+// Their diagnostics must differ, stay on one line, and leave both untouched.
+#[cfg(unix)]
+#[test]
+fn control_and_literal_attachment_names_get_distinct_one_line_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/照 片.jpg"), image_bytes("a.jpg")).unwrap();
+    let pairs = [
+        ("\t", r"\t"),
+        ("\n", r"\n"),
+        ("\r", r"\r"),
+        ("\u{2028}", r"\u{2028}"),
+        ("\u{2029}", r"\u{2029}"),
+    ];
+    for kind in ["audit", "report", "sheet"] {
+        for as_dir in [false, true] {
+            for (control, literal) in pairs {
+                let ext = if kind == "sheet" { "png" } else { "json" };
+                let names = [format!("x{control}q.{ext}"), format!("x{literal}q.{ext}")];
+                for name in &names {
+                    if as_dir {
+                        fs::create_dir(root.join(name)).unwrap();
+                    } else {
+                        fs::write(root.join(name), b"old").unwrap();
+                    }
+                }
+                let mut errors = Vec::new();
+                for (n, name) in names.iter().enumerate() {
+                    let out = format!("out-{n}");
+                    let args: Vec<&str> = match kind {
+                        "audit" => vec!["audit", "-i", "in", "--report", name],
+                        "report" => vec!["batch", "-i", "in", "-o", &out, "--audit-report", name],
+                        _ => vec!["batch", "-i", "in", "-o", &out, "--contact-sheet", name],
+                    };
+                    let before = snapshot(root);
+                    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+                        .current_dir(root)
+                        .args(&args)
+                        .output()
+                        .unwrap();
+                    assert_eq!(result.status.code(), Some(1), "{args:?}");
+                    assert!(result.stdout.is_empty(), "{args:?}");
+                    let error = String::from_utf8(result.stderr).unwrap();
+                    assert_eq!(error.lines().count(), 1, "{args:?} {error:?}");
+                    assert!(
+                        !error.contains(['\t', '\r', '\u{2028}', '\u{2029}']),
+                        "{error:?}"
+                    );
+                    assert_eq!(snapshot(root), before, "{args:?}");
+                    errors.push(error);
+                }
+                assert_ne!(errors[0], errors[1], "{kind} {as_dir} {control:?}");
+                // The literal spelling shows its backslash escaped once.
+                let literal_shown = format!("x\\{literal}q.{ext}");
+                assert!(
+                    errors[1].contains(&literal_shown),
+                    "{literal_shown} {}",
+                    errors[1]
+                );
+                assert!(
+                    !errors[1].contains(&format!("x\\\\\\{literal}")),
+                    "{}",
+                    errors[1]
+                );
+                for name in &names {
+                    if as_dir {
+                        fs::remove_dir(root.join(name)).unwrap();
+                    } else {
+                        assert_eq!(fs::read(root.join(name)).unwrap(), b"old");
+                        fs::remove_file(root.join(name)).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// An image target that is a directory with a newline in its name.
+#[cfg(unix)]
+#[test]
+fn an_image_target_directory_with_a_newline_is_named_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let name = "图\n[PASS] 错误.png";
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in").join(name), image_bytes("a.png")).unwrap();
+    fs::create_dir_all(root.join("out").join(name)).unwrap();
+    for (args, expected) in [
+        (
+            vec!["batch", "-i", "in", "-o", "out"],
+            r"image `out/图\n[PASS] 错误.png` is a directory, not a file",
+        ),
+        (
+            vec![
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "new",
+                "--contact-sheet",
+                "out/图\n[PASS] 错误.png",
+            ],
+            r"contact sheet `out/图\n[PASS] 错误.png` is a directory, not a file",
+        ),
+        (
+            vec!["audit", "-i", "in", "--report", "out/图\n[PASS] 错误.png"],
+            r"--report `out/图\n[PASS] 错误.png` is a directory, not a file",
+        ),
+    ] {
+        let before = snapshot(root);
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(error.lines().count(), 1, "{error:?}");
+        assert!(error.contains(expected), "{expected}\n{error}");
+        assert_eq!(snapshot(root), before, "{args:?}");
+    }
+}
+
+// Ordinary names, including Unicode, spaces and a decomposed accent, print
+// exactly as given.
+#[test]
+fn ordinary_attachment_names_print_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    for name in ["报告 一.json", "cafe\u{301}.json", "plain.json"] {
+        fs::write(root.join(name), b"old").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(["audit", "-i", "in", "--report", name])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            error.contains(&format!(
+                "--report already exists: `{name}`; choose a new output path"
+            )),
+            "{error}"
+        );
+    }
+}

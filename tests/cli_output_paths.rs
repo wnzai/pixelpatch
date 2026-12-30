@@ -5556,3 +5556,129 @@ fn ordinary_sample_inspect_and_suggest_paths_print_unchanged() {
             .contains("input file does not exist: 缺 一.png")
     );
 }
+
+#[test]
+fn extensionless_sample_warns_once_and_folder_scans_follow_the_existing_rule() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("album151/in")).unwrap();
+    let sample = "album151/sample";
+    let generated = exec_in(root, &["sample", "-o", sample]);
+    assert!(generated.status.success());
+    assert!(String::from_utf8_lossy(&generated.stdout).contains("at album151/sample"));
+    let warning = String::from_utf8(generated.stderr).unwrap();
+    assert_eq!(warning.lines().count(), 1, "{warning}");
+    assert!(warning.contains("album151/sample"), "{warning}");
+    assert!(warning.contains("directly usable"), "{warning}");
+    assert!(warning.contains("folder scans"), "{warning}");
+    assert!(
+        warning.contains("copy") && warning.contains("unused .png"),
+        "{warning}"
+    );
+
+    let inspected = exec_in(root, &["inspect", "-i", sample]);
+    assert!(inspected.status.success());
+    assert!(inspected.stderr.is_empty());
+    let audited = exec_in(root, &["audit", "-i", sample, "--json"]);
+    assert!(audited.status.success());
+    assert!(audited.stderr.is_empty());
+    let applied = exec_in(root, &["apply", "-i", sample, "-o", "applied.png"]);
+    assert!(applied.status.success());
+    assert!(applied.stderr.is_empty());
+
+    fs::copy(root.join(sample), root.join("album151/in/extensionless")).unwrap();
+    let png = exec_in(root, &["sample", "-o", "album151/in/second.PNG"]);
+    assert!(png.status.success());
+    let audited_dir = exec_in(
+        root,
+        &["audit", "-i", "album151/in", "--recursive", "--json"],
+    );
+    assert!(audited_dir.status.success());
+    let audit_json: serde_json::Value = serde_json::from_slice(&audited_dir.stdout).unwrap();
+    assert_eq!(audit_json["total_items"], 1);
+
+    let batch = exec_in(
+        root,
+        &[
+            "batch",
+            "-i",
+            "album151/in",
+            "-o",
+            "album151/out",
+            "--recursive",
+            "--json",
+        ],
+    );
+    assert!(batch.status.success());
+    let batch_json: serde_json::Value = serde_json::from_slice(&batch.stdout).unwrap();
+    assert_eq!(batch_json["succeeded"], 1);
+    assert!(root.join("album151/out/second.PNG").is_file());
+    assert!(!root.join("album151/out/extensionless").exists());
+
+    let sheet = exec_in(
+        root,
+        &[
+            "contact-sheet",
+            "-i",
+            "album151/in",
+            "-o",
+            "album151/sheet.png",
+        ],
+    );
+    assert!(sheet.status.success());
+
+    fs::copy(
+        root.join("album151/in/extensionless"),
+        root.join("album151/in/copied.png"),
+    )
+    .unwrap();
+    let complete = exec_in(
+        root,
+        &[
+            "batch",
+            "-i",
+            "album151/in",
+            "-o",
+            "album151/complete",
+            "--recursive",
+            "--json",
+        ],
+    );
+    assert!(complete.status.success());
+    let complete_json: serde_json::Value = serde_json::from_slice(&complete.stdout).unwrap();
+    assert_eq!(complete_json["succeeded"], 2);
+    assert!(root.join("album151/complete/copied.png").is_file());
+    assert!(root.join("album151/complete/second.PNG").is_file());
+    let verified = exec_in(
+        root,
+        &[
+            "batch",
+            "-i",
+            "album151/in",
+            "-o",
+            "album151/complete",
+            "--recursive",
+            "--verify-existing",
+            "--json",
+        ],
+    );
+    assert!(verified.status.success());
+    let verified_json: serde_json::Value = serde_json::from_slice(&verified.stdout).unwrap();
+    assert_eq!(verified_json["verified_existing"], 2);
+
+    for path in ["album151/default.png", "album151/upper.PNG"] {
+        let png = exec_in(root, &["sample", "-o", path]);
+        assert!(png.status.success());
+        assert!(
+            png.stderr.is_empty(),
+            "{}",
+            String::from_utf8_lossy(&png.stderr)
+        );
+    }
+    let failed = exec_in(root, &["sample", "-o", "album151/failed", "--width", "8"]);
+    assert!(!failed.status.success());
+    assert!(!String::from_utf8_lossy(&failed.stderr).contains("directly usable"));
+    let conflict = exec_in(root, &["sample", "-o", "album151/default.png"]);
+    assert!(!conflict.status.success());
+    assert!(!String::from_utf8_lossy(&conflict.stderr).contains("directly usable"));
+}

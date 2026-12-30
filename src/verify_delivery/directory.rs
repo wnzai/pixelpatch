@@ -73,6 +73,12 @@ impl Check {
         );
         if self.extra_files > 0 {
             println!("Review extra files before delivery and confirm which belong in this folder.");
+            println!(
+                "Unlisted reports, contact sheets, and other attachments are counted as extra entries. Keep the originals and trusted report unchanged."
+            );
+            println!(
+                "For a safe retry, use a new empty directory and copy only confirmed delivery images to the report's relative paths. Keep the report outside that directory, then rerun strict verification."
+            );
         }
         if self.unchecked > 0 {
             println!(

@@ -1100,6 +1100,34 @@ fn strict_first_line_reports_the_combined_result_in_both_terminal_modes() {
 }
 
 #[test]
+fn extra_file_guidance_preserves_the_check_and_describes_a_safe_retry() {
+    let dir = album();
+    let root = dir.path();
+    let received = root.join("received");
+    fs::write(received.join("audit.json"), b"report").unwrap();
+    fs::write(received.join("contact-sheet.png"), b"sheet").unwrap();
+    let before = inventory(root);
+    for mode in [&[][..], &["--issues-only"][..]] {
+        let text = strict(root, mode, 1);
+        assert!(
+            text.contains("Unlisted reports, contact sheets, and other attachments are counted as extra entries."),
+            "{text}"
+        );
+        assert!(
+            text.contains("Keep the originals and trusted report unchanged."),
+            "{text}"
+        );
+        assert!(text.contains("new empty directory"), "{text}");
+        assert!(text.contains("only confirmed delivery images"), "{text}");
+        assert!(text.contains("report's relative paths"), "{text}");
+        assert!(text.contains("report outside that directory"), "{text}");
+        assert!(text.contains("strict verification"), "{text}");
+        assert!(!text.contains("delete"), "{text}");
+    }
+    assert_eq!(inventory(root), before);
+}
+
+#[test]
 fn advertised_reject_extra_checks_a_real_batch_with_the_same_binary() {
     let temp = album();
     let root = temp.path();

@@ -932,8 +932,8 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     }
     plan.image(&args.output, &args.input, args.overwrite, false)?;
     if let Some(path) = &args.save_recipe {
-        check_recipe_output_path(path)?;
         plan.output(path, "--save-recipe", args.overwrite)?;
+        check_recipe_output_path(path)?;
     }
     validate_quality(args.quality)?;
 

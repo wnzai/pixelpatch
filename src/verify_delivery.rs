@@ -3,7 +3,7 @@ mod directory;
 mod open;
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
@@ -569,6 +569,28 @@ fn print_issues(checked: &Verification) {
     );
 }
 
+fn write_json(output: impl Write, value: &impl Serialize, pretty: bool) -> io::Result<()> {
+    let mut output = BufWriter::with_capacity(8 * 1024, output);
+    if pretty {
+        serde_json::to_writer_pretty(&mut output, value)?;
+    } else {
+        serde_json::to_writer(&mut output, value)?;
+    }
+    output.write_all(b"\n")?;
+    output.flush()
+}
+
+fn print_json(value: &impl Serialize, pretty: bool, status: i32) -> i32 {
+    if let Err(err) = write_json(io::stdout().lock(), value, pretty) {
+        let _ = writeln!(
+            io::stderr().lock(),
+            "error: writing verification JSON: {err}"
+        );
+        return status.max(1);
+    }
+    status
+}
+
 pub(super) fn command(
     report: &Path,
     root: &Path,
@@ -581,56 +603,147 @@ pub(super) fn command(
         Err(err) => {
             let message = format!("{err:#}");
             if json {
-                println!(
-                    "{}",
-                    serde_json::json!({"all_matched":false,"error":message})
+                return print_json(
+                    &serde_json::json!({"all_matched":false,"error":message}),
+                    false,
+                    2,
                 );
-            } else {
-                eprintln!("error: {}", message.escape_debug());
             }
+            eprintln!("error: {}", message.escape_debug());
             return 2;
         }
     };
+    let status = i32::from(!checked.all_matched);
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&checked).expect("serializable verification")
+        return print_json(&checked, true, status);
+    }
+    if let Some(directory) = &checked.directory_check {
+        directory.print_summary(
+            checked.all_matched,
+            checked.total_items - checked.counts.matched,
         );
+    }
+    if issues_only {
+        print_issues(&checked);
     } else {
-        if let Some(directory) = &checked.directory_check {
-            directory.print_summary(
-                checked.all_matched,
-                checked.total_items - checked.counts.matched,
-            );
+        println!("{}", checked.scope);
+        for item in &checked.items {
+            print_item(item);
         }
-        if issues_only {
-            print_issues(&checked);
-        } else {
-            println!("{}", checked.scope);
-            for item in &checked.items {
-                print_item(item);
-            }
-            print_shared(&checked);
+        print_shared(&checked);
+    }
+    let c = &checked.counts;
+    println!(
+        "{} listed, {} matched, {} different, {} missing, {} unreadable, {} unsafe, {} without evidence, {} not written. Report quality ({:?}): {}.",
+        checked.total_items,
+        c.matched,
+        c.mismatched,
+        c.missing,
+        c.unreadable,
+        c.unsafe_path,
+        c.no_basis,
+        c.not_written,
+        checked.policy_id,
+        checked.overall_status.as_str()
+    );
+    if let Some(directory) = &checked.directory_check {
+        directory.print_issues();
+    }
+    status
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct ShortWriter(Vec<u8>);
+
+    impl Write for ShortWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            let count = bytes.len().min(7);
+            self.0.extend_from_slice(&bytes[..count]);
+            Ok(count)
         }
-        let c = &checked.counts;
-        println!(
-            "{} listed, {} matched, {} different, {} missing, {} unreadable, {} unsafe, {} without evidence, {} not written. Report quality ({:?}): {}.",
-            checked.total_items,
-            c.matched,
-            c.mismatched,
-            c.missing,
-            c.unreadable,
-            c.unsafe_path,
-            c.no_basis,
-            c.not_written,
-            checked.policy_id,
-            checked.overall_status.as_str()
-        );
-        if let Some(directory) = &checked.directory_check {
-            directory.print_issues();
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
         }
     }
-    i32::from(!checked.all_matched)
+
+    #[test]
+    fn streaming_json_matches_previous_bytes_with_short_writes() {
+        let checked = Verification {
+            scope: STRICT_SCOPE,
+            all_matched: false,
+            total_items: 1,
+            counts: Counts {
+                missing: 1,
+                ..Counts::default()
+            },
+            policy_id: "default".into(),
+            overall_status: AuditSeverity::Pass,
+            delivery_counts: DeliveryCounts {
+                written: 1,
+                ..DeliveryCounts::default()
+            },
+            items: vec![Checked {
+                identity: None,
+                id: "é\"\\\n".repeat(3000),
+                output_relative_path: Some("album/é.jpg".into()),
+                delivery: Delivery::Written,
+                quality_status: AuditSeverity::Pass,
+                expected_sha256: Some("a".repeat(64)),
+                actual_sha256: None,
+                status: Status::Missing,
+            }],
+            directory_check: Some(directory::Check::default()),
+            shared: Vec::new(),
+        };
+        let mut output = ShortWriter::default();
+        write_json(&mut output, &checked, true).unwrap();
+        let expected = format!("{}\n", serde_json::to_string_pretty(&checked).unwrap());
+        assert_eq!(output.0, expected.as_bytes());
+
+        let diagnostic = serde_json::json!({"all_matched":false,"error":"é\"\\\n"});
+        let mut output = ShortWriter::default();
+        write_json(&mut output, &diagnostic, false).unwrap();
+        assert_eq!(output.0, format!("{diagnostic}\n").as_bytes());
+    }
+
+    struct FailingWriter {
+        bytes: Vec<u8>,
+        fail_write: bool,
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.fail_write {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.bytes.write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::ErrorKind::PermissionDenied.into())
+        }
+    }
+
+    #[test]
+    fn streaming_json_propagates_write_and_flush_errors() {
+        let mut writer = FailingWriter {
+            bytes: Vec::new(),
+            fail_write: true,
+        };
+        let err = write_json(&mut writer, &"a".repeat(32 * 1024), true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert!(writer.bytes.is_empty());
+
+        writer.fail_write = false;
+        let err = write_json(&mut writer, &"verification", true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(writer.bytes, b"\"verification\"\n");
+    }
 }
 
 #[cfg(test)]

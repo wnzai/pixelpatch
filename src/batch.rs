@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -435,9 +436,9 @@ pub fn run_batch_observing_errors(
         plan.input(file)?;
     }
     if let Some(path) = recipe_path {
-        plan.input(path)?;
+        plan.recipe(path)?;
     }
-    let mut jobs = Vec::with_capacity(files.len());
+    let mut jobs: Vec<PathBuf> = Vec::with_capacity(files.len());
     for input in &files {
         let rel = input.strip_prefix(&options.input_dir).map_err(|_| {
             PixelPatchError::BatchConflict(format!(
@@ -452,8 +453,32 @@ pub fn run_batch_observing_errors(
         } else if OutputFormat::from_path(&output).is_none() {
             output.set_extension("png");
         }
-        plan.image(&output, input, options.overwrite, true)?;
+        plan.image_job(input, &output);
         jobs.push(output);
+    }
+    // Group planned outputs by name only, without filesystem queries, so a
+    // conflict can name every input sharing an output, not just one pair.
+    let mut groups: HashMap<PathBuf, Vec<usize>> = HashMap::new();
+    for (index, output) in jobs.iter().enumerate() {
+        let rel = output.strip_prefix(&options.output_dir).unwrap_or(output);
+        groups.entry(key(rel)).or_default().push(index);
+    }
+    let mut shared: Vec<_> = groups
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .collect();
+    shared.sort();
+    plan.shared_outputs(
+        shared
+            .into_iter()
+            .map(|members| {
+                let inputs = members.iter().map(|&i| files[i].clone()).collect();
+                (jobs[members[0]].clone(), inputs)
+            })
+            .collect(),
+    );
+    for (input, output) in files.iter().zip(&jobs) {
+        plan.image(output, input, options.overwrite, true)?;
     }
     if verify {
         plan.verified_auxiliaries(options.contact_sheet.as_deref(), report_path)?;

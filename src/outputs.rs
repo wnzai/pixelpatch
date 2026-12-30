@@ -122,6 +122,17 @@ pub struct OutputPlan {
     root: Option<PathBuf>,
     inputs: HashMap<PathBuf, PathBuf>,
     outputs: HashMap<PathBuf, PathBuf>,
+    // The input whose image job reserved each output key.
+    image_inputs: HashMap<PathBuf, PathBuf>,
+    // Planned image output for each image input, as spelled by the caller.
+    // A recipe or other non-image input never appears here.
+    image_jobs: HashMap<PathBuf, PathBuf>,
+    // Inputs read as a recipe, keyed like `inputs`, with the `-r` spelling.
+    recipes: HashMap<PathBuf, PathBuf>,
+    // A recipe the image scan also listed: (scanned spelling, `-r` spelling).
+    scanned_recipe: Option<(PathBuf, PathBuf)>,
+    // Every planned output shared by several scanned inputs, in scan order.
+    shared_outputs: Vec<(PathBuf, Vec<PathBuf>)>,
     directories: HashMap<PathBuf, PathBuf>,
     checked_overwrites: HashSet<PathBuf>,
     batch_destinations: HashSet<PathBuf>,
@@ -156,6 +167,77 @@ impl OutputPlan {
             .entry(file_id(path)?)
             .or_insert_with(|| path.to_owned());
         Ok(())
+    }
+
+    /// Register a recipe file the command reads. Same checks as `input`.
+    pub(crate) fn recipe(&mut self, path: &Path) -> Result<()> {
+        let resolved = fs::canonicalize(path)
+            .map_err(|e| PixelPatchError::path_io("resolve input", path, e))?;
+        let key = key(&resolved);
+        // Batch registers every scanned image before the recipe, so an
+        // existing entry means the scan listed the recipe as an image.
+        if let Some(scanned) = self.inputs.get(&key) {
+            self.scanned_recipe = Some((scanned.clone(), path.to_owned()));
+        }
+        self.input(path)?;
+        self.recipes.insert(key, path.to_owned());
+        Ok(())
+    }
+
+    /// Record that `input` is an image whose job will write `output`, before
+    /// any reservation. Only affects which diagnostic a conflict reports.
+    pub(crate) fn image_job(&mut self, input: &Path, output: &Path) {
+        self.image_jobs.insert(input.to_owned(), output.to_owned());
+    }
+
+    /// Planned outputs that several scanned inputs share, computed by the
+    /// caller from the whole scan. Only used to word a conflict.
+    pub(crate) fn shared_outputs(&mut self, shared: Vec<(PathBuf, Vec<PathBuf>)>) {
+        self.shared_outputs = shared;
+    }
+
+    // True only when `other` is an image input whose own job writes the same
+    // file, as when converting `a.jpg` in place next to `a.png`.
+    fn maps_here(&self, other: &Path, key_here: &Path) -> bool {
+        self.image_jobs
+            .get(other)
+            .and_then(|planned| fs::canonicalize(planned).ok())
+            .is_some_and(|planned| key(&planned) == key_here)
+    }
+
+    // Word an image collision from the whole scan. When the scan also listed
+    // the recipe, a single pair can hide the other half of the fix.
+    fn duplicate_image(
+        &self,
+        first: &Path,
+        second: &Path,
+        earlier: &Path,
+        path: &Path,
+    ) -> PixelPatchError {
+        let Some((scanned, recipe)) = &self.scanned_recipe else {
+            return duplicate_image(first, second, earlier, path);
+        };
+        let mut recipe_output = None;
+        let mut pairs = Vec::new();
+        for (output, inputs) in &self.shared_outputs {
+            let images: Vec<&Path> = inputs
+                .iter()
+                .filter(|input| *input != scanned)
+                .map(PathBuf::as_path)
+                .collect();
+            if images.len() < inputs.len() {
+                recipe_output = Some((output.as_path(), images.clone()));
+            }
+            if images.len() > 1 {
+                pairs.push((output.as_path(), images));
+            }
+        }
+        // The planned groups mirror the reservations. Keep the actual pair
+        // if a filesystem rule joined names the plan kept apart.
+        if recipe_output.is_none() && pairs.is_empty() && first != scanned && second != scanned {
+            pairs.push((path, vec![first, second]));
+        }
+        scanned_recipe_collision(scanned, recipe, recipe_output, &pairs, path)
     }
 
     /// Only a matching image job can replace its own input. A hard link
@@ -337,6 +419,11 @@ impl OutputPlan {
         }
         let key = key(&resolved);
         if let Some(other) = self.outputs.get(&key) {
+            if let Some(input) = input
+                && let Some(first) = self.image_inputs.get(&key)
+            {
+                return Err(self.duplicate_image(first, input, other, path));
+            }
             return Err(duplicate(path, other, label));
         }
         if let Some(other) = self.directories.get(&key) {
@@ -366,6 +453,18 @@ impl OutputPlan {
                         diagnostic_path(other)
                     )));
                 }
+                // Another input already owns this name and also maps to it.
+                if let Some(input) = input
+                    && input != other
+                    && self.maps_here(other, &key)
+                {
+                    return Err(self.duplicate_image(other, input, other, path));
+                }
+                if let Some(input) = input
+                    && self.recipes.contains_key(&key)
+                {
+                    return Err(overwrites_recipe(input, path, other));
+                }
                 return Err(duplicate(path, other, label));
             }
             return Err(conflict(path, other));
@@ -386,6 +485,9 @@ impl OutputPlan {
         }
         if overwrite || meta.is_none() {
             self.writes.push(path.to_owned());
+        }
+        if let Some(input) = input {
+            self.image_inputs.insert(key.clone(), input.to_owned());
         }
         self.outputs.insert(key, path.to_owned());
         Ok(meta.is_some())
@@ -426,6 +528,113 @@ fn duplicate(path: &Path, other: &Path, label: &str) -> PixelPatchError {
         "multiple files would overwrite `{}` and `{}` ({label})",
         other.display(),
         path.display()
+    ))
+}
+
+// Name both sources. Folding or another spelling can hide why two names
+// map to one destination, so show each output spelling when they differ.
+fn duplicate_image(first: &Path, second: &Path, earlier: &Path, path: &Path) -> PixelPatchError {
+    let earlier = diagnostic_path(earlier);
+    let path = diagnostic_path(path);
+    let outputs = if earlier == path {
+        format!("`{path}`")
+    } else {
+        format!("`{earlier}` and `{path}`")
+    };
+    // Scan order, independent of which job reached the name first.
+    let (first, second) = if first <= second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    PixelPatchError::BatchConflict(format!(
+        "multiple files would overwrite {outputs} (image): inputs `{}` and `{}` both map to this output. \
+         Nothing was written. To keep independent copies, move them into separate subdirectories \
+         and run with --recursive to keep that layout, or rename one copy. \
+         --overwrite cannot keep both and is not recommended here",
+        diagnostic_path(first),
+        diagnostic_path(second)
+    ))
+}
+
+fn quoted(paths: &[&Path]) -> String {
+    let quoted: Vec<String> = paths
+        .iter()
+        .map(|path| format!("`{}`", diagnostic_path(path)))
+        .collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+// The recipe sits in the scanned input directory under an image name, so the
+// scan lists it as an image too. Name it and every real image collision, so
+// one retry can fix both. Changing only -o or splitting keeps it scanned.
+fn scanned_recipe_collision(
+    scanned: &Path,
+    recipe: &Path,
+    recipe_output: Option<(&Path, Vec<&Path>)>,
+    pairs: &[(&Path, Vec<&Path>)],
+    path: &Path,
+) -> PixelPatchError {
+    let mut message = format!(
+        "multiple files would overwrite `{}` (image). Nothing was written. \
+         The input scan includes the recipe `{}`",
+        diagnostic_path(path),
+        diagnostic_path(scanned)
+    );
+    if diagnostic_path(scanned) != diagnostic_path(recipe) {
+        write!(message, " (given as -r `{}`)", diagnostic_path(recipe)).unwrap();
+    }
+    match recipe_output {
+        Some((output, images)) if !images.is_empty() => write!(
+            message,
+            ", so it and {} {} {} map to `{}`",
+            if images.len() == 1 { "input" } else { "inputs" },
+            quoted(&images),
+            if images.len() == 1 { "both" } else { "all" },
+            diagnostic_path(output)
+        )
+        .unwrap(),
+        _ => message.push_str(" as an image"),
+    }
+    message.push_str(
+        ". In an independent copy, move the recipe outside the scanned input directory \
+         with a .json name and update -r to that path.",
+    );
+    if !pairs.is_empty() {
+        let pairs: Vec<String> = pairs
+            .iter()
+            .map(|(output, images)| {
+                format!("{} map to `{}`", quoted(images), diagnostic_path(output))
+            })
+            .collect();
+        write!(
+            message,
+            " Separate images also share an output: {}. In the same copy, move those \
+             images into separate subdirectories and run with --recursive, or rename \
+             all but one.",
+            pairs.join("; ")
+        )
+        .unwrap();
+    }
+    message.push_str(
+        " Then retry with a new empty output directory. \
+         Changing only -o or only splitting directories keeps the recipe in the scan",
+    );
+    PixelPatchError::BatchConflict(message)
+}
+
+fn overwrites_recipe(input: &Path, path: &Path, recipe: &Path) -> PixelPatchError {
+    PixelPatchError::BatchConflict(format!(
+        "multiple files would overwrite `{}` (image): the output for input `{}` is the \
+         recipe `{}` that this batch reads. Nothing was written. Choose an output \
+         directory that does not contain the recipe, or move the recipe elsewhere",
+        diagnostic_path(path),
+        diagnostic_path(input),
+        diagnostic_path(recipe)
     ))
 }
 

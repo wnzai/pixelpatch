@@ -263,9 +263,12 @@ impl OutputPlan {
     /// Reject a batch whose image scan also lists the recipe it reads. Runs
     /// after image reservations, so a combined collision keeps its wording,
     /// and before any output, staging directory or report exists.
-    pub(crate) fn check_scanned_recipe(&self) -> Result<()> {
+    pub(crate) fn check_scanned_recipe(&self, scan: &[PathBuf]) -> Result<()> {
         match &self.scanned_recipe {
-            Some((scanned, recipe)) => Err(scanned_recipe_only(scanned, recipe)),
+            Some((scanned, recipe)) => Err(scanned_recipe_only(
+                &recipe_aliases(scan, scanned, recipe),
+                recipe,
+            )),
             None => Ok(()),
         }
     }
@@ -283,16 +286,16 @@ impl OutputPlan {
         let Some((scanned, recipe)) = &self.scanned_recipe else {
             return duplicate_image(first, second, earlier, path);
         };
-        let mut recipe_output = None;
+        let aliases = recipe_aliases(jobs.inputs, scanned, recipe);
+        let is_recipe = |input: &Path| aliases.contains(&input);
+        let mut recipe_outputs = Vec::new();
         let mut pairs = Vec::new();
         for (output, inputs) in jobs.shared_outputs() {
-            let images: Vec<&Path> = inputs
-                .iter()
-                .copied()
-                .filter(|input| *input != scanned)
-                .collect();
-            if images.len() < inputs.len() {
-                recipe_output = Some((output, images.clone()));
+            // Recipe aliases are never real images, so they never form or
+            // join an image group.
+            let images: Vec<&Path> = inputs.iter().copied().filter(|i| !is_recipe(i)).collect();
+            if images.len() < inputs.len() && !images.is_empty() {
+                recipe_outputs.push((output, images.clone()));
             }
             if images.len() > 1 {
                 pairs.push((output, images));
@@ -300,10 +303,11 @@ impl OutputPlan {
         }
         // The planned groups mirror the reservations. Keep the actual pair
         // if a filesystem rule joined names the plan kept apart.
-        if recipe_output.is_none() && pairs.is_empty() && first != scanned && second != scanned {
+        if recipe_outputs.is_empty() && pairs.is_empty() && !is_recipe(first) && !is_recipe(second)
+        {
             pairs.push((path, vec![first, second]));
         }
-        scanned_recipe_collision(scanned, recipe, recipe_output, &pairs, path)
+        scanned_recipe_collision(&aliases, recipe, &recipe_outputs, &pairs, path)
     }
 
     /// Only a matching image job can replace its own input. A hard link
@@ -516,6 +520,17 @@ impl OutputPlan {
                     && let Some(first) = id.as_ref().and_then(|id| self.existing.get(id))
                     && first != other
                 {
+                    // The shared file is the recipe: no image can be edited
+                    // here, and a separate output would still scan it.
+                    if let Some((scanned, recipe)) = &self.scanned_recipe
+                        && scanned == first
+                        && let Some((jobs, _)) = job
+                    {
+                        return Err(scanned_recipe_only(
+                            &recipe_aliases(jobs.inputs, scanned, recipe),
+                            recipe,
+                        ));
+                    }
                     return Err(PixelPatchError::BatchConflict(format!(
                         "cannot edit `{}` and `{}` in place because they share the same file. \
                          Use a separate output directory, or back up both paths and verify \
@@ -642,37 +657,38 @@ fn quoted(paths: &[&Path]) -> String {
 // scan lists it as an image too. Name it and every real image collision, so
 // one retry can fix both. Changing only -o or splitting keeps it scanned.
 fn scanned_recipe_collision(
-    scanned: &Path,
+    aliases: &[&Path],
     recipe: &Path,
-    recipe_output: Option<(&Path, Vec<&Path>)>,
+    recipe_outputs: &[(&Path, Vec<&Path>)],
     pairs: &[(&Path, Vec<&Path>)],
     path: &Path,
 ) -> PixelPatchError {
     let mut message = format!(
         "multiple files would overwrite `{}` (image). Nothing was written. \
-         The input scan includes the recipe `{}`",
+         The input scan includes the recipe {}",
         diagnostic_path(path),
-        diagnostic_path(scanned)
+        recipe_names(aliases, recipe)
     );
-    if diagnostic_path(scanned) != diagnostic_path(recipe) {
-        write!(message, " (given as -r `{}`)", diagnostic_path(recipe)).unwrap();
+    if recipe_outputs.is_empty() {
+        message.push_str(" as an image");
+    } else {
+        let groups: Vec<String> = recipe_outputs
+            .iter()
+            .map(|(output, images)| {
+                format!(
+                    "{} {} {} map to `{}`",
+                    if images.len() == 1 { "input" } else { "inputs" },
+                    quoted(images),
+                    if images.len() == 1 { "both" } else { "all" },
+                    diagnostic_path(output)
+                )
+            })
+            .collect();
+        write!(message, ", so it and {}", groups.join("; it and ")).unwrap();
     }
-    match recipe_output {
-        Some((output, images)) if !images.is_empty() => write!(
-            message,
-            ", so it and {} {} {} map to `{}`",
-            if images.len() == 1 { "input" } else { "inputs" },
-            quoted(&images),
-            if images.len() == 1 { "both" } else { "all" },
-            diagnostic_path(output)
-        )
-        .unwrap(),
-        _ => message.push_str(" as an image"),
-    }
-    message.push_str(
-        ". In an independent copy, move the recipe outside the scanned input directory \
-         with a .json name and update -r to that path.",
-    );
+    message.push_str(". In an independent copy, ");
+    message.push_str(move_recipe_advice(aliases));
+    message.push_str(" and update -r to that path.");
     if !pairs.is_empty() {
         let pairs: Vec<String> = pairs
             .iter()
@@ -696,21 +712,65 @@ fn scanned_recipe_collision(
     PixelPatchError::BatchConflict(message)
 }
 
-fn scanned_recipe_only(scanned: &Path, recipe: &Path) -> PixelPatchError {
-    let mut message = format!(
-        "the input scan includes the recipe `{}`",
-        diagnostic_path(scanned)
-    );
-    if diagnostic_path(scanned) != diagnostic_path(recipe) {
-        write!(message, " (given as -r `{}`)", diagnostic_path(recipe)).unwrap();
+// Every scanned name that is the recipe file itself, in scan order. Only run
+// once a conflict is reported: it inspects each scanned path. A recipe with
+// a single link needs no inspection. On Windows the link count is unknown.
+fn recipe_aliases<'a>(scan: &'a [PathBuf], first: &'a Path, recipe: &Path) -> Vec<&'a Path> {
+    let Ok(id) = file_id(recipe) else {
+        return vec![first];
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fs::metadata(recipe).is_ok_and(|meta| meta.nlink() <= 1) {
+            return vec![first];
+        }
     }
-    message.push_str(
-        ", so the batch would also process it as an image. Nothing was written. \
-         In an independent copy, move the recipe outside the scanned input directory \
-         with a .json name, update -r to that path, and retry with a new empty output \
-         directory. Changing only -o keeps the recipe in the scan",
-    );
-    PixelPatchError::BatchConflict(message)
+    let mut aliases: Vec<&Path> = scan
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|path| *path == first || file_id(path).is_ok_and(|other| other == id))
+        .collect();
+    if aliases.is_empty() {
+        aliases.push(first);
+    }
+    aliases
+}
+
+// `in/b.png`, or `in/b.png` and `in/sub/c.png` (the same file), plus the -r
+// spelling when it differs from every scanned name.
+fn recipe_names(aliases: &[&Path], recipe: &Path) -> String {
+    let mut names = quoted(aliases);
+    let given = diagnostic_path(recipe);
+    let shown = aliases.iter().any(|alias| diagnostic_path(alias) == given);
+    match (aliases.len() > 1, shown) {
+        (true, true) => names.push_str(" (the same file)"),
+        (true, false) => write!(names, " (the same file, given as -r `{given}`)").unwrap(),
+        (false, true) => {}
+        (false, false) => write!(names, " (given as -r `{given}`)").unwrap(),
+    }
+    names
+}
+
+// Each caller appends its own "update -r to that path" clause.
+fn move_recipe_advice(aliases: &[&Path]) -> &'static str {
+    if aliases.len() > 1 {
+        "move every listed name outside the scanned input directory (a plain copy \
+         turns these links into separate files), keep a single copy with a .json name"
+    } else {
+        "move the recipe outside the scanned input directory with a .json name"
+    }
+}
+
+fn scanned_recipe_only(aliases: &[&Path], recipe: &Path) -> PixelPatchError {
+    PixelPatchError::BatchConflict(format!(
+        "the input scan includes the recipe {}, so the batch would also process it as \
+         an image. Nothing was written. In an independent copy, {}, update -r to that \
+         path, and retry with a new empty output directory. Changing only -o keeps the \
+         recipe in the scan",
+        recipe_names(aliases, recipe),
+        move_recipe_advice(aliases)
+    ))
 }
 
 fn overwrites_recipe(input: &Path, path: &Path, recipe: &Path) -> PixelPatchError {

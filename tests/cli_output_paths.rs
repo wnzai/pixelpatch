@@ -3828,3 +3828,137 @@ fn a_case_variant_on_a_case_sensitive_volume_is_not_the_recipe() {
         }
     }
 }
+
+// One recipe file reached through two scanned hard links and a symbolic -r
+// path outside the scan. Listing only the first name sends a plain copy into
+// a second failure, so every alias is named and one retry must succeed.
+#[cfg(unix)]
+#[test]
+fn every_scanned_alias_of_the_recipe_is_named_for_a_single_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("in/sub")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("source.json"), recipe_bytes()).unwrap();
+    fs::hard_link(root.join("source.json"), root.join("in/b.png")).unwrap();
+    fs::hard_link(root.join("source.json"), root.join("in/sub/c.png")).unwrap();
+    std::os::unix::fs::symlink("source.json", root.join("alias.json")).unwrap();
+    let expected = "the input scan includes the recipe `in/b.png` and `in/sub/c.png` \
+        (the same file, given as -r `alias.json`), so the batch would also process it as an \
+        image. Nothing was written. In an independent copy, move every listed name outside \
+        the scanned input directory (a plain copy turns these links into separate files), \
+        keep a single copy with a .json name, update -r to that path, and retry with a new \
+        empty output directory. Changing only -o keeps the recipe in the scan";
+    for out in ["out", "in"] {
+        for overwrite in ["", " --overwrite"] {
+            if out == "in" && overwrite.is_empty() {
+                continue;
+            }
+            let args = format!(
+                "batch --recursive -i in -o {out} -r alias.json --format png \
+                 --audit-report r.json --include-delivery{overwrite}"
+            );
+            let before = snapshot(root);
+            let result = run(root, &args);
+            assert_eq!(result.status.code(), Some(1), "{args:?}");
+            assert!(result.stdout.is_empty());
+            let error = String::from_utf8(result.stderr).unwrap();
+            assert!(error.contains(expected), "{args:?}\n{error}");
+            assert_eq!(snapshot(root), before, "{args:?}");
+            assert!(!root.join("out").exists() && !root.join("r.json").exists());
+            no_staging(root);
+        }
+    }
+    // -r through a scanned name lists it without a separate -r note.
+    let result = run(
+        root,
+        "batch --recursive -i in -o out -r in/sub/c.png --format png",
+    );
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains("recipe `in/b.png` and `in/sub/c.png` (the same file), so"),
+        "{error}"
+    );
+
+    // Follow the advice once: a plain recursive copy, then move every
+    // listed name out and keep one as .json.
+    let originals = snapshot(root);
+    let mut stack = vec![PathBuf::from("in")];
+    while let Some(dir) = stack.pop() {
+        fs::create_dir_all(root.join("copy").join(dir.strip_prefix("in").unwrap())).unwrap();
+        for entry in fs::read_dir(root.join(&dir)).unwrap() {
+            let entry = entry.unwrap();
+            let rel = dir.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(rel);
+            } else {
+                fs::copy(
+                    entry.path(),
+                    root.join("copy").join(rel.strip_prefix("in").unwrap()),
+                )
+                .unwrap();
+            }
+        }
+    }
+    fs::rename(root.join("copy/b.png"), root.join("cfg.json")).unwrap();
+    fs::rename(root.join("copy/sub/c.png"), root.join("spare.json")).unwrap();
+    let out = succeed(
+        root,
+        "batch --recursive -i copy -o clean -r cfg.json --format png \
+         --audit-report clean.json --include-delivery",
+    );
+    assert!(out.contains("1 written · 0 failed"), "{out}");
+    succeed(
+        root,
+        "verify-delivery --root clean --report clean.json --reject-extra",
+    );
+    succeed(
+        root,
+        "batch -i copy -o ref --format png --preset clean-product",
+    );
+    assert_eq!(
+        fs::read(root.join("clean/a.png")).unwrap(),
+        fs::read(root.join("ref/a.png")).unwrap()
+    );
+    let now = snapshot(root);
+    for (path, entry) in originals {
+        assert_eq!(now.get(&path), Some(&entry), "{path:?}");
+    }
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(fs::metadata(root.join("source.json")).unwrap().nlink(), 3);
+}
+
+// In a combined collision, a second alias of the recipe that shares an
+// output with it is not a real image group.
+#[cfg(unix)]
+#[test]
+fn recipe_aliases_never_form_an_image_group_in_a_combined_collision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("in/a.png"), recipe_bytes()).unwrap();
+    fs::hard_link(root.join("in/a.png"), root.join("in/a.webp")).unwrap();
+    fs::write(root.join("in/b.bmp"), image_bytes("b.bmp")).unwrap();
+    fs::write(root.join("in/b.jpg"), image_bytes("b.jpg")).unwrap();
+    let before = snapshot(root);
+    let result = run(root, "batch -i in -o out --format png -r in/a.png");
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        error.contains(
+            "The input scan includes the recipe `in/a.png` and `in/a.webp` (the same file), \
+             so it and input `in/a.jpg` both map to `out/a.png`."
+        ),
+        "{error}"
+    );
+    assert!(
+        error.contains(
+            "Separate images also share an output: `in/b.bmp` and `in/b.jpg` map to `out/b.png`."
+        ),
+        "{error}"
+    );
+    assert!(!error.contains("`in/a.jpg` and `in/a.webp` map"), "{error}");
+    assert!(error.contains("move every listed name outside"), "{error}");
+    assert_eq!(snapshot(root), before);
+}

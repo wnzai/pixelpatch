@@ -3724,7 +3724,6 @@ fn recipes_outside_the_scan_keep_working() {
     assert!(root.join("broken/a.png").is_file());
 }
 
-#[cfg(unix)]
 #[test]
 fn scanned_recipe_identity_follows_links_not_names() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3732,6 +3731,7 @@ fn scanned_recipe_identity_follows_links_not_names() {
     fs::create_dir(root.join("in")).unwrap();
     fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
     fs::write(root.join("in/settings.png"), recipe_bytes()).unwrap();
+    let scanned = native(&["in", "settings.png"]);
     // A hard link outside the scan is still the scanned file.
     fs::hard_link(root.join("in/settings.png"), root.join("hard.json")).unwrap();
     scanned_recipe_rejected(
@@ -3747,32 +3747,35 @@ fn scanned_recipe_identity_follows_links_not_names() {
             "--format",
             "png",
         ],
-        "in/settings.png",
+        &scanned,
         Some("hard.json"),
     );
-    // So is a symbolic link to it.
-    std::os::unix::fs::symlink("in/settings.png", root.join("soft.json")).unwrap();
-    scanned_recipe_rejected(
-        root,
-        &[
-            "batch",
-            "-i",
-            "in",
-            "-r",
-            "soft.json",
-            "-o",
-            "out",
-            "--format",
-            "png",
-        ],
-        "in/settings.png",
-        Some("soft.json"),
-    );
+    // So is a symbolic link to it. Windows needs a privilege for these.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("in/settings.png", root.join("soft.json")).unwrap();
+        scanned_recipe_rejected(
+            root,
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-r",
+                "soft.json",
+                "-o",
+                "out",
+                "--format",
+                "png",
+            ],
+            &scanned,
+            Some("soft.json"),
+        );
+        fs::remove_file(root.join("soft.json")).unwrap();
+    }
     // An independent copy with the same bytes is a different file.
     fs::copy(root.join("in/settings.png"), root.join("copy.json")).unwrap();
     fs::remove_file(root.join("in/settings.png")).unwrap();
     fs::remove_file(root.join("hard.json")).unwrap();
-    fs::remove_file(root.join("soft.json")).unwrap();
     succeed(root, "batch -i in -r copy.json -o out --format png");
 }
 
@@ -3829,10 +3832,60 @@ fn a_case_variant_on_a_case_sensitive_volume_is_not_the_recipe() {
     }
 }
 
-// One recipe file reached through two scanned hard links and a symbolic -r
-// path outside the scan. Listing only the first name sends a plain copy into
-// a second failure, so every alias is named and one retry must succeed.
-#[cfg(unix)]
+fn expected_alias_rejection(given: Option<&str>) -> String {
+    let b = native(&["in", "b.png"]);
+    let c = native(&["in", "sub", "c.png"]);
+    let note = match given {
+        Some(given) => format!("the same file, given as -r `{given}`"),
+        None => "the same file".to_owned(),
+    };
+    format!(
+        "the input scan includes the recipe `{b}` and `{c}` ({note}), so the batch would \
+         also process it as an image. Nothing was written. In an independent copy, move \
+         every listed name outside the scanned input directory (a plain copy turns these \
+         links into separate files), keep a single copy with a .json name, update -r to \
+         that path, and retry with a new empty output directory. Changing only -o keeps \
+         the recipe in the scan"
+    )
+}
+
+fn rejected_without_writes(root: &Path, args: &str, expected: &[&str], wrong: &[&str]) {
+    let before = snapshot(root);
+    let result = run(root, args);
+    assert_eq!(result.status.code(), Some(1), "{args:?}");
+    assert!(result.stdout.is_empty(), "{args:?}");
+    let error = String::from_utf8(result.stderr).unwrap();
+    for part in expected {
+        assert!(error.contains(part), "{args:?}\n{part}\n{error}");
+    }
+    for part in wrong.iter().chain(&["cannot edit", "not a recognized"]) {
+        assert!(!error.contains(part), "{args:?} {error}");
+    }
+    assert_eq!(snapshot(root), before, "{args:?}");
+    assert!(!root.join("out").exists() && !root.join("r.json").exists());
+    no_staging(root);
+}
+
+fn plain_copy(root: &Path, from: &str, to: &str) {
+    let mut stack = vec![PathBuf::new()];
+    while let Some(rel) = stack.pop() {
+        fs::create_dir_all(root.join(to).join(&rel)).unwrap();
+        for entry in fs::read_dir(root.join(from).join(&rel)).unwrap() {
+            let entry = entry.unwrap();
+            let child = rel.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(child);
+            } else {
+                fs::copy(entry.path(), root.join(to).join(child)).unwrap();
+            }
+        }
+    }
+}
+
+// One recipe file reached through two scanned hard links, with -r outside
+// the scan. Listing only the first name sends a plain copy into a second
+// failure, so every alias is named and one retry must succeed. Plain hard
+// links, so this also runs on Windows; the symbolic -r case is Unix only.
 #[test]
 fn every_scanned_alias_of_the_recipe_is_named_for_a_single_retry() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3842,64 +3895,43 @@ fn every_scanned_alias_of_the_recipe_is_named_for_a_single_retry() {
     fs::write(root.join("source.json"), recipe_bytes()).unwrap();
     fs::hard_link(root.join("source.json"), root.join("in/b.png")).unwrap();
     fs::hard_link(root.join("source.json"), root.join("in/sub/c.png")).unwrap();
-    std::os::unix::fs::symlink("source.json", root.join("alias.json")).unwrap();
-    let expected = "the input scan includes the recipe `in/b.png` and `in/sub/c.png` \
-        (the same file, given as -r `alias.json`), so the batch would also process it as an \
-        image. Nothing was written. In an independent copy, move every listed name outside \
-        the scanned input directory (a plain copy turns these links into separate files), \
-        keep a single copy with a .json name, update -r to that path, and retry with a new \
-        empty output directory. Changing only -o keeps the recipe in the scan";
-    for out in ["out", "in"] {
-        for overwrite in ["", " --overwrite"] {
-            if out == "in" && overwrite.is_empty() {
-                continue;
-            }
-            let args = format!(
-                "batch --recursive -i in -o {out} -r alias.json --format png \
+    let wrong = ["share an output", "inputs `"];
+    let expected = expected_alias_rejection(Some("source.json"));
+    for (out, overwrite) in [("out", ""), ("out", " --overwrite"), ("in", " --overwrite")] {
+        rejected_without_writes(
+            root,
+            &format!(
+                "batch --recursive -i in -o {out} -r source.json --format png \
                  --audit-report r.json --include-delivery{overwrite}"
-            );
-            let before = snapshot(root);
-            let result = run(root, &args);
-            assert_eq!(result.status.code(), Some(1), "{args:?}");
-            assert!(result.stdout.is_empty());
-            let error = String::from_utf8(result.stderr).unwrap();
-            assert!(error.contains(expected), "{args:?}\n{error}");
-            assert_eq!(snapshot(root), before, "{args:?}");
-            assert!(!root.join("out").exists() && !root.join("r.json").exists());
-            no_staging(root);
-        }
+            ),
+            &[&expected],
+            &wrong,
+        );
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("source.json", root.join("alias.json")).unwrap();
+        rejected_without_writes(
+            root,
+            "batch --recursive -i in -o out -r alias.json --format png",
+            &[&expected_alias_rejection(Some("alias.json"))],
+            &wrong,
+        );
+        fs::remove_file(root.join("alias.json")).unwrap();
     }
     // -r through a scanned name lists it without a separate -r note.
-    let result = run(
+    let c = native(&["in", "sub", "c.png"]);
+    rejected_without_writes(
         root,
-        "batch --recursive -i in -o out -r in/sub/c.png --format png",
-    );
-    let error = String::from_utf8(result.stderr).unwrap();
-    assert!(
-        error.contains("recipe `in/b.png` and `in/sub/c.png` (the same file), so"),
-        "{error}"
+        &format!("batch --recursive -i in -o out -r {c} --format png"),
+        &[&expected_alias_rejection(None)],
+        &wrong,
     );
 
     // Follow the advice once: a plain recursive copy, then move every
     // listed name out and keep one as .json.
     let originals = snapshot(root);
-    let mut stack = vec![PathBuf::from("in")];
-    while let Some(dir) = stack.pop() {
-        fs::create_dir_all(root.join("copy").join(dir.strip_prefix("in").unwrap())).unwrap();
-        for entry in fs::read_dir(root.join(&dir)).unwrap() {
-            let entry = entry.unwrap();
-            let rel = dir.join(entry.file_name());
-            if entry.file_type().unwrap().is_dir() {
-                stack.push(rel);
-            } else {
-                fs::copy(
-                    entry.path(),
-                    root.join("copy").join(rel.strip_prefix("in").unwrap()),
-                )
-                .unwrap();
-            }
-        }
-    }
+    plain_copy(root, "in", "copy");
     fs::rename(root.join("copy/b.png"), root.join("cfg.json")).unwrap();
     fs::rename(root.join("copy/sub/c.png"), root.join("spare.json")).unwrap();
     let out = succeed(
@@ -3924,13 +3956,10 @@ fn every_scanned_alias_of_the_recipe_is_named_for_a_single_retry() {
     for (path, entry) in originals {
         assert_eq!(now.get(&path), Some(&entry), "{path:?}");
     }
-    use std::os::unix::fs::MetadataExt;
-    assert_eq!(fs::metadata(root.join("source.json")).unwrap().nlink(), 3);
 }
 
 // In a combined collision, a second alias of the recipe that shares an
 // output with it is not a real image group.
-#[cfg(unix)]
 #[test]
 fn recipe_aliases_never_form_an_image_group_in_a_combined_collision() {
     let tmp = tempfile::tempdir().unwrap();
@@ -3941,24 +3970,94 @@ fn recipe_aliases_never_form_an_image_group_in_a_combined_collision() {
     fs::hard_link(root.join("in/a.png"), root.join("in/a.webp")).unwrap();
     fs::write(root.join("in/b.bmp"), image_bytes("b.bmp")).unwrap();
     fs::write(root.join("in/b.jpg"), image_bytes("b.jpg")).unwrap();
-    let before = snapshot(root);
-    let result = run(root, "batch -i in -o out --format png -r in/a.png");
-    assert_eq!(result.status.code(), Some(1));
-    let error = String::from_utf8(result.stderr).unwrap();
-    assert!(
-        error.contains(
-            "The input scan includes the recipe `in/a.png` and `in/a.webp` (the same file), \
-             so it and input `in/a.jpg` both map to `out/a.png`."
-        ),
-        "{error}"
+    let [recipe, a_jpg, a_webp, b_bmp, b_jpg] =
+        ["a.png", "a.jpg", "a.webp", "b.bmp", "b.jpg"].map(|name| native(&["in", name]));
+    let [out_a, out_b] = ["a.png", "b.png"].map(|name| native(&["out", name]));
+    rejected_without_writes(
+        root,
+        &format!("batch -i in -o out --format png -r {recipe}"),
+        &[
+            &format!(
+                "The input scan includes the recipe `{recipe}` and `{a_webp}` (the same file), \
+                 so it and input `{a_jpg}` both map to `{out_a}`."
+            ),
+            &format!(
+                "Separate images also share an output: `{b_bmp}` and `{b_jpg}` map to `{out_b}`."
+            ),
+            "move every listed name outside",
+        ],
+        &[&format!("`{a_jpg}` and `{a_webp}` map")],
     );
-    assert!(
-        error.contains(
-            "Separate images also share an output: `in/b.bmp` and `in/b.jpg` map to `out/b.png`."
-        ),
-        "{error}"
+}
+
+// In place, two recipe aliases meet before any real image pair is reserved.
+// The rejection must still come from the whole scan and name the real `z`
+// pair, so a single retry following it succeeds. With no real pair, only
+// the recipe is reported.
+#[test]
+fn an_early_in_place_recipe_alias_still_reports_real_image_groups() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/aa.png"), recipe_bytes()).unwrap();
+    fs::hard_link(root.join("in/aa.png"), root.join("in/bb.png")).unwrap();
+    fs::write(root.join("in/z.jpg"), image_bytes("z.jpg")).unwrap();
+    fs::write(root.join("in/z.png"), image_bytes("z.png")).unwrap();
+    let [aa, bb, z_jpg, z_png] = ["aa.png", "bb.png", "z.jpg", "z.png"].map(|n| native(&["in", n]));
+    let recipe_part = format!(
+        "The input scan includes the recipe `{aa}` and `{bb}` (the same file) as an image."
     );
-    assert!(!error.contains("`in/a.jpg` and `in/a.webp` map"), "{error}");
-    assert!(error.contains("move every listed name outside"), "{error}");
-    assert_eq!(snapshot(root), before);
+    for out in ["in", "out"] {
+        let target = native(&[out, "z.png"]);
+        rejected_without_writes(
+            root,
+            &format!("batch -i in -o {out} --overwrite --format png -r {aa}"),
+            &[
+                &format!("multiple files would overwrite `{target}` (image). Nothing was written."),
+                &recipe_part,
+                &format!(
+                    "Separate images also share an output: `{z_jpg}` and `{z_png}` map to \
+                     `{target}`."
+                ),
+                "move every listed name outside",
+                "separate subdirectories and run with --recursive, or rename all but one",
+                "new empty output directory",
+            ],
+            &[&format!("`{aa}` and `{bb}` map"), "inputs `"],
+        );
+    }
+
+    // Follow both parts in one retry.
+    let originals = snapshot(root);
+    fs::create_dir_all(root.join("copy/jpg")).unwrap();
+    fs::create_dir_all(root.join("copy/png")).unwrap();
+    fs::copy(root.join("in/z.jpg"), root.join("copy/jpg/z.jpg")).unwrap();
+    fs::copy(root.join("in/z.png"), root.join("copy/png/z.png")).unwrap();
+    fs::copy(root.join("in/aa.png"), root.join("cfg.json")).unwrap();
+    let out = succeed(
+        root,
+        "batch -i copy -o fresh --recursive --format png -r cfg.json \
+         --audit-report fresh.json --include-delivery",
+    );
+    assert!(out.contains("2 written · 0 failed"), "{out}");
+    succeed(
+        root,
+        "verify-delivery --root fresh --report fresh.json --reject-extra",
+    );
+    let now = snapshot(root);
+    for (path, entry) in originals {
+        assert_eq!(now.get(&path), Some(&entry), "{path:?}");
+    }
+
+    // Without the real pair, in place reports only the recipe.
+    fs::remove_file(root.join("in/z.png")).unwrap();
+    rejected_without_writes(
+        root,
+        &format!("batch -i in -o in --overwrite --format png -r {aa}"),
+        &[&format!(
+            "the input scan includes the recipe `{aa}` and `{bb}` (the same file), so the \
+             batch would also process it as an image."
+        )],
+        &["share an output", "inputs `", "--recursive"],
+    );
 }

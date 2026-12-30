@@ -283,9 +283,26 @@ impl OutputPlan {
         earlier: &Path,
         path: &Path,
     ) -> PixelPatchError {
-        let Some((scanned, recipe)) = &self.scanned_recipe else {
+        if self.scanned_recipe.is_none() {
             return duplicate_image(first, second, earlier, path);
-        };
+        }
+        self.recipe_conflict(jobs, Some((first, second)), path)
+    }
+
+    // Report a scanned recipe from the whole scan: every alias of the recipe
+    // and every real image group, however early the reservation stopped. A
+    // collision between recipe aliases alone is no image group, so with no
+    // real group this is the plain scanned-recipe rejection.
+    fn recipe_conflict(
+        &self,
+        jobs: &ImageJobs<'_>,
+        pair: Option<(&Path, &Path)>,
+        path: &Path,
+    ) -> PixelPatchError {
+        let (scanned, recipe) = self
+            .scanned_recipe
+            .as_ref()
+            .expect("only called for a scanned recipe");
         let aliases = recipe_aliases(jobs.inputs, scanned, recipe);
         let is_recipe = |input: &Path| aliases.contains(&input);
         let mut recipe_outputs = Vec::new();
@@ -303,10 +320,27 @@ impl OutputPlan {
         }
         // The planned groups mirror the reservations. Keep the actual pair
         // if a filesystem rule joined names the plan kept apart.
-        if recipe_outputs.is_empty() && pairs.is_empty() && !is_recipe(first) && !is_recipe(second)
+        if recipe_outputs.is_empty()
+            && pairs.is_empty()
+            && let Some((first, second)) = pair
+            && !is_recipe(first)
+            && !is_recipe(second)
         {
             pairs.push((path, vec![first, second]));
         }
+        if recipe_outputs.is_empty() && pairs.is_empty() {
+            return scanned_recipe_only(&aliases, recipe);
+        }
+        // Without an image pair, the reservation stopped on a recipe alias.
+        // Headline a real collision instead.
+        let path = match pair {
+            Some(_) => path,
+            None => recipe_outputs
+                .iter()
+                .chain(&pairs)
+                .next()
+                .map_or(path, |g| g.0),
+        };
         scanned_recipe_collision(&aliases, recipe, &recipe_outputs, &pairs, path)
     }
 
@@ -522,14 +556,11 @@ impl OutputPlan {
                 {
                     // The shared file is the recipe: no image can be edited
                     // here, and a separate output would still scan it.
-                    if let Some((scanned, recipe)) = &self.scanned_recipe
+                    if let Some((scanned, _)) = &self.scanned_recipe
                         && scanned == first
                         && let Some((jobs, _)) = job
                     {
-                        return Err(scanned_recipe_only(
-                            &recipe_aliases(jobs.inputs, scanned, recipe),
-                            recipe,
-                        ));
+                        return Err(self.recipe_conflict(&jobs, None, path));
                     }
                     return Err(PixelPatchError::BatchConflict(format!(
                         "cannot edit `{}` and `{}` in place because they share the same file. \

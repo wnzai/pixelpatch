@@ -79,7 +79,9 @@ impl PixelPatchError {
     pub fn path_io(action: &'static str, path: &std::path::Path, cause: std::io::Error) -> Self {
         Self::PathIo {
             action,
-            path: path.display().to_string(),
+            // Escaped once here, like every other path diagnostic, so a
+            // newline in a name or a parent cannot split the error.
+            path: crate::outputs::display_path(path),
             cause,
         }
     }

@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::batch::scan_images;
-use crate::outputs::OutputPlan;
+use crate::outputs::{OutputPlan, diagnostic_path};
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
 
@@ -1131,7 +1131,7 @@ pub fn audit_path_with_report(
     if !input.exists() {
         return Err(PixelPatchError::Audit(format!(
             "audit input does not exist: {}",
-            input.display()
+            diagnostic_path(input)
         )));
     }
 
@@ -1145,7 +1145,7 @@ pub fn audit_path_with_report(
     if files.is_empty() {
         return Err(PixelPatchError::Audit(format!(
             "no supported images found at {}",
-            input.display()
+            diagnostic_path(input)
         )));
     }
 

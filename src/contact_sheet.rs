@@ -2,6 +2,7 @@ use image::{GenericImageView, RgbImage, Rgba, RgbaImage, imageops::FilterType};
 
 use crate::error::{PixelPatchError, Result};
 use crate::ops::{EncodeOptions, MAX_DECODE_PIXELS, OutputFormat, encode_image};
+use crate::outputs::diagnostic_path;
 
 /// Maximum number of tiles rendered into a single CLI contact sheet.
 /// Covers large production batches (e.g., 50–250 SKUs) while keeping canvas
@@ -74,7 +75,7 @@ pub fn check_contact_sheet_path(path: &std::path::Path) -> Result<()> {
             name: "contact_sheet",
             reason: format!(
                 "contact sheets are PNG files; use a `.png` path instead of `{}`",
-                path.display()
+                diagnostic_path(path)
             ),
         })
     }

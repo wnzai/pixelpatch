@@ -26,7 +26,7 @@ use pixelpatch::ops::{
     EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
     render_file_with_step,
 };
-use pixelpatch::outputs::{OutputPlan, SourceGuard};
+use pixelpatch::outputs::{OutputPlan, SourceGuard, display_message, display_path, display_text};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -1299,7 +1299,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             }
             for (index, item) in summary.items.iter().enumerate() {
                 if let Some(err) = &item.error {
-                    eprintln!("  [FAIL] {} -> {err}", item.input);
+                    eprintln!("  [FAIL] {}", failure_line(item, err));
                     if let Some(hint) = crop_hints.get(&index) {
                         eprintln!("    {hint}");
                     }
@@ -1377,6 +1377,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             println!("  Verified {count} existing output(s) byte for byte");
         }
         if let Some(sheet) = &summary.contact_sheet {
+            let sheet = display_text(sheet);
             if let Some(tiles) = summary.contact_sheet_tiles {
                 println!("  Contact sheet: {sheet} ({tiles} tiles)");
             } else {
@@ -1398,7 +1399,11 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         for (index, item) in summary.items.iter().enumerate() {
             if let Some(report) = &item.report {
                 for warning in &report.warnings {
-                    eprintln!("note: {}: {warning}", item.input);
+                    eprintln!(
+                        "note: {}: {}",
+                        display_text(&item.input),
+                        display_message(warning, &[&item.input, &item.output])
+                    );
                 }
             }
             // The audit already labels each discarded path.
@@ -1406,7 +1411,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 continue;
             }
             if let Some(err) = &item.error {
-                eprintln!("  [FAIL] {} -> {err}", item.input);
+                eprintln!("  [FAIL] {}", failure_line(item, err));
                 if let Some(hint) = crop_hints.get(&index) {
                     eprintln!("    {hint}");
                 }
@@ -1432,7 +1437,10 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
             sheet_written,
         );
         if let Some(report_path) = report_path {
-            println!("  Audit report : {}", report_path.display());
+            println!(
+                "  Audit report : {}",
+                display_text(&report_path.display().to_string())
+            );
         }
     }
 
@@ -1454,11 +1462,15 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                 let first = causes
                     .next()
                     .expect("verification abort has a direct error");
-                format!("first cause: {} -> {}", first.input, first.output)
+                format!(
+                    "first cause: {} -> {}",
+                    display_text(&first.input),
+                    display_text(&first.output)
+                )
             } else {
                 let paths = causes
                     .take(LIMIT)
-                    .map(|item| item.input.as_str())
+                    .map(|item| display_text(&item.input))
                     .collect::<Vec<_>>();
                 let more = abort.errors.saturating_sub(LIMIT);
                 let suffix = if more == 0 {
@@ -1488,8 +1500,8 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
         bail!(
             "batch completed with {} failed file(s), first failure: {} -> {}",
             summary.failed,
-            first.input,
-            first.output
+            display_text(&first.input),
+            display_text(&first.output)
         );
     }
     if let (Some(threshold), Some(audit)) = (fail_on, &summary.audit)
@@ -1691,12 +1703,15 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
     } else {
         println!(
             "Audit target : {} ({} item(s))",
-            args.input.display(),
+            display_text(&args.input.display().to_string()),
             summary.total_items
         );
         print_audit_human(&summary, None, false);
         if let Some(report_path) = &args.report {
-            println!("  Audit report : {}", report_path.display());
+            println!(
+                "  Audit report : {}",
+                display_text(&report_path.display().to_string())
+            );
         }
     }
 
@@ -1747,6 +1762,16 @@ fn resolve_audit_flags(
     Ok((profile.id, policy, fail_on))
 }
 
+// One terminal line per failed item. The input and output may hold
+// newlines or tabs; the cause may repeat them or hold escaped diagnostics.
+fn failure_line(item: &pixelpatch::batch::BatchItemResult, err: &str) -> String {
+    format!(
+        "{} -> {}",
+        display_text(&item.input),
+        display_message(err, &[&item.input, &item.output])
+    )
+}
+
 fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>, issues_only: bool) {
     // A verification abort replaces staged audit records with synthetic
     // failures for JSON compatibility. Count only retained quality results here.
@@ -1778,7 +1803,10 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>, issues_
         let status = batch.and_then(|batch| batch.items[index].verification_status);
         if status == Some(VerificationStatus::RolledBack) {
             if !issues_only {
-                println!("    [ROLLBACK] [not published] {} [rolled back]", item.id);
+                println!(
+                    "    [ROLLBACK] [not published] {} [rolled back]",
+                    display_text(&item.id)
+                );
             }
             continue;
         }
@@ -1804,11 +1832,11 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>, issues_
                 ""
             };
             (
-                format!("[{delivery}] {}{reason}", item.id),
+                format!("[{delivery}] {}{reason}", display_text(&item.id)),
                 result.error.is_some(),
             )
         } else {
-            (item.filename.clone(), false)
+            (display_text(&item.filename), false)
         };
         if item.findings.is_empty() {
             println!(
@@ -1830,7 +1858,7 @@ fn print_audit_human(audit: &AuditSummary, batch: Option<&BatchSummary>, issues_
                     finding.severity.as_str().to_uppercase(),
                     label,
                     finding.code,
-                    finding.message
+                    display_message(&finding.message, &[&item.id, &item.filename])
                 );
             }
         }
@@ -1841,17 +1869,17 @@ fn write_json_file<T: serde::Serialize>(path: &std::path::Path, value: &T) -> an
     if path.is_dir() {
         bail!(
             "JSON report path is a directory, not a file: {}",
-            path.display()
+            display_path(path)
         );
     }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
     }
     pixelpatch::fsutil::write_atomic(path, serde_json::to_string_pretty(value)?)
-        .with_context(|| format!("failed to write JSON report to {}", path.display()))?;
+        .with_context(|| format!("failed to write JSON report to {}", display_path(path)))?;
     Ok(())
 }
 

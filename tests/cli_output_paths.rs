@@ -4061,3 +4061,607 @@ fn an_early_in_place_recipe_alias_still_reports_real_image_groups() {
         &["share an output", "inputs `", "--recursive"],
     );
 }
+
+// One batch or audit item per terminal line, however its name is spelled.
+// Each listed line holds exactly one status tag.
+#[cfg(unix)]
+fn listed_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with('['))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_listings_escape_control_characters_and_literal_backslashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("in/A")).unwrap();
+    fs::create_dir_all(root.join("in/B")).unwrap();
+    let newline = "原图\n    [PASS] 副本.jpg";
+    let tab = "春\t游.jpg";
+    let backslash = r"春\t游.jpg";
+    let plain = "夏日 海边.jpg";
+    fs::write(root.join("in").join(newline), b"bad").unwrap();
+    for name in [tab, backslash, plain] {
+        fs::write(root.join("in").join(name), image_bytes("a.jpg")).unwrap();
+    }
+    // Recursive same names in different folders, one broken.
+    fs::write(root.join("in/A/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("in/B/a.jpg"), b"bad").unwrap();
+    let originals = snapshot(&root.join("in"));
+
+    let newline_shown = r"原图\n    [PASS] 副本.jpg";
+    let tab_shown = r"春\t游.jpg";
+    let backslash_shown = r"春\\t游.jpg";
+
+    // audit
+    let result = run(root, "audit -i in --recursive");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    let lines = listed_lines(&stdout);
+    assert_eq!(lines.len(), 6, "{stdout}");
+    // Every listed line starts with a status; the fake `[PASS]` inside the
+    // escaped name never starts a line of its own.
+    for line in &lines {
+        let status = line.trim_start();
+        assert!(
+            ["[PASS]", "[FAIL]", "[WARN]"]
+                .iter()
+                .any(|s| status.starts_with(s)),
+            "{line}"
+        );
+        assert!(!status.starts_with("[PASS] 副本"), "{stdout}");
+    }
+    for shown in [
+        newline_shown,
+        tab_shown,
+        backslash_shown,
+        plain,
+        "A/a.jpg",
+        "B/a.jpg",
+    ] {
+        assert_eq!(
+            lines.iter().filter(|l| l.contains(shown)).count(),
+            1,
+            "{shown}\n{stdout}"
+        );
+    }
+    assert!(!stdout.contains('\t'), "{stdout}");
+
+    // batch: default and --issues-only
+    for (mode, flags) in [("default", ""), ("issues", " --issues-only")] {
+        let out = format!("out-{mode}");
+        let result = run(
+            root,
+            &format!("batch -i in -o {out} --recursive --format png{flags}"),
+        );
+        assert_eq!(result.status.code(), Some(1), "{mode}");
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            !stdout.contains('\t') && !stderr.contains('\t'),
+            "{stdout}{stderr}"
+        );
+        let failures: Vec<_> = stderr
+            .lines()
+            .filter(|l| l.starts_with("  [FAIL] "))
+            .collect();
+        assert_eq!(failures.len(), 2, "{stderr}");
+        assert!(
+            failures.contains(&&*format!(
+                "  [FAIL] in/{newline_shown} -> invalid parameter `input`: not a recognized image \
+                 (supported inputs: PNG, JPEG, WebP, BMP, GIF)"
+            )),
+            "{stderr}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|l| l.starts_with("  [FAIL] in/B/a.jpg -> ")),
+            "{stderr}"
+        );
+        let listed = listed_lines(&stdout);
+        if mode == "default" {
+            for (shown, tag) in [
+                (tab_shown, "[written]"),
+                (backslash_shown, "[written]"),
+                (plain, "[written]"),
+                ("A/a.jpg", "[written]"),
+                (newline_shown, "[not written]"),
+                ("B/a.jpg", "[not written]"),
+            ] {
+                let hits: Vec<_> = listed.iter().filter(|l| l.contains(shown)).collect();
+                assert_eq!(hits.len(), 1, "{shown}\n{stdout}");
+                assert!(hits[0].contains(tag), "{shown} {tag}\n{stdout}");
+            }
+        } else {
+            assert!(listed.iter().all(|l| !l.contains("[written]")), "{stdout}");
+        }
+        assert!(
+            stderr.contains(&format!("in/{newline_shown}")) || stderr.contains("B/a.jpg"),
+            "{stderr}"
+        );
+        // Actual names on disk keep their bytes.
+        for name in [tab, backslash, plain] {
+            assert!(
+                root.join(&out)
+                    .join(Path::new(name).with_extension("png"))
+                    .is_file(),
+                "{name}"
+            );
+        }
+        assert!(root.join(&out).join("A/a.png").is_file());
+    }
+
+    // --json keeps the actual names, unescaped.
+    let result = run(
+        root,
+        "batch -i in -o out-json --recursive --format png --json",
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let inputs: Vec<&str> = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["input"].as_str().unwrap())
+        .collect();
+    for name in [newline, tab, backslash] {
+        assert!(inputs.contains(&&*format!("in/{name}")), "{inputs:?}");
+    }
+    // The single trailing error line names the first failure on one line.
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(r"in/B/a.jpg ->") || stderr.contains(newline_shown),
+        "{stderr}"
+    );
+
+    // Recovery: replace the broken files and retry into a new directory.
+    assert_eq!(snapshot(&root.join("in")), originals);
+    fs::write(root.join("in").join(newline), image_bytes("b.jpg")).unwrap();
+    fs::write(root.join("in/B/a.jpg"), image_bytes("b.jpg")).unwrap();
+    let stdout = succeed(root, "batch -i in -o fixed --recursive --format png");
+    assert!(stdout.contains("6 written · 0 failed"), "{stdout}");
+    assert_eq!(listed_lines(&stdout).len(), 6, "{stdout}");
+    assert!(
+        root.join("fixed")
+            .join(Path::new(newline).with_extension("png"))
+            .is_file()
+    );
+}
+
+// A report or sheet path with a newline must not split the summary into a
+// fake `[PASS]` line, in the normal, issues-only and verified summaries
+// and in the related error. Real names, JSON and exit codes are unchanged.
+#[cfg(unix)]
+#[test]
+fn attachment_paths_stay_on_one_summary_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    let report = "报告\n[PASS] X.json";
+    let sheet = "表\t[PASS] Y.png";
+    let report_shown = r"报告\n[PASS] X.json";
+    let sheet_shown = r"表\t[PASS] Y.png";
+    let cmd = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let no_fake_lines = |text: &str| {
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("[PASS] X") || l.starts_with("[PASS] Y")),
+            "{text}"
+        );
+        assert!(!text.contains('\t'), "{text}");
+    };
+
+    // audit --report
+    let out = cmd(&["audit", "-i", "in", "--report", report]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    no_fake_lines(&stdout);
+    assert!(
+        stdout.contains(&format!("  Audit report : {report_shown}\n")),
+        "{stdout}"
+    );
+    assert!(root.join(report).is_file());
+    let audit_json: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join(report)).unwrap()).unwrap();
+    assert_eq!(audit_json["total_items"], 1);
+    // Occupied report: the error names it once on one line.
+    let out = cmd(&["audit", "-i", "in", "--report", report]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(stderr.contains(&format!("`{report_shown}`")), "{stderr}");
+    fs::remove_file(root.join(report)).unwrap();
+
+    // batch: normal, issues-only, then verify-existing with fresh names.
+    for (mode, flags) in [("normal", &[][..]), ("issues", &["--issues-only"][..])] {
+        let out_dir = format!("out-{mode}");
+        let mut args = vec![
+            "batch",
+            "-i",
+            "in",
+            "-o",
+            &out_dir,
+            "--audit-report",
+            report,
+            "--contact-sheet",
+            sheet,
+        ];
+        args.extend(flags);
+        let out = cmd(&args);
+        assert_eq!(out.status.code(), Some(0), "{mode}");
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        no_fake_lines(&stdout);
+        assert!(
+            stdout.contains(&format!("  Audit report : {report_shown}\n")),
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("  Contact sheet: {sheet_shown} (1 tiles)\n")),
+            "{stdout}"
+        );
+        assert!(root.join(report).is_file() && root.join(sheet).is_file());
+        // Occupied attachments: one error line that names both, escaped once.
+        let out = cmd(&args);
+        assert_eq!(out.status.code(), Some(1), "{mode}");
+        let stderr = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "--contact-sheet `{sheet_shown}` already exists; --audit-report `{report_shown}` already exists"
+            )),
+            "{stderr}"
+        );
+        assert!(!stderr.contains(r"\\n"), "{stderr}");
+        fs::remove_file(root.join(report)).unwrap();
+        fs::remove_file(root.join(sheet)).unwrap();
+    }
+    let out = cmd(&[
+        "batch",
+        "-i",
+        "in",
+        "-o",
+        "out-normal",
+        "--verify-existing",
+        "--audit-report",
+        report,
+        "--contact-sheet",
+        sheet,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    no_fake_lines(&stdout);
+    assert!(
+        stdout.contains("Verified 1 existing output(s) byte for byte"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("  Audit report : {report_shown}\n")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("  Contact sheet: {sheet_shown}")),
+        "{stdout}"
+    );
+
+    // --json keeps the real sheet name.
+    fs::remove_file(root.join(sheet)).unwrap();
+    let out = cmd(&[
+        "batch",
+        "-i",
+        "in",
+        "-o",
+        "out-json",
+        "--json",
+        "--contact-sheet",
+        sheet,
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["contact_sheet"], sheet);
+
+    // Ordinary paths print as before.
+    let stdout = succeed(root, "batch -i in -o plain --audit-report plain.json");
+    assert!(stdout.contains("  Audit report : plain.json\n"), "{stdout}");
+}
+
+// A real control character and its literal spelling are different files.
+// Their diagnostics must differ, stay on one line, and leave both untouched.
+#[cfg(unix)]
+#[test]
+fn control_and_literal_attachment_names_get_distinct_one_line_errors() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/照 片.jpg"), image_bytes("a.jpg")).unwrap();
+    let pairs = [
+        ("\t", r"\t"),
+        ("\n", r"\n"),
+        ("\r", r"\r"),
+        ("\u{2028}", r"\u{2028}"),
+        ("\u{2029}", r"\u{2029}"),
+    ];
+    for kind in ["audit", "report", "sheet"] {
+        for as_dir in [false, true] {
+            for (control, literal) in pairs {
+                let ext = if kind == "sheet" { "png" } else { "json" };
+                let names = [format!("x{control}q.{ext}"), format!("x{literal}q.{ext}")];
+                for name in &names {
+                    if as_dir {
+                        fs::create_dir(root.join(name)).unwrap();
+                    } else {
+                        fs::write(root.join(name), b"old").unwrap();
+                    }
+                }
+                let mut errors = Vec::new();
+                for (n, name) in names.iter().enumerate() {
+                    let out = format!("out-{n}");
+                    let args: Vec<&str> = match kind {
+                        "audit" => vec!["audit", "-i", "in", "--report", name],
+                        "report" => vec!["batch", "-i", "in", "-o", &out, "--audit-report", name],
+                        _ => vec!["batch", "-i", "in", "-o", &out, "--contact-sheet", name],
+                    };
+                    let before = snapshot(root);
+                    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+                        .current_dir(root)
+                        .args(&args)
+                        .output()
+                        .unwrap();
+                    assert_eq!(result.status.code(), Some(1), "{args:?}");
+                    assert!(result.stdout.is_empty(), "{args:?}");
+                    let error = String::from_utf8(result.stderr).unwrap();
+                    assert_eq!(error.lines().count(), 1, "{args:?} {error:?}");
+                    assert!(
+                        !error.contains(['\t', '\r', '\u{2028}', '\u{2029}']),
+                        "{error:?}"
+                    );
+                    assert_eq!(snapshot(root), before, "{args:?}");
+                    errors.push(error);
+                }
+                assert_ne!(errors[0], errors[1], "{kind} {as_dir} {control:?}");
+                // The literal spelling shows its backslash escaped once.
+                let literal_shown = format!("x\\{literal}q.{ext}");
+                assert!(
+                    errors[1].contains(&literal_shown),
+                    "{literal_shown} {}",
+                    errors[1]
+                );
+                assert!(
+                    !errors[1].contains(&format!("x\\\\\\{literal}")),
+                    "{}",
+                    errors[1]
+                );
+                for name in &names {
+                    if as_dir {
+                        fs::remove_dir(root.join(name)).unwrap();
+                    } else {
+                        assert_eq!(fs::read(root.join(name)).unwrap(), b"old");
+                        fs::remove_file(root.join(name)).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+// An image target that is a directory with a newline in its name.
+#[cfg(unix)]
+#[test]
+fn an_image_target_directory_with_a_newline_is_named_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let name = "图\n[PASS] 错误.png";
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in").join(name), image_bytes("a.png")).unwrap();
+    fs::create_dir_all(root.join("out").join(name)).unwrap();
+    for (args, expected) in [
+        (
+            vec!["batch", "-i", "in", "-o", "out"],
+            r"image `out/图\n[PASS] 错误.png` is a directory, not a file",
+        ),
+        (
+            vec![
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "new",
+                "--contact-sheet",
+                "out/图\n[PASS] 错误.png",
+            ],
+            r"contact sheet `out/图\n[PASS] 错误.png` is a directory, not a file",
+        ),
+        (
+            vec!["audit", "-i", "in", "--report", "out/图\n[PASS] 错误.png"],
+            r"--report `out/图\n[PASS] 错误.png` is a directory, not a file",
+        ),
+    ] {
+        let before = snapshot(root);
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(error.lines().count(), 1, "{error:?}");
+        assert!(error.contains(expected), "{expected}\n{error}");
+        assert_eq!(snapshot(root), before, "{args:?}");
+    }
+}
+
+// Ordinary names, including Unicode, spaces and a decomposed accent, print
+// exactly as given.
+#[test]
+fn ordinary_attachment_names_print_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    for name in ["报告 一.json", "cafe\u{301}.json", "plain.json"] {
+        fs::write(root.join(name), b"old").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(["audit", "-i", "in", "--report", name])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            error.contains(&format!(
+                "--report already exists: `{name}`; choose a new output path"
+            )),
+            "{error}"
+        );
+    }
+}
+
+// I/O failures on report and sheet paths keep the path on one line, keep
+// the OS cause, and tell a real newline from a literal `\n`. Covers a
+// read-only parent, a parent whose own name has a newline, and a file size
+// limit. Nothing is left behind.
+#[cfg(unix)]
+#[test]
+fn report_and_sheet_io_failures_name_the_path_on_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::create_dir(root.join("locked")).unwrap();
+    fs::create_dir(root.join("dir\n[PASS] p")).unwrap();
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+    // Root ignores directory permissions; nothing to check then.
+    if fs::write(root.join("locked/probe"), b"").is_ok() {
+        fs::remove_file(root.join("locked/probe")).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    let run_with = |args: &[&str], limit: Option<u32>| {
+        let mut command = match limit {
+            Some(blocks) => {
+                let mut c = Command::new("sh");
+                c.arg("-c")
+                    .arg(format!(
+                        "trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$@\""
+                    ))
+                    .arg(env!("CARGO_BIN_EXE_pixelpatch"));
+                c
+            }
+            None => Command::new(env!("CARGO_BIN_EXE_pixelpatch")),
+        };
+        command.current_dir(root).args(args).output().unwrap()
+    };
+    let check = |args: &[&str], limit: Option<u32>, expected: &str, cause: &str| {
+        let before = snapshot(root);
+        let result = run_with(args, limit);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        let last = stderr.lines().last().unwrap_or_default();
+        assert!(last.starts_with("error: "), "{stderr:?}");
+        assert!(last.contains(expected), "{expected}\n{stderr:?}");
+        assert!(last.contains(cause), "{cause}\n{stderr:?}");
+        assert!(!last.contains(r"\\\\"), "{stderr:?}");
+        assert!(
+            !stderr.lines().any(|l| l.starts_with("[PASS]")),
+            "{stderr:?}"
+        );
+        let after = snapshot(root);
+        assert_eq!(after, before, "{args:?}");
+        for dir in ["locked", "dir\n[PASS] p"] {
+            assert!(
+                fs::read_dir(root.join(dir)).unwrap().next().is_none(),
+                "{dir:?} {args:?}"
+            );
+        }
+        assert!(!root.join("out").exists());
+        last.to_owned()
+    };
+    let denied = "Permission denied";
+    let pairs = [
+        (
+            "locked/report\n[PASS] x.json",
+            r"locked/report\n[PASS] x.json",
+        ),
+        (
+            r"locked/report\n[PASS] x.json",
+            r"locked/report\\n[PASS] x.json",
+        ),
+    ];
+    for (name, shown) in pairs {
+        let audit = check(
+            &["audit", "-i", "in", "--report", name],
+            None,
+            &format!("failed to write JSON report to {shown}: "),
+            denied,
+        );
+        let report = check(
+            &["batch", "-i", "in", "-o", "out", "--audit-report", name],
+            None,
+            &format!("failed to stage `{shown}`: "),
+            denied,
+        );
+        let sheet_name = name.replace(".json", ".png");
+        let sheet_shown = shown.replace(".json", ".png");
+        check(
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "out",
+                "--contact-sheet",
+                &sheet_name,
+            ],
+            None,
+            &format!("failed to stage `{sheet_shown}`: "),
+            denied,
+        );
+        assert!(!audit.is_empty() && !report.is_empty());
+    }
+    // The real and literal spellings give different messages.
+    let a = run_with(&["audit", "-i", "in", "--report", pairs[0].0], None);
+    let b = run_with(&["audit", "-i", "in", "--report", pairs[1].0], None);
+    assert_ne!(a.stderr, b.stderr);
+
+    // A parent directory whose own name has a newline, with a file size limit.
+    let parent_shown = r"dir\n[PASS] p";
+    check(
+        &["audit", "-i", "in", "--report", "dir\n[PASS] p/r.json"],
+        Some(0),
+        &format!("failed to write JSON report to {parent_shown}/r.json: "),
+        "File too large",
+    );
+    check(
+        &[
+            "batch",
+            "-i",
+            "in",
+            "-o",
+            "new",
+            "--contact-sheet",
+            "dir\n[PASS] p/s.png",
+        ],
+        Some(4),
+        &format!("failed to write `{parent_shown}/s.png`: "),
+        "File too large",
+    );
+    assert!(!root.join("new").exists() || fs::read_dir(root.join("new")).unwrap().next().is_none());
+
+    // Recovery: a writable path succeeds and prints normally.
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+    let stdout = succeed(root, "audit -i in --report locked/ok.json");
+    assert!(
+        stdout.contains("  Audit report : locked/ok.json\n"),
+        "{stdout}"
+    );
+}

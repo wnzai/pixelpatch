@@ -40,8 +40,8 @@ pub(crate) fn key(path: &Path) -> PathBuf {
 fn conflict(path: &Path, other: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!(
         "output `{}` conflicts with `{}`",
-        path.display(),
-        other.display()
+        diagnostic_path(path),
+        diagnostic_path(other)
     ))
 }
 
@@ -90,9 +90,9 @@ fn resolve_parent(
                             }
                             return PixelPatchError::BatchConflict(format!(
                                 "cannot resolve `{}` through link `{}` to `{}` ({e})",
-                                output.unwrap_or(path).display(),
-                                resolved.display(),
-                                target.display()
+                                diagnostic_path(output.unwrap_or(path)),
+                                diagnostic_path(&resolved),
+                                diagnostic_path(&target)
                             ));
                         }
                         PixelPatchError::path_io("resolve directory", &resolved, e)
@@ -473,9 +473,9 @@ impl OutputPlan {
             {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "output `{}` under `{}` has a linked parent `{}`",
-                    path.display(),
-                    root.display(),
-                    directory.display()
+                    diagnostic_path(path),
+                    diagnostic_path(root),
+                    diagnostic_path(directory)
                 )));
             }
             if let Some(file) = self.outputs.get(&key) {
@@ -498,19 +498,19 @@ impl OutputPlan {
                     .map_err(|e| PixelPatchError::path_io("read link", path, e))?;
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} `{}` is a symbolic link to `{}`",
-                    path.display(),
-                    target.display()
+                    diagnostic_path(path),
+                    diagnostic_path(&target)
                 )));
             }
             if meta.is_dir() {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} `{}` is a directory, not a file",
-                    path.display()
+                    diagnostic_path(path)
                 )));
             }
             return Err(PixelPatchError::BatchConflict(format!(
                 "{label} `{}` must be a regular file",
-                path.display()
+                diagnostic_path(path)
             )));
         }
         let resolved = if meta.is_some() {
@@ -596,7 +596,7 @@ impl OutputPlan {
             if !overwrite && !resume && !matches!(kind, Destination::BatchAuxiliary) {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} already exists: `{}`; choose a new output path. Only after confirming intentional replacement, pass --overwrite to replace the existing file",
-                    path.display()
+                    diagnostic_path(path)
                 )));
             }
             self.existing.insert(id, path.to_owned());
@@ -619,18 +619,10 @@ impl OutputPlan {
 
 // Preserve readable Unicode and distinguish literal escapes from control
 // characters and invalid bytes. Only the surrounding backticks delimit paths.
-fn diagnostic_path(path: &Path) -> String {
+pub(crate) fn diagnostic_path(path: &Path) -> String {
     let mut escaped = String::new();
     for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            match ch {
-                '`' => escaped.push_str(r"\x60"),
-                #[cfg(windows)]
-                '\\' => escaped.push(ch),
-                '\'' | '"' => escaped.push(ch),
-                _ => escaped.extend(ch.escape_debug()),
-            }
-        }
+        push_escaped(&mut escaped, chunk.valid());
         for byte in chunk.invalid() {
             write!(escaped, r"\x{byte:02x}").unwrap();
         }
@@ -638,11 +630,74 @@ fn diagnostic_path(path: &Path) -> String {
     escaped
 }
 
+fn push_escaped(escaped: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '`' => escaped.push_str(r"\x60"),
+            #[cfg(windows)]
+            '\\' => escaped.push(ch),
+            '\'' | '"' => escaped.push(ch),
+            _ => push_char(escaped, ch),
+        }
+    }
+}
+
+// Escape what can break or hide a line: controls (newline, tab, ESC) and
+// whitespace other than a plain space, such as U+2028 and U+2029. Other
+// characters, including combining accents in decomposed names, stay as text.
+fn push_char(escaped: &mut String, ch: char) {
+    if ch == '\\' || ch.is_control() || (ch.is_whitespace() && ch != ' ') {
+        escaped.extend(ch.escape_debug());
+    } else {
+        escaped.push(ch);
+    }
+}
+
+/// Escape a path for a one-line diagnostic with the `diagnostic_path` rules.
+pub fn display_path(path: &Path) -> String {
+    diagnostic_path(path)
+}
+
+/// Escape a path that was already rendered with `Path::display`, with the
+/// `diagnostic_path` rules, so a terminal listing keeps one item per line and
+/// tabs, newlines and literal backslashes stay distinct. Only for display:
+/// never store or serialize the result.
+pub fn display_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    push_escaped(&mut escaped, text);
+    escaped
+}
+
+/// Escape each occurrence of `paths` in `message` like `display_text`, and
+/// only control characters elsewhere. Text that already holds escaped paths,
+/// such as a conflict diagnostic, is therefore not escaped twice.
+pub fn display_message(message: &str, paths: &[&str]) -> String {
+    let mut paths: Vec<&str> = paths.iter().copied().filter(|p| !p.is_empty()).collect();
+    // Prefer the longest match, so a full path wins over its file name.
+    paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut escaped = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(path) = paths.iter().find(|p| rest.starts_with(**p)) {
+            push_escaped(&mut escaped, path);
+            rest = &rest[path.len()..];
+            continue;
+        }
+        if ch.is_control() {
+            escaped.extend(ch.escape_debug());
+        } else {
+            escaped.push(ch);
+        }
+        rest = &rest[ch.len_utf8()..];
+    }
+    escaped
+}
+
 fn duplicate(path: &Path, other: &Path, label: &str) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!(
         "multiple files would overwrite `{}` and `{}` ({label})",
-        other.display(),
-        path.display()
+        diagnostic_path(other),
+        diagnostic_path(path)
     ))
 }
 
@@ -816,7 +871,10 @@ fn overwrites_recipe(input: &Path, path: &Path, recipe: &Path) -> PixelPatchErro
 }
 
 fn invalid_name(path: &Path) -> PixelPatchError {
-    PixelPatchError::BatchConflict(format!("expected a file name at `{}`", path.display()))
+    PixelPatchError::BatchConflict(format!(
+        "expected a file name at `{}`",
+        diagnostic_path(path)
+    ))
 }
 
 const PREFIX: &str = ".pixelpatch-";
@@ -854,7 +912,7 @@ const RETRY_GUIDANCE: &str = "Wait for all writers to exit. Retry only failed it
 fn ambiguous(dir: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!(
         "ambiguous PixelPatch transaction at `{}`. {RETRY_GUIDANCE} A matching name or hard link cannot identify a backup. old/ may be absent or empty.",
-        dir.display()
+        diagnostic_path(dir)
     ))
 }
 
@@ -945,8 +1003,8 @@ pub(crate) fn ensure_user_path(path: &Path) -> Result<()> {
         if is_staging(dir)? {
             return Err(PixelPatchError::BatchConflict(format!(
                 "path `{}` is inside a PixelPatch transaction; preserve recovery files in `{}`",
-                path.display(),
-                dir.display()
+                diagnostic_path(path),
+                diagnostic_path(dir)
             )));
         }
     }
@@ -1020,7 +1078,7 @@ fn check_staging_children(parent: &Path, processing: bool) -> Result<()> {
         {
             return Err(PixelPatchError::BatchConflict(format!(
                 "unsafe source: active or partially published transaction in `{}`. {RETRY_GUIDANCE} old/ may be absent or empty.",
-                dir.display()
+                diagnostic_path(&dir)
             )));
         }
     }
@@ -1051,7 +1109,7 @@ impl SourceGuard {
             if exclusive && !held_exclusive {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "cannot upgrade shared lock on image directory `{}`",
-                    parent.display()
+                    diagnostic_path(&parent)
                 )));
             }
             return Ok(());
@@ -1059,7 +1117,7 @@ impl SourceGuard {
         let lock = lock_directory(&parent, exclusive).map_err(|e| {
             PixelPatchError::BatchConflict(format!(
                 "cannot lock image directory `{}` ({e}). {RETRY_GUIDANCE} Run apply --overwrite jobs for the same source directory one at a time.",
-                parent.display()
+                diagnostic_path(&parent)
             ))
         })?;
         check_source(&parent)?;
@@ -1520,6 +1578,59 @@ mod tests {
             "{error}"
         );
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn display_text_keeps_one_line_and_distinguishes_escapes() {
+        // Names are built in memory, so this runs on every platform.
+        assert_eq!(
+            display_text("原图\n    [PASS] 副本.jpg"),
+            r"原图\n    [PASS] 副本.jpg"
+        );
+        assert_eq!(display_text("春\t游.jpg"), r"春\t游.jpg");
+        #[cfg(not(windows))]
+        assert_eq!(display_text(r"春\t游.jpg"), r"春\\t游.jpg");
+        assert_eq!(display_text("a\r\u{1b}[2J.png"), r"a\r\u{1b}[2J.png");
+        // Ordinary Unicode, spaces and quotes stay as they are.
+        for plain in ["夏日 海边/照片 01.jpg", "café ‘x’ \"y\".png", "A/a.jpg"] {
+            assert_eq!(display_text(plain), plain);
+        }
+        assert_eq!(display_text("a`b.png"), r"a\x60b.png");
+        // Line and paragraph separators are escaped; combining accents in a
+        // decomposed name are ordinary text.
+        assert_eq!(display_text("x\u{2028}y\u{2029}z"), r"x\u{2028}y\u{2029}z");
+        assert_eq!(display_text("cafe\u{301}.png"), "cafe\u{301}.png");
+        // Escaping agrees with the conflict diagnostics for the same name.
+        let name = "x\ty\n`z`.png";
+        assert_eq!(display_text(name), diagnostic_path(Path::new(name)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_text_keeps_windows_separators() {
+        let path = r"C:\Users\照片\in\a b.jpg";
+        assert_eq!(display_text(path), path);
+    }
+
+    #[test]
+    fn display_message_escapes_paths_once_and_controls_elsewhere() {
+        let input = "in/原图\n[PASS] x.jpg";
+        let output = "out/原图\n[PASS] x.png";
+        let err = format!("failed to read `{input}`: denied, writing {output}");
+        assert_eq!(
+            display_message(&err, &[input, output]),
+            r"failed to read `in/原图\n[PASS] x.jpg`: denied, writing out/原图\n[PASS] x.png"
+        );
+        // Text that already carries escaped paths, such as a conflict
+        // diagnostic, is left alone rather than escaped a second time.
+        let escaped = format!("output `{}` conflicts", diagnostic_path(Path::new(input)));
+        assert_eq!(display_message(&escaped, &[input, output]), escaped);
+        // A stray control character outside any path still stays on one line.
+        assert_eq!(display_message("bad\nthing", &[]), r"bad\nthing");
+        assert_eq!(
+            display_message("ordinary — 中文 message", &["x"]),
+            "ordinary — 中文 message"
+        );
     }
 
     #[cfg(unix)]

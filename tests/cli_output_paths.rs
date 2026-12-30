@@ -4730,7 +4730,6 @@ fn report_and_sheet_io_failures_name_the_path_on_one_line() {
     );
 }
 
-#[cfg(unix)]
 fn exec_in(root: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
         .current_dir(root)
@@ -5562,13 +5561,17 @@ fn extensionless_sample_warns_once_and_folder_scans_follow_the_existing_rule() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
     fs::create_dir_all(root.join("album151/in")).unwrap();
-    let sample = "album151/sample";
-    let generated = exec_in(root, &["sample", "-o", sample]);
+    let sample = native(&["album151", "sample"]);
+    let default = exec_in(root, &["sample"]);
+    assert!(default.status.success());
+    assert!(default.stderr.is_empty());
+    assert!(String::from_utf8_lossy(&default.stdout).contains("at sample.png"));
+    let generated = exec_in(root, &["sample", "-o", &sample]);
     assert!(generated.status.success());
-    assert!(String::from_utf8_lossy(&generated.stdout).contains("at album151/sample"));
+    assert!(String::from_utf8_lossy(&generated.stdout).contains(&format!("at {sample}")));
     let warning = String::from_utf8(generated.stderr).unwrap();
     assert_eq!(warning.lines().count(), 1, "{warning}");
-    assert!(warning.contains("album151/sample"), "{warning}");
+    assert!(warning.contains(&sample), "{warning}");
     assert!(warning.contains("directly usable"), "{warning}");
     assert!(warning.contains("folder scans"), "{warning}");
     assert!(
@@ -5576,13 +5579,28 @@ fn extensionless_sample_warns_once_and_folder_scans_follow_the_existing_rule() {
         "{warning}"
     );
 
-    let inspected = exec_in(root, &["inspect", "-i", sample]);
+    let dot = native(&["album151", ".sample"]);
+    let dot_generated = exec_in(root, &["sample", "-o", &dot]);
+    assert!(dot_generated.status.success());
+    let dot_warning = String::from_utf8(dot_generated.stderr).unwrap();
+    assert_eq!(dot_warning.lines().count(), 1, "{dot_warning}");
+    assert!(dot_warning.contains(&dot), "{dot_warning}");
+
+    let occupied = native(&["album151", "occupied"]);
+    fs::copy(root.join(&sample), root.join(&occupied)).unwrap();
+    let occupied_bytes = fs::read(root.join(&occupied)).unwrap();
+    let occupied_attempt = exec_in(root, &["sample", "-o", &occupied]);
+    assert!(!occupied_attempt.status.success());
+    assert!(!String::from_utf8_lossy(&occupied_attempt.stderr).contains("directly usable"));
+    assert_eq!(fs::read(root.join(&occupied)).unwrap(), occupied_bytes);
+
+    let inspected = exec_in(root, &["inspect", "-i", &sample]);
     assert!(inspected.status.success());
     assert!(inspected.stderr.is_empty());
-    let audited = exec_in(root, &["audit", "-i", sample, "--json"]);
+    let audited = exec_in(root, &["audit", "-i", &sample, "--json"]);
     assert!(audited.status.success());
     assert!(audited.stderr.is_empty());
-    let applied = exec_in(root, &["apply", "-i", sample, "-o", "applied.png"]);
+    let applied = exec_in(root, &["apply", "-i", &sample, "-o", "applied.png"]);
     assert!(applied.status.success());
     assert!(applied.stderr.is_empty());
 
@@ -5681,4 +5699,19 @@ fn extensionless_sample_warns_once_and_folder_scans_follow_the_existing_rule() {
     let conflict = exec_in(root, &["sample", "-o", "album151/default.png"]);
     assert!(!conflict.status.success());
     assert!(!String::from_utf8_lossy(&conflict.stderr).contains("directly usable"));
+}
+
+#[cfg(unix)]
+#[test]
+fn extensionless_sample_warning_escapes_control_characters_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("album151")).unwrap();
+    let path = "album151/sample\n[PASS] output";
+    let result = exec_in(root, &["sample", "-o", path]);
+    assert!(result.status.success());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(stderr.contains(r"sample\n[PASS] output"), "{stderr:?}");
+    assert_eq!(stderr.matches('\n').count(), 1, "{stderr:?}");
 }

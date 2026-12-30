@@ -4665,3 +4665,282 @@ fn report_and_sheet_io_failures_name_the_path_on_one_line() {
         "{stdout}"
     );
 }
+
+#[cfg(unix)]
+fn exec_in(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn one_line_failure(root: &Path, args: &[&str], expected: &str) -> String {
+    let before = snapshot(root);
+    let result = exec_in(root, args);
+    assert_eq!(result.status.code(), Some(1), "{args:?}");
+    assert!(result.stdout.is_empty(), "{args:?}");
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{args:?} {stderr:?}");
+    assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    assert_eq!(snapshot(root), before, "{args:?}");
+    stderr
+}
+
+// apply, export-pack and contact-sheet print every human-readable path on
+// one line, and tell a real newline from a literal `\n`. Files, JSON,
+// template names and output bytes are unchanged.
+#[cfg(unix)]
+#[test]
+fn apply_export_pack_and_contact_sheet_paths_stay_on_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = image_bytes("a.jpg");
+    let src = "原片\n[FAIL] 行.jpg";
+    fs::write(root.join(src), &photo).unwrap();
+    fs::create_dir(root.join("cs")).unwrap();
+    fs::write(root.join("cs").join(src), &photo).unwrap();
+    let no_fake = |text: &str| {
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("[PASS]") || l.starts_with("[FAIL]")),
+            "{text}"
+        );
+    };
+
+    // apply: summary, then occupied output, real and literal spellings.
+    for (out, shown) in [
+        ("a\n[PASS] 输出.png", r"a\n[PASS] 输出.png"),
+        (r"a\n[PASS] 输出.png", r"a\\n[PASS] 输出.png"),
+    ] {
+        let recipe = out.replace(".png", ".json");
+        let result = exec_in(
+            root,
+            &["apply", "-i", src, "-o", out, "--save-recipe", &recipe],
+        );
+        assert_eq!(result.status.code(), Some(0));
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        no_fake(&stdout);
+        assert!(
+            stdout.starts_with(&format!("Applied 0 step(s) -> {shown}\n")),
+            "{stdout}"
+        );
+        assert!(root.join(&recipe).is_file());
+        one_line_failure(
+            root,
+            &["apply", "-i", src, "-o", out],
+            &format!("image already exists: `{shown}`"),
+        );
+    }
+    assert_ne!(
+        exec_in(root, &["apply", "-i", src, "-o", "a\n[PASS] 输出.png"]).stderr,
+        exec_in(root, &["apply", "-i", src, "-o", r"a\n[PASS] 输出.png"]).stderr
+    );
+
+    // export-pack: summary with sheet and report, then occupied variant.
+    let result = exec_in(
+        root,
+        &[
+            "export-pack",
+            "-i",
+            src,
+            "-o",
+            "e\n[PASS] 输出",
+            "--audit-report",
+            "报告\n[FAIL] 行.json",
+            "--contact-sheet",
+            "表\n[FAIL] 行.png",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    no_fake(&stdout);
+    assert!(
+        stdout.contains(r"wrote 3 variant(s) -> e\n[PASS] 输出 ("),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  Contact sheet: 表\\n[FAIL] 行.png\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  Audit report : 报告\\n[FAIL] 行.json\n"),
+        "{stdout}"
+    );
+    // Template names keep their sanitized real form.
+    let variants: Vec<_> = fs::read_dir(root.join("e\n[PASS] 输出"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        variants.contains(&"原片_FAIL_行-hero-1600.jpg".to_owned()),
+        "{variants:?}"
+    );
+    one_line_failure(
+        root,
+        &["export-pack", "-i", src, "-o", "e\n[PASS] 输出"],
+        r"export variant already exists: `e\n[PASS] 输出/原片_FAIL_行-hero-1600.jpg`",
+    );
+    // --json keeps the real sheet path.
+    let result = exec_in(
+        root,
+        &[
+            "export-pack",
+            "-i",
+            src,
+            "-o",
+            "ej",
+            "--json",
+            "--contact-sheet",
+            "j\n表.png",
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["contact_sheet_path"], "j\n表.png");
+
+    // contact-sheet: summary, then occupied.
+    let result = exec_in(
+        root,
+        &["contact-sheet", "-i", "cs", "-o", "s\n[PASS] 输出.png"],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    no_fake(&stdout);
+    assert!(stdout.ends_with("-> s\\n[PASS] 输出.png\n"), "{stdout}");
+    one_line_failure(
+        root,
+        &["contact-sheet", "-i", "cs", "-o", "s\n[PASS] 输出.png"],
+        r"s\n[PASS] 输出.png",
+    );
+
+    // Read-only parent: each command names the path on one line with the cause.
+    fs::create_dir(root.join("ro")).unwrap();
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(root.join("ro/probe"), b"").is_err() {
+        for (args, expected) in [
+            (
+                vec!["apply", "-i", src, "-o", "ro/a\n[PASS].png"],
+                r"`ro/a\n[PASS].png`",
+            ),
+            (
+                vec!["apply", "-i", src, "-o", r"ro/a\n[PASS].png"],
+                r"`ro/a\\n[PASS].png`",
+            ),
+            (
+                vec![
+                    "apply",
+                    "-i",
+                    src,
+                    "-o",
+                    "fresh.png",
+                    "--save-recipe",
+                    "ro/r\n[PASS].json",
+                ],
+                r"`ro/r\n[PASS].json`",
+            ),
+            (
+                vec!["export-pack", "-i", src, "-o", "ro/e\n[PASS]"],
+                r"`ro/e\n[PASS]/",
+            ),
+            (
+                vec!["contact-sheet", "-i", "cs", "-o", "ro/s\n[PASS].png"],
+                r"failed to write contact sheet to ro/s\n[PASS].png",
+            ),
+        ] {
+            let stderr = one_line_failure(root, &args, expected);
+            assert!(stderr.contains("Permission denied"), "{stderr}");
+        }
+        assert!(fs::read_dir(root.join("ro")).unwrap().next().is_none());
+    }
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = fs::remove_file(root.join("ro/probe"));
+
+    // Recovery: the same commands into writable paths, with output bytes
+    // identical to runs that use plain names.
+    fs::write(root.join("plain.jpg"), &photo).unwrap();
+    succeed(root, "apply -i plain.jpg -o ro/plain.png");
+    let out = exec_in(root, &["apply", "-i", src, "-o", "ro/a\n[PASS].png"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        fs::read(root.join("ro/a\n[PASS].png")).unwrap(),
+        fs::read(root.join("ro/plain.png")).unwrap()
+    );
+    fs::create_dir(root.join("plain-cs")).unwrap();
+    fs::write(root.join("plain-cs").join(src), &photo).unwrap();
+    succeed(root, "contact-sheet -i plain-cs -o ro/plain-sheet.png");
+    assert_eq!(
+        exec_in(
+            root,
+            &["contact-sheet", "-i", "cs", "-o", "ro/s\n[PASS].png"]
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(root.join("ro/s\n[PASS].png")).unwrap(),
+        fs::read(root.join("ro/plain-sheet.png")).unwrap()
+    );
+    assert_eq!(fs::read(root.join(src)).unwrap(), photo);
+}
+
+// Ordinary names, including Unicode with spaces, print as given on every
+// platform.
+#[test]
+fn ordinary_apply_export_and_sheet_paths_print_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("cs")).unwrap();
+    fs::write(root.join("cs/照 片.jpg"), image_bytes("a.jpg")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args([
+            "apply",
+            "-i",
+            &native(&["cs", "照 片.jpg"]),
+            "-o",
+            &native(&["输出 二", "a.png"]),
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        stdout.starts_with(&format!(
+            "Applied 0 step(s) -> {}\n",
+            native(&["输出 二", "a.png"])
+        )),
+        "{stdout}"
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(["contact-sheet", "-i", "cs", "-o", "表 一.png"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .ends_with("-> 表 一.png\n")
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args([
+            "export-pack",
+            "-i",
+            &native(&["cs", "照 片.jpg"]),
+            "-o",
+            "包 一",
+            "--contact-sheet",
+            "包 表.png",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.contains("wrote 3 variant(s) -> 包 一 ("), "{stdout}");
+    assert!(stdout.contains("  Contact sheet: 包 表.png\n"), "{stdout}");
+}

@@ -635,7 +635,7 @@ pub fn render_file_with_step(
                     name: "format",
                     reason: format!(
                         "output extension of {} does not match {}",
-                        output_path.display(),
+                        crate::outputs::display_path(output_path),
                         fmt.as_str()
                     ),
                 });

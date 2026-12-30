@@ -1262,6 +1262,16 @@ fn report_outputs_reject_image_paths_before_audit_batch_or_pack_work() {
         &["old-report.PNG", "unused .json"],
     );
     assert_eq!(fs::read(&png).unwrap(), png_bytes);
+    fs::create_dir(root.join("inside-out")).unwrap();
+    let inside = root.join("inside-out/other.jpg");
+    fs::write(&inside, image_bytes("other.jpg")).unwrap();
+    let inside_bytes = fs::read(&inside).unwrap();
+    reject(
+        root,
+        "batch -i src -o inside-out --audit-report inside-out/other.jpg --overwrite",
+        &["inside-out/other.jpg", "unused .json"],
+    );
+    assert_eq!(fs::read(&inside).unwrap(), inside_bytes);
     reject(
         root,
         "export-pack -i src/a.png -o fresh-pack --audit-report missing/report.JPEG --overwrite",
@@ -1600,10 +1610,15 @@ fn unwritable_sidecars_preserve_existing_outputs_and_leave_no_directories() {
     if fs::write(deny.join("probe"), b"x").is_err() {
         for cmd in ["batch -i src", "export-pack -i src/a.png"] {
             for flag in ["--audit-report", "--contact-sheet"] {
+                let target = if flag == "--audit-report" {
+                    "deny/report.json"
+                } else {
+                    "deny/x.png"
+                };
                 reject(
                     root,
-                    &format!("{cmd} -o out --overwrite {flag} deny/x.png"),
-                    &["deny/x.png", "Permission denied"],
+                    &format!("{cmd} -o out --overwrite {flag} {target}"),
+                    &[target, "Permission denied"],
                 );
             }
         }

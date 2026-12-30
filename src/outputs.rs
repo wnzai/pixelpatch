@@ -37,6 +37,15 @@ pub(crate) fn key(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+pub fn paths_equivalent(first: &Path, second: &Path) -> bool {
+    key(first) == key(second)
+}
+
+pub fn has_image_extension(path: &Path) -> bool {
+    crate::batch::is_supported_image(path)
+        || crate::ops::unsupported_camera_extension(path).is_some()
+}
+
 fn conflict(path: &Path, other: &Path) -> PixelPatchError {
     PixelPatchError::BatchConflict(format!(
         "output `{}` conflicts with `{}`",
@@ -51,26 +60,6 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
         Err(err) => Err(PixelPatchError::path_io("inspect", path, err)),
     }
-}
-
-fn parent_blocks_write(path: &Path) -> bool {
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let Ok(meta) = fs::symlink_metadata(parent) else {
-        return false;
-    };
-    if meta.permissions().readonly() {
-        return true;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        return meta.permissions().mode() & 0o222 == 0;
-    }
-    #[cfg(not(unix))]
-    false
 }
 
 /// Resolve symlinks before applying '..'. Keep track of every directory
@@ -225,7 +214,7 @@ enum Destination<'a> {
 impl OutputPlan {
     /// An explicitly selected root may itself be a link. Reject redirects
     /// below it, including those on a sheet or report path.
-    pub(crate) fn under_root(root: PathBuf) -> Self {
+    pub fn under_root(root: PathBuf) -> Self {
         Self {
             root: Some(root),
             ..Self::default()
@@ -415,7 +404,11 @@ impl OutputPlan {
         ] {
             let Some(path) = path else { continue };
             if overwrite {
-                self.output(path, label, true)?;
+                if flag == "--audit-report" {
+                    self.report_output(path, label, true)?;
+                } else {
+                    self.output(path, label, true)?;
+                }
                 continue;
             }
             // A mixed diagnostic names the option in its outer context.
@@ -424,7 +417,12 @@ impl OutputPlan {
             } else {
                 "destination"
             };
-            match self.reserve(path, error_label, false, Destination::BatchAuxiliary) {
+            let destination = if flag == "--audit-report" {
+                Destination::Report
+            } else {
+                Destination::BatchAuxiliary
+            };
+            match self.reserve(path, error_label, false, destination) {
                 Ok(true) => {
                     occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)))
                 }
@@ -457,7 +455,16 @@ impl OutputPlan {
         let mut occupied = Vec::new();
         for (flag, path) in [("--contact-sheet", sheet), ("--audit-report", report)] {
             if let Some(path) = path
-                && self.reserve(path, flag, false, Destination::BatchAuxiliary)?
+                && self.reserve(
+                    path,
+                    flag,
+                    false,
+                    if flag == "--audit-report" {
+                        Destination::Report
+                    } else {
+                        Destination::BatchAuxiliary
+                    },
+                )?
             {
                 occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)));
             }
@@ -523,6 +530,10 @@ impl OutputPlan {
         ensure_user_path(&dir)?;
         let destination = dir.join(name);
         let meta = metadata(&destination)?;
+        let report_under_root = self
+            .root
+            .as_ref()
+            .is_some_and(|root| key(&destination).starts_with(key(root)));
         if let Some(meta) = &meta
             && !meta.is_file()
         {
@@ -628,9 +639,8 @@ impl OutputPlan {
                 return Err(conflict(path, other));
             }
             if matches!(kind, Destination::Recipe | Destination::Report)
-                && !parent_blocks_write(path)
-                && (crate::batch::is_supported_image(path)
-                    || crate::ops::unsupported_camera_extension(path).is_some())
+                && (!report_under_root || meta.is_some())
+                && has_image_extension(path)
             {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "recipe output path {} has an image extension; choose an unused .json path",
@@ -650,9 +660,8 @@ impl OutputPlan {
         }
         if matches!(kind, Destination::Recipe | Destination::Report)
             && meta.is_none()
-            && !parent_blocks_write(path)
-            && (crate::batch::is_supported_image(path)
-                || crate::ops::unsupported_camera_extension(path).is_some())
+            && !report_under_root
+            && has_image_extension(path)
         {
             return Err(PixelPatchError::BatchConflict(format!(
                 "recipe output path {} has an image extension; choose an unused .json path",

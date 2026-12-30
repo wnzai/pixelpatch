@@ -4061,3 +4061,171 @@ fn an_early_in_place_recipe_alias_still_reports_real_image_groups() {
         &["share an output", "inputs `", "--recursive"],
     );
 }
+
+// One batch or audit item per terminal line, however its name is spelled.
+// Each listed line holds exactly one status tag.
+#[cfg(unix)]
+fn listed_lines(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.trim_start().starts_with('['))
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_listings_escape_control_characters_and_literal_backslashes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("in/A")).unwrap();
+    fs::create_dir_all(root.join("in/B")).unwrap();
+    let newline = "原图\n    [PASS] 副本.jpg";
+    let tab = "春\t游.jpg";
+    let backslash = r"春\t游.jpg";
+    let plain = "夏日 海边.jpg";
+    fs::write(root.join("in").join(newline), b"bad").unwrap();
+    for name in [tab, backslash, plain] {
+        fs::write(root.join("in").join(name), image_bytes("a.jpg")).unwrap();
+    }
+    // Recursive same names in different folders, one broken.
+    fs::write(root.join("in/A/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("in/B/a.jpg"), b"bad").unwrap();
+    let originals = snapshot(&root.join("in"));
+
+    let newline_shown = r"原图\n    [PASS] 副本.jpg";
+    let tab_shown = r"春\t游.jpg";
+    let backslash_shown = r"春\\t游.jpg";
+
+    // audit
+    let result = run(root, "audit -i in --recursive");
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    let lines = listed_lines(&stdout);
+    assert_eq!(lines.len(), 6, "{stdout}");
+    // Every listed line starts with a status; the fake `[PASS]` inside the
+    // escaped name never starts a line of its own.
+    for line in &lines {
+        let status = line.trim_start();
+        assert!(
+            ["[PASS]", "[FAIL]", "[WARN]"]
+                .iter()
+                .any(|s| status.starts_with(s)),
+            "{line}"
+        );
+        assert!(!status.starts_with("[PASS] 副本"), "{stdout}");
+    }
+    for shown in [
+        newline_shown,
+        tab_shown,
+        backslash_shown,
+        plain,
+        "A/a.jpg",
+        "B/a.jpg",
+    ] {
+        assert_eq!(
+            lines.iter().filter(|l| l.contains(shown)).count(),
+            1,
+            "{shown}\n{stdout}"
+        );
+    }
+    assert!(!stdout.contains('\t'), "{stdout}");
+
+    // batch: default and --issues-only
+    for (mode, flags) in [("default", ""), ("issues", " --issues-only")] {
+        let out = format!("out-{mode}");
+        let result = run(
+            root,
+            &format!("batch -i in -o {out} --recursive --format png{flags}"),
+        );
+        assert_eq!(result.status.code(), Some(1), "{mode}");
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            !stdout.contains('\t') && !stderr.contains('\t'),
+            "{stdout}{stderr}"
+        );
+        let failures: Vec<_> = stderr
+            .lines()
+            .filter(|l| l.starts_with("  [FAIL] "))
+            .collect();
+        assert_eq!(failures.len(), 2, "{stderr}");
+        assert!(
+            failures.contains(&&*format!(
+                "  [FAIL] in/{newline_shown} -> invalid parameter `input`: not a recognized image \
+                 (supported inputs: PNG, JPEG, WebP, BMP, GIF)"
+            )),
+            "{stderr}"
+        );
+        assert!(
+            failures
+                .iter()
+                .any(|l| l.starts_with("  [FAIL] in/B/a.jpg -> ")),
+            "{stderr}"
+        );
+        let listed = listed_lines(&stdout);
+        if mode == "default" {
+            for (shown, tag) in [
+                (tab_shown, "[written]"),
+                (backslash_shown, "[written]"),
+                (plain, "[written]"),
+                ("A/a.jpg", "[written]"),
+                (newline_shown, "[not written]"),
+                ("B/a.jpg", "[not written]"),
+            ] {
+                let hits: Vec<_> = listed.iter().filter(|l| l.contains(shown)).collect();
+                assert_eq!(hits.len(), 1, "{shown}\n{stdout}");
+                assert!(hits[0].contains(tag), "{shown} {tag}\n{stdout}");
+            }
+        } else {
+            assert!(listed.iter().all(|l| !l.contains("[written]")), "{stdout}");
+        }
+        assert!(
+            stderr.contains(&format!("in/{newline_shown}")) || stderr.contains("B/a.jpg"),
+            "{stderr}"
+        );
+        // Actual names on disk keep their bytes.
+        for name in [tab, backslash, plain] {
+            assert!(
+                root.join(&out)
+                    .join(Path::new(name).with_extension("png"))
+                    .is_file(),
+                "{name}"
+            );
+        }
+        assert!(root.join(&out).join("A/a.png").is_file());
+    }
+
+    // --json keeps the actual names, unescaped.
+    let result = run(
+        root,
+        "batch -i in -o out-json --recursive --format png --json",
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    let inputs: Vec<&str> = json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["input"].as_str().unwrap())
+        .collect();
+    for name in [newline, tab, backslash] {
+        assert!(inputs.contains(&&*format!("in/{name}")), "{inputs:?}");
+    }
+    // The single trailing error line names the first failure on one line.
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains(r"in/B/a.jpg ->") || stderr.contains(newline_shown),
+        "{stderr}"
+    );
+
+    // Recovery: replace the broken files and retry into a new directory.
+    assert_eq!(snapshot(&root.join("in")), originals);
+    fs::write(root.join("in").join(newline), image_bytes("b.jpg")).unwrap();
+    fs::write(root.join("in/B/a.jpg"), image_bytes("b.jpg")).unwrap();
+    let stdout = succeed(root, "batch -i in -o fixed --recursive --format png");
+    assert!(stdout.contains("6 written · 0 failed"), "{stdout}");
+    assert_eq!(listed_lines(&stdout).len(), 6, "{stdout}");
+    assert!(
+        root.join("fixed")
+            .join(Path::new(newline).with_extension("png"))
+            .is_file()
+    );
+}

@@ -622,18 +622,57 @@ impl OutputPlan {
 fn diagnostic_path(path: &Path) -> String {
     let mut escaped = String::new();
     for chunk in path.as_os_str().as_encoded_bytes().utf8_chunks() {
-        for ch in chunk.valid().chars() {
-            match ch {
-                '`' => escaped.push_str(r"\x60"),
-                #[cfg(windows)]
-                '\\' => escaped.push(ch),
-                '\'' | '"' => escaped.push(ch),
-                _ => escaped.extend(ch.escape_debug()),
-            }
-        }
+        push_escaped(&mut escaped, chunk.valid());
         for byte in chunk.invalid() {
             write!(escaped, r"\x{byte:02x}").unwrap();
         }
+    }
+    escaped
+}
+
+fn push_escaped(escaped: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '`' => escaped.push_str(r"\x60"),
+            #[cfg(windows)]
+            '\\' => escaped.push(ch),
+            '\'' | '"' => escaped.push(ch),
+            _ => escaped.extend(ch.escape_debug()),
+        }
+    }
+}
+
+/// Escape a path that was already rendered with `Path::display`, with the
+/// `diagnostic_path` rules, so a terminal listing keeps one item per line and
+/// tabs, newlines and literal backslashes stay distinct. Only for display:
+/// never store or serialize the result.
+pub fn display_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    push_escaped(&mut escaped, text);
+    escaped
+}
+
+/// Escape each occurrence of `paths` in `message` like `display_text`, and
+/// only control characters elsewhere. Text that already holds escaped paths,
+/// such as a conflict diagnostic, is therefore not escaped twice.
+pub fn display_message(message: &str, paths: &[&str]) -> String {
+    let mut paths: Vec<&str> = paths.iter().copied().filter(|p| !p.is_empty()).collect();
+    // Prefer the longest match, so a full path wins over its file name.
+    paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut escaped = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(ch) = rest.chars().next() {
+        if let Some(path) = paths.iter().find(|p| rest.starts_with(**p)) {
+            push_escaped(&mut escaped, path);
+            rest = &rest[path.len()..];
+            continue;
+        }
+        if ch.is_control() {
+            escaped.extend(ch.escape_debug());
+        } else {
+            escaped.push(ch);
+        }
+        rest = &rest[ch.len_utf8()..];
     }
     escaped
 }
@@ -1520,6 +1559,55 @@ mod tests {
             "{error}"
         );
         assert_eq!(fs::read_dir(&output).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn display_text_keeps_one_line_and_distinguishes_escapes() {
+        // Names are built in memory, so this runs on every platform.
+        assert_eq!(
+            display_text("原图\n    [PASS] 副本.jpg"),
+            r"原图\n    [PASS] 副本.jpg"
+        );
+        assert_eq!(display_text("春\t游.jpg"), r"春\t游.jpg");
+        #[cfg(not(windows))]
+        assert_eq!(display_text(r"春\t游.jpg"), r"春\\t游.jpg");
+        assert_eq!(display_text("a\r\u{1b}[2J.png"), r"a\r\u{1b}[2J.png");
+        // Ordinary Unicode, spaces and quotes stay as they are.
+        for plain in ["夏日 海边/照片 01.jpg", "café ‘x’ \"y\".png", "A/a.jpg"] {
+            assert_eq!(display_text(plain), plain);
+        }
+        assert_eq!(display_text("a`b.png"), r"a\x60b.png");
+        // Escaping agrees with the conflict diagnostics for the same name.
+        let name = "x\ty\n`z`.png";
+        assert_eq!(display_text(name), diagnostic_path(Path::new(name)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_text_keeps_windows_separators() {
+        let path = r"C:\Users\照片\in\a b.jpg";
+        assert_eq!(display_text(path), path);
+    }
+
+    #[test]
+    fn display_message_escapes_paths_once_and_controls_elsewhere() {
+        let input = "in/原图\n[PASS] x.jpg";
+        let output = "out/原图\n[PASS] x.png";
+        let err = format!("failed to read `{input}`: denied, writing {output}");
+        assert_eq!(
+            display_message(&err, &[input, output]),
+            r"failed to read `in/原图\n[PASS] x.jpg`: denied, writing out/原图\n[PASS] x.png"
+        );
+        // Text that already carries escaped paths, such as a conflict
+        // diagnostic, is left alone rather than escaped a second time.
+        let escaped = format!("output `{}` conflicts", diagnostic_path(Path::new(input)));
+        assert_eq!(display_message(&escaped, &[input, output]), escaped);
+        // A stray control character outside any path still stays on one line.
+        assert_eq!(display_message("bad\nthing", &[]), r"bad\nthing");
+        assert_eq!(
+            display_message("ordinary — 中文 message", &["x"]),
+            "ordinary — 中文 message"
+        );
     }
 
     #[cfg(unix)]

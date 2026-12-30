@@ -819,18 +819,6 @@ fn check_input_extension(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn check_recipe_output_path(path: &Path) -> anyhow::Result<()> {
-    if pixelpatch::batch::is_supported_image(path)
-        || pixelpatch::ops::unsupported_camera_extension(path).is_some()
-    {
-        bail!(
-            "recipe output path {} has an image extension; choose an unused .json path",
-            display_path(path)
-        );
-    }
-    Ok(())
-}
-
 fn crop_hint(error: &pixelpatch::error::PixelPatchError, step: usize) -> Option<String> {
     use pixelpatch::error::PixelPatchError;
     let &PixelPatchError::InvalidCrop {
@@ -932,8 +920,7 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     }
     plan.image(&args.output, &args.input, args.overwrite, false)?;
     if let Some(path) = &args.save_recipe {
-        plan.output(path, "--save-recipe", args.overwrite)?;
-        check_recipe_output_path(path)?;
+        plan.recipe_output(path, "--save-recipe", args.overwrite)?;
     }
     validate_quality(args.quality)?;
 
@@ -2049,8 +2036,7 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
     }
 
     if let Some(out_path) = &args.output {
-        OutputPlan::default().output(out_path, "suggested recipe", args.overwrite)?;
-        check_recipe_output_path(out_path)?;
+        OutputPlan::default().recipe_output(out_path, "suggested recipe", args.overwrite)?;
     }
     let suggestion = if args.local_only {
         suggest_recipe_offline(&prompt)

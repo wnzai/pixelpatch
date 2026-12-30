@@ -3465,10 +3465,25 @@ fn one_image_with_a_scanned_recipe_reports_no_image_pair() {
                 continue;
             }
             assert_eq!(result.status.code(), Some(1), "{args:?}");
-            assert!(
-                error.contains("The input scan includes the recipe `in/a.png`"),
-                "{error}"
+            assert!(result.stdout.is_empty(), "{args:?}");
+            // The scan and planned output use native separators. `-r` keeps
+            // the spelling given, so it is named too when the two differ.
+            let scanned = Path::new("in").join("a.png").display().to_string();
+            let image = Path::new("in").join("a.jpg").display().to_string();
+            let output = Path::new(out).join("a.png").display().to_string();
+            let given = if scanned == "in/a.png" {
+                String::new()
+            } else {
+                " (given as -r `in/a.png`)".to_owned()
+            };
+            let expected = format!(
+                "multiple files would overwrite `{output}` (image). Nothing was written. \
+                 The input scan includes the recipe `{scanned}`{given}, so it and input \
+                 `{image}` both map to `{output}`. In an independent copy, move the recipe \
+                 outside the scanned input directory with a .json name and update -r to \
+                 that path. Then retry with a new empty output directory."
             );
+            assert!(error.contains(&expected), "{args:?}\n{expected}\n{error}");
             for wrong in ["share an output", "inputs `", "--recursive", "rename"] {
                 assert!(!error.contains(wrong), "{args:?} {error}");
             }

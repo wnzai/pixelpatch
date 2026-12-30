@@ -809,12 +809,12 @@ fn check_input_extension(path: &Path) -> anyhow::Result<()> {
     if let Some(kind) = pixelpatch::ops::unsupported_camera_extension(path) {
         bail!(
             "cannot read {}: {}",
-            path.display(),
+            display_path(path),
             pixelpatch::ops::unsupported_container_message(kind)
         );
     }
     if path.extension().is_some() && !pixelpatch::batch::is_supported_image(path) {
-        bail!("unsupported input image extension: {}", path.display());
+        bail!("unsupported input image extension: {}", display_path(path));
     }
     Ok(())
 }
@@ -902,12 +902,12 @@ fn print_batch_recovery(
 
 async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
-        bail!("input file does not exist: {}", args.input.display());
+        bail!("input file does not exist: {}", display_path(&args.input));
     }
     if args.input.is_dir() {
         bail!(
             "input path is a directory, not an image file: {} (use `pixelpatch batch` for folders)",
-            args.input.display()
+            display_path(&args.input)
         );
     }
     check_input_extension(&args.input)?;
@@ -954,16 +954,29 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     )
     .map_err(|err| match err {
         pixelpatch::error::PixelPatchError::PathIo { .. } => anyhow::Error::new(err),
-        pixelpatch::error::PixelPatchError::UnsupportedFormat(_) => {
-            anyhow::Error::new(err).context(format!("invalid output {}", args.output.display()))
-        }
+        // The value is the raw extension. Escape it once here, on the
+        // terminal path, so a newline after the last dot cannot split the line.
+        pixelpatch::error::PixelPatchError::UnsupportedFormat(ext) => anyhow::Error::new(
+            pixelpatch::error::PixelPatchError::UnsupportedFormat(display_text(&ext)),
+        )
+        .context(format!("invalid output {}", display_path(&args.output))),
         other => {
             if !args.json
                 && let Some(hint) = crop_hint(&other, step)
             {
                 eprintln!("{hint}");
             }
-            anyhow::Error::new(other).context(format!("failed to process {}", args.input.display()))
+            // The library message may repeat the raw paths, for example in
+            // an extension mismatch. Escape them here, on the terminal path.
+            let (input, output) = (
+                args.input.display().to_string(),
+                args.output.display().to_string(),
+            );
+            anyhow::anyhow!(
+                "failed to process {}: {}",
+                display_path(&args.input),
+                display_message(&other.to_string(), &[&input, &output])
+            )
         }
     })?;
 
@@ -975,7 +988,7 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
             // Recipes describe pixel operations only; the byte budget is an encode option.
             eprintln!(
                 "note: {} stores pixel operations only; the {kb} KB size limit is not saved. Pass --target-kb {kb} when reusing it.",
-                save_path.display()
+                display_path(save_path)
             );
         }
     }
@@ -985,12 +998,16 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         for warning in &report.warnings {
-            eprintln!("note: {warning}");
+            let (input, output) = (
+                args.input.display().to_string(),
+                args.output.display().to_string(),
+            );
+            eprintln!("note: {}", display_message(warning, &[&input, &output]));
         }
         println!(
             "Applied {} step(s) -> {}",
             report.applied_operations.len(),
-            args.output.display()
+            display_path(&args.output)
         );
         println!(
             "  Dimensions : {}x{} -> {}x{}",
@@ -1189,7 +1206,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                      Skipping existing files does not verify them. Wait for other writers to exit. \
                      If a writer failed or the transaction remains, preserve all files and directories \
                      and recover from trusted copies in a new output directory.",
-                    dir.display()
+                    display_path(dir)
                 );
             }
             if args.fail_on_incomplete_publish {
@@ -1531,19 +1548,19 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
 
 async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
     if !args.input.exists() {
-        bail!("input file does not exist: {}", args.input.display());
+        bail!("input file does not exist: {}", display_path(&args.input));
     }
     if args.input.is_dir() {
         bail!(
             "input path is a directory, not an image file: {}",
-            args.input.display()
+            display_path(&args.input)
         );
     }
     check_input_extension(&args.input)?;
     if args.output_dir.exists() && !args.output_dir.is_dir() {
         bail!(
             "output path is a file, not a directory: {}",
-            args.output_dir.display()
+            display_path(&args.output_dir)
         );
     }
     let template = find_export_template(&args.template).with_context(|| {
@@ -1619,26 +1636,34 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
             "Export pack `{}` wrote {} variant(s) -> {} ({:.2} ms)",
             summary.template_id,
             summary.variants.len(),
-            args.output_dir.display(),
+            display_path(&args.output_dir),
             summary.total_duration_ms
         );
         for v in &summary.variants {
             for warning in &v.report.warnings {
-                eprintln!("note: {}: {warning}", v.filename);
+                eprintln!(
+                    "note: {}: {}",
+                    display_text(&v.filename),
+                    display_message(warning, &[&v.filename])
+                );
             }
             println!(
                 "  - {:<24} {}x{}  {} B ({})",
-                v.filename, v.width, v.height, v.bytes, v.format
+                display_text(&v.filename),
+                v.width,
+                v.height,
+                v.bytes,
+                v.format
             );
         }
         if let Some(sheet) = &summary.contact_sheet_path {
-            println!("  Contact sheet: {sheet}");
+            println!("  Contact sheet: {}", display_text(sheet));
         }
         if let Some(audit) = &summary.audit {
             print_audit_human(audit, None, false);
         }
         if let Some(report_path) = &args.audit.audit_report {
-            println!("  Audit report : {}", report_path.display());
+            println!("  Audit report : {}", display_path(report_path));
         }
     }
 
@@ -1887,7 +1912,7 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
     if !args.input_dir.exists() || !args.input_dir.is_dir() {
         bail!(
             "input directory does not exist: {}",
-            args.input_dir.display()
+            display_path(&args.input_dir)
         );
     }
     pixelpatch::contact_sheet::check_contact_sheet_path(&args.output)?;
@@ -1908,7 +1933,7 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
     if entries.is_empty() {
         bail!(
             "no supported images found in directory: {}",
-            args.input_dir.display()
+            display_path(&args.input_dir)
         );
     }
     let mut plan = OutputPlan::default();
@@ -1921,7 +1946,7 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         eprintln!(
             "note: found {} images in {}; contact sheet includes the first {} sorted files",
             entries.len(),
-            args.input_dir.display(),
+            display_path(&args.input_dir),
             MAX_CONTACT_SHEET_TILES
         );
     }
@@ -1936,9 +1961,9 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
     );
     for path in entries.into_iter().take(MAX_CONTACT_SHEET_TILES) {
         let bytes = std::fs::read(&path)
-            .with_context(|| format!("failed to read image {}", path.display()))?;
+            .with_context(|| format!("failed to read image {}", display_path(&path)))?;
         let (img, _) = decode_image(&bytes)
-            .with_context(|| format!("failed to decode image {}", path.display()))?;
+            .with_context(|| format!("failed to decode image {}", display_path(&path)))?;
         // Preserve the first read/decode error even for an oversized layout.
         if let Ok(builder) = &mut sheet {
             match img {
@@ -1953,10 +1978,14 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
     }
-    pixelpatch::fsutil::write_atomic(&args.output, &sheet.encoded_png)
-        .with_context(|| format!("failed to write contact sheet to {}", args.output.display()))?;
+    pixelpatch::fsutil::write_atomic(&args.output, &sheet.encoded_png).with_context(|| {
+        format!(
+            "failed to write contact sheet to {}",
+            display_path(&args.output)
+        )
+    })?;
     println!(
         "Built contact sheet ({} tiles, {}x{} grid, {}x{} px, {} B) -> {}",
         sheet.tiles,
@@ -1965,7 +1994,7 @@ fn cmd_contact_sheet(args: ContactSheetArgs) -> anyhow::Result<()> {
         sheet.image.width(),
         sheet.image.height(),
         sheet.encoded_png.len(),
-        args.output.display()
+        display_path(&args.output)
     );
     Ok(())
 }
@@ -2165,8 +2194,9 @@ async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<Resolv
     let mut prompt_unsupported_only = false;
     let mut recipe = if let Some(path) = &flags.recipe {
         let raw = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read recipe {}", path.display()))?;
-        Recipe::from_json_str(&raw).with_context(|| format!("invalid recipe {}", path.display()))?
+            .with_context(|| format!("failed to read recipe {}", display_path(path)))?;
+        Recipe::from_json_str(&raw)
+            .with_context(|| format!("invalid recipe {}", display_path(path)))?
     } else if let Some(preset_id) = &flags.preset {
         let preset = find_preset(preset_id).with_context(|| {
             format!(

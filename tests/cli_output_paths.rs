@@ -4665,3 +4665,610 @@ fn report_and_sheet_io_failures_name_the_path_on_one_line() {
         "{stdout}"
     );
 }
+
+#[cfg(unix)]
+fn exec_in(root: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[cfg(unix)]
+fn one_line_failure(root: &Path, args: &[&str], expected: &str) -> String {
+    let before = snapshot(root);
+    let result = exec_in(root, args);
+    assert_eq!(result.status.code(), Some(1), "{args:?}");
+    assert!(result.stdout.is_empty(), "{args:?}");
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{args:?} {stderr:?}");
+    assert!(stderr.contains(expected), "{expected}\n{stderr}");
+    assert_eq!(snapshot(root), before, "{args:?}");
+    stderr
+}
+
+// apply, export-pack and contact-sheet print every human-readable path on
+// one line, and tell a real newline from a literal `\n`. Files, JSON,
+// template names and output bytes are unchanged.
+#[cfg(unix)]
+#[test]
+fn apply_export_pack_and_contact_sheet_paths_stay_on_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = image_bytes("a.jpg");
+    let src = "原片\n[FAIL] 行.jpg";
+    fs::write(root.join(src), &photo).unwrap();
+    fs::create_dir(root.join("cs")).unwrap();
+    fs::write(root.join("cs").join(src), &photo).unwrap();
+    let no_fake = |text: &str| {
+        assert!(
+            !text
+                .lines()
+                .any(|l| l.starts_with("[PASS]") || l.starts_with("[FAIL]")),
+            "{text}"
+        );
+    };
+
+    // apply: summary, then occupied output, real and literal spellings.
+    for (out, shown) in [
+        ("a\n[PASS] 输出.png", r"a\n[PASS] 输出.png"),
+        (r"a\n[PASS] 输出.png", r"a\\n[PASS] 输出.png"),
+    ] {
+        let recipe = out.replace(".png", ".json");
+        let result = exec_in(
+            root,
+            &["apply", "-i", src, "-o", out, "--save-recipe", &recipe],
+        );
+        assert_eq!(result.status.code(), Some(0));
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        no_fake(&stdout);
+        assert!(
+            stdout.starts_with(&format!("Applied 0 step(s) -> {shown}\n")),
+            "{stdout}"
+        );
+        assert!(root.join(&recipe).is_file());
+        one_line_failure(
+            root,
+            &["apply", "-i", src, "-o", out],
+            &format!("image already exists: `{shown}`"),
+        );
+    }
+    assert_ne!(
+        exec_in(root, &["apply", "-i", src, "-o", "a\n[PASS] 输出.png"]).stderr,
+        exec_in(root, &["apply", "-i", src, "-o", r"a\n[PASS] 输出.png"]).stderr
+    );
+
+    // export-pack: summary with sheet and report, then occupied variant.
+    let result = exec_in(
+        root,
+        &[
+            "export-pack",
+            "-i",
+            src,
+            "-o",
+            "e\n[PASS] 输出",
+            "--audit-report",
+            "报告\n[FAIL] 行.json",
+            "--contact-sheet",
+            "表\n[FAIL] 行.png",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    no_fake(&stdout);
+    assert!(
+        stdout.contains(r"wrote 3 variant(s) -> e\n[PASS] 输出 ("),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  Contact sheet: 表\\n[FAIL] 行.png\n"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("  Audit report : 报告\\n[FAIL] 行.json\n"),
+        "{stdout}"
+    );
+    // Template names keep their sanitized real form.
+    let variants: Vec<_> = fs::read_dir(root.join("e\n[PASS] 输出"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        variants.contains(&"原片_FAIL_行-hero-1600.jpg".to_owned()),
+        "{variants:?}"
+    );
+    one_line_failure(
+        root,
+        &["export-pack", "-i", src, "-o", "e\n[PASS] 输出"],
+        r"export variant already exists: `e\n[PASS] 输出/原片_FAIL_行-hero-1600.jpg`",
+    );
+    // --json keeps the real sheet path.
+    let result = exec_in(
+        root,
+        &[
+            "export-pack",
+            "-i",
+            src,
+            "-o",
+            "ej",
+            "--json",
+            "--contact-sheet",
+            "j\n表.png",
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(json["contact_sheet_path"], "j\n表.png");
+
+    // contact-sheet: summary, then occupied.
+    let result = exec_in(
+        root,
+        &["contact-sheet", "-i", "cs", "-o", "s\n[PASS] 输出.png"],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    no_fake(&stdout);
+    assert!(stdout.ends_with("-> s\\n[PASS] 输出.png\n"), "{stdout}");
+    one_line_failure(
+        root,
+        &["contact-sheet", "-i", "cs", "-o", "s\n[PASS] 输出.png"],
+        r"s\n[PASS] 输出.png",
+    );
+
+    // Read-only parent: each command names the path on one line with the cause.
+    fs::create_dir(root.join("ro")).unwrap();
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o500)).unwrap();
+    if fs::write(root.join("ro/probe"), b"").is_err() {
+        for (args, expected) in [
+            (
+                vec!["apply", "-i", src, "-o", "ro/a\n[PASS].png"],
+                r"`ro/a\n[PASS].png`",
+            ),
+            (
+                vec!["apply", "-i", src, "-o", r"ro/a\n[PASS].png"],
+                r"`ro/a\\n[PASS].png`",
+            ),
+            (
+                vec![
+                    "apply",
+                    "-i",
+                    src,
+                    "-o",
+                    "fresh.png",
+                    "--save-recipe",
+                    "ro/r\n[PASS].json",
+                ],
+                r"`ro/r\n[PASS].json`",
+            ),
+            (
+                vec!["export-pack", "-i", src, "-o", "ro/e\n[PASS]"],
+                r"`ro/e\n[PASS]/",
+            ),
+            (
+                vec!["contact-sheet", "-i", "cs", "-o", "ro/s\n[PASS].png"],
+                r"failed to write contact sheet to ro/s\n[PASS].png",
+            ),
+        ] {
+            let stderr = one_line_failure(root, &args, expected);
+            assert!(stderr.contains("Permission denied"), "{stderr}");
+        }
+        assert!(fs::read_dir(root.join("ro")).unwrap().next().is_none());
+    }
+    fs::set_permissions(root.join("ro"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _ = fs::remove_file(root.join("ro/probe"));
+
+    // Recovery: the same commands into writable paths, with output bytes
+    // identical to runs that use plain names.
+    fs::write(root.join("plain.jpg"), &photo).unwrap();
+    succeed(root, "apply -i plain.jpg -o ro/plain.png");
+    let out = exec_in(root, &["apply", "-i", src, "-o", "ro/a\n[PASS].png"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_eq!(
+        fs::read(root.join("ro/a\n[PASS].png")).unwrap(),
+        fs::read(root.join("ro/plain.png")).unwrap()
+    );
+    fs::create_dir(root.join("plain-cs")).unwrap();
+    fs::write(root.join("plain-cs").join(src), &photo).unwrap();
+    succeed(root, "contact-sheet -i plain-cs -o ro/plain-sheet.png");
+    assert_eq!(
+        exec_in(
+            root,
+            &["contact-sheet", "-i", "cs", "-o", "ro/s\n[PASS].png"]
+        )
+        .status
+        .code(),
+        Some(0)
+    );
+    assert_eq!(
+        fs::read(root.join("ro/s\n[PASS].png")).unwrap(),
+        fs::read(root.join("ro/plain-sheet.png")).unwrap()
+    );
+    assert_eq!(fs::read(root.join(src)).unwrap(), photo);
+}
+
+// Ordinary names, including Unicode with spaces, print as given on every
+// platform.
+#[test]
+fn ordinary_apply_export_and_sheet_paths_print_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("cs")).unwrap();
+    fs::write(root.join("cs/照 片.jpg"), image_bytes("a.jpg")).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args([
+            "apply",
+            "-i",
+            &native(&["cs", "照 片.jpg"]),
+            "-o",
+            &native(&["输出 二", "a.png"]),
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(
+        stdout.starts_with(&format!(
+            "Applied 0 step(s) -> {}\n",
+            native(&["输出 二", "a.png"])
+        )),
+        "{stdout}"
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(["contact-sheet", "-i", "cs", "-o", "表 一.png"])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    assert!(
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .ends_with("-> 表 一.png\n")
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args([
+            "export-pack",
+            "-i",
+            &native(&["cs", "照 片.jpg"]),
+            "-o",
+            "包 一",
+            "--contact-sheet",
+            "包 表.png",
+        ])
+        .output()
+        .unwrap();
+    assert!(result.status.success());
+    let stdout = String::from_utf8(result.stdout).unwrap();
+    assert!(stdout.contains("wrote 3 variant(s) -> 包 一 ("), "{stdout}");
+    assert!(stdout.contains("  Contact sheet: 包 表.png\n"), "{stdout}");
+}
+
+// Input extension and recipe failures in apply, export-pack and batch keep
+// the path on one line and tell a real newline from a literal `\n`.
+#[cfg(unix)]
+#[test]
+fn input_extension_and_recipe_errors_name_the_path_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = image_bytes("a.jpg");
+    fs::write(root.join("a.jpg"), &photo).unwrap();
+    fs::create_dir(root.join("album")).unwrap();
+    fs::write(root.join("album/test.jpg"), &photo).unwrap();
+    for (suffix, shown) in [
+        ("\n[PASS] 假", r"\n[PASS] 假"),
+        (r"\n[PASS] 假", r"\\n[PASS] 假"),
+    ] {
+        let unknown = format!("图{suffix}.zzz");
+        let camera = format!("相机{suffix}.heic");
+        let invalid = format!("坏{suffix}.json");
+        let missing = format!("缺{suffix}.json");
+        fs::write(root.join(&unknown), &photo).unwrap();
+        fs::write(root.join(&camera), &photo).unwrap();
+        fs::write(root.join(&invalid), "invalid").unwrap();
+        for cmd in ["apply", "export-pack", "batch"] {
+            let out = if cmd == "apply" { "new.png" } else { "new" };
+            let input = if cmd == "batch" { "album" } else { "a.jpg" };
+            let mut cases: Vec<(Vec<&str>, String)> = vec![
+                (
+                    vec![cmd, "-i", input, "-o", out, "-r", &invalid],
+                    format!("invalid recipe 坏{shown}.json: invalid recipe: "),
+                ),
+                (
+                    vec![cmd, "-i", input, "-o", out, "-r", &missing],
+                    format!("缺{shown}.json"),
+                ),
+            ];
+            if cmd != "batch" {
+                cases.push((
+                    vec![cmd, "-i", &unknown, "-o", out],
+                    format!("unsupported input image extension: 图{shown}.zzz"),
+                ));
+                cases.push((
+                    vec![cmd, "-i", &camera, "-o", out],
+                    format!("cannot read 相机{shown}.heic: "),
+                ));
+            }
+            for (args, expected) in cases {
+                let stderr = one_line_failure(root, &args, &expected);
+                assert!(!stderr.contains(r"\\\\"), "{stderr}");
+                assert!(!root.join(out).exists(), "{args:?}");
+            }
+        }
+    }
+    // Real and literal spellings give different messages.
+    let a = exec_in(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "n.png",
+            "-r",
+            "坏\n[PASS] 假.json",
+        ],
+    );
+    let b = exec_in(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "n.png",
+            "-r",
+            r"坏\n[PASS] 假.json",
+        ],
+    );
+    assert_ne!(a.stderr, b.stderr);
+
+    // Recovery: a valid recipe under a newline name works and leaves the
+    // original untouched; an existing output is kept on a failed retry.
+    fs::write(
+        root.join("ok\n[PASS] 配方.json"),
+        r#"{"version": 1, "operations": []}"#,
+    )
+    .unwrap();
+    succeed(root, "apply -i a.jpg -o kept.png");
+    let kept = fs::read(root.join("kept.png")).unwrap();
+    one_line_failure(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "kept.png",
+            "-r",
+            "坏\n[PASS] 假.json",
+            "--overwrite",
+        ],
+        r"invalid recipe 坏\n[PASS] 假.json",
+    );
+    assert_eq!(fs::read(root.join("kept.png")).unwrap(), kept);
+    let result = exec_in(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "fresh.png",
+            "-r",
+            "ok\n[PASS] 配方.json",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(fs::read(root.join("fresh.png")).unwrap(), kept);
+    assert_eq!(fs::read(root.join("a.jpg")).unwrap(), photo);
+}
+
+// Ordinary names keep the existing wording on every platform.
+#[test]
+fn ordinary_input_extension_and_recipe_errors_are_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("图 一.zzz"), b"x").unwrap();
+    fs::write(root.join("坏 一.json"), "invalid").unwrap();
+    for (args, expected) in [
+        (
+            vec!["apply", "-i", "图 一.zzz", "-o", "n.png"],
+            "unsupported input image extension: 图 一.zzz".to_owned(),
+        ),
+        (
+            vec!["apply", "-i", "a.jpg", "-o", "n.png", "-r", "坏 一.json"],
+            "invalid recipe 坏 一.json: invalid recipe: ".to_owned(),
+        ),
+        (
+            vec!["export-pack", "-i", "a.jpg", "-o", "n", "-r", "坏 一.json"],
+            "invalid recipe 坏 一.json: invalid recipe: ".to_owned(),
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(stderr.contains(&expected), "{expected}\n{stderr}");
+    }
+}
+
+// JSON items, audit findings and saved reports keep raw paths exactly as on
+// main. Only the terminal listing escapes them, so one item stays one line
+// and a real newline differs from a literal `\n`. Existing outputs and
+// sources are never changed by the failed runs.
+#[cfg(unix)]
+#[test]
+fn machine_readable_errors_keep_raw_paths_while_terminal_lines_escape_them() {
+    for (name, shown) in [
+        ("甲\n乙.jpg", r"甲\n乙.jpg"),
+        (r"甲\n乙.jpg", r"甲\\n乙.jpg"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("in")).unwrap();
+        fs::create_dir_all(root.join("out")).unwrap();
+        let photo = image_bytes("a.jpg");
+        fs::write(root.join("in").join(name), &photo).unwrap();
+        fs::write(root.join("out").join(name), b"broken").unwrap();
+        let input = format!("in/{name}");
+        let output = format!("out/{name}");
+
+        // Kept output that cannot be decoded.
+        let result = exec_in(
+            root,
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "out",
+                "--json",
+                "--audit-report",
+                "r.json",
+            ],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let expected = format!("audit error: cannot decode existing output `{output}`: ");
+        let finding = json["audit"]["items"][0]["findings"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert!(finding.starts_with(&expected), "{finding:?}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("r.json")).unwrap()).unwrap();
+        let saved = report["items"][0]["findings"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert_eq!(saved, finding);
+        assert_eq!(fs::read(root.join("out").join(name)).unwrap(), b"broken");
+
+        // --verify-existing mismatch: items.error and the finding stay raw.
+        let result = exec_in(
+            root,
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "out",
+                "--json",
+                "--verify-existing",
+                "--audit-report",
+                "v.json",
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let expected = format!("Cannot verify existing output `{output}` against `{input}`: ");
+        let error = json["items"][0]["error"].as_str().unwrap();
+        assert!(error.starts_with(&expected), "{error:?}");
+        let finding = json["audit"]["items"][0]["findings"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert!(finding.starts_with(&expected), "{finding:?}");
+        assert!(!root.join("v.json").exists());
+
+        // The terminal shows each item on one line with the escaped name.
+        let result = exec_in(
+            root,
+            &["batch", "-i", "in", "-o", "out", "--verify-existing"],
+        );
+        assert_eq!(result.status.code(), Some(1));
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        let line = stderr.lines().find(|l| l.starts_with("  [FAIL] ")).unwrap();
+        assert!(
+            line.contains(&format!(
+                "  [FAIL] in/{shown} -> Cannot verify existing output `out/{shown}` against `in/{shown}`: "
+            )),
+            "{stderr}"
+        );
+        let result = exec_in(root, &["batch", "-i", "in", "-o", "out"]);
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("cannot decode existing output `out/{shown}`: ")),
+            "{stdout}"
+        );
+        assert!(
+            !stdout
+                .lines()
+                .chain(stderr.lines())
+                .any(|l| l.starts_with("乙")),
+            "{stdout}{stderr}"
+        );
+        assert_eq!(fs::read(root.join("out").join(name)).unwrap(), b"broken");
+        assert_eq!(fs::read(root.join("in").join(name)).unwrap(), photo);
+
+        // Recovery: a new output directory writes the image.
+        let result = exec_in(root, &["batch", "-i", "in", "-o", "fresh"]);
+        assert_eq!(result.status.code(), Some(0));
+        assert!(root.join("fresh").join(name).is_file());
+    }
+}
+
+// A newline after the last dot of an apply output is the "format". Its
+// error names the value once, escaped, on one line, with and without
+// --format and --json, and never touches an existing file.
+#[cfg(unix)]
+#[test]
+fn unsupported_output_suffix_is_named_once_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = image_bytes("a.jpg");
+    fs::write(root.join("a.jpg"), &photo).unwrap();
+    for (name, shown, ext) in [
+        (
+            "普通.图\n[PASS] 行",
+            r"普通.图\n[PASS] 行",
+            r"图\n[pass] 行",
+        ),
+        (
+            r"普通.图\n[PASS] 行",
+            r"普通.图\\n[PASS] 行",
+            r"图\\n[pass] 行",
+        ),
+        ("普通.tiff", "普通.tiff", "tiff"),
+    ] {
+        let expected = format!(
+            "error: invalid output {shown}: unsupported image format `{ext}` \
+             (supported encode formats: png, jpeg, webp)"
+        );
+        for extra in [&[][..], &["--format", "jpeg"][..], &["--json"][..]] {
+            let mut args = vec!["apply", "-i", "a.jpg", "-o", name];
+            args.extend(extra);
+            let stderr = one_line_failure(root, &args, &expected);
+            assert_eq!(
+                stderr.matches("unsupported image format").count(),
+                1,
+                "{stderr}"
+            );
+            assert!(!root.join(name).exists(), "{args:?}");
+        }
+        // With --overwrite, an existing file at the target stays as it is.
+        fs::write(root.join(name), b"old").unwrap();
+        one_line_failure(
+            root,
+            &["apply", "-i", "a.jpg", "-o", name, "--overwrite"],
+            &expected,
+        );
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"old");
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    // Real and literal spellings stay distinct.
+    assert_ne!(
+        exec_in(root, &["apply", "-i", "a.jpg", "-o", "普通.图\n[PASS] 行"]).stderr,
+        exec_in(root, &["apply", "-i", "a.jpg", "-o", r"普通.图\n[PASS] 行"]).stderr
+    );
+    // Recovery: a supported extension writes the image; the source is kept.
+    let result = exec_in(
+        root,
+        &["apply", "-i", "a.jpg", "-o", "普通.图\n[PASS] 行.png"],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert!(root.join("普通.图\n[PASS] 行.png").is_file());
+    assert_eq!(fs::read(root.join("a.jpg")).unwrap(), photo);
+}

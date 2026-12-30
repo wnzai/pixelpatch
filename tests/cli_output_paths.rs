@@ -1199,7 +1199,7 @@ fn explicit_overwrite_and_resume_keep_their_intended_scope() {
     reject(
         root,
         "suggest grayscale -o src/a.png",
-        &["src/a.png", "--overwrite"],
+        &["src/a.png", "unused .json"],
     );
     succeed(root, "sample -o sample.png --width 96 --height 64");
     succeed(

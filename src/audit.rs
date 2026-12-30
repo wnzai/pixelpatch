@@ -1154,7 +1154,7 @@ pub fn audit_path_with_report(
         for file in &files {
             plan.input(file)?;
         }
-        plan.output(report, "--report", overwrite)?;
+        plan.report_output(report, "--report", overwrite)?;
     }
 
     let mut items = Vec::with_capacity(files.len());

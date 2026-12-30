@@ -505,7 +505,7 @@ pub fn write_export_pack_with_gate(
         plan.output(sheet, "contact sheet", overwrite)?;
     }
     if let Some(report) = report_path {
-        plan.output(report, "--audit-report", overwrite)?;
+        plan.report_output(report, "--audit-report", overwrite)?;
     }
     let mut tx = plan.prepare()?;
     let mut rendered = render_export_pack_with_audit(

@@ -1153,8 +1153,58 @@ fn kept_outputs_note(summary: &BatchSummary, report: bool, sheet: bool) -> Optio
     ))
 }
 
+fn normalized_path(path: &Path) -> PathBuf {
+    if let Ok(path) = std::fs::canonicalize(path) {
+        return path;
+    }
+    if let Some(parent) = path.parent()
+        && let Some(name) = path.file_name()
+        && let Ok(parent) = std::fs::canonicalize(parent)
+    {
+        return parent.join(name);
+    }
+    std::path::absolute(path).unwrap_or_else(|_| path.to_owned())
+}
+
+fn path_is_under(path: &Path, root: &Path) -> bool {
+    let path = normalized_path(path);
+    let root = normalized_path(root);
+    path == root || path.starts_with(root)
+}
+
+fn preflight_report_extension(
+    report: Option<&Path>,
+    label: &str,
+    roots: &[&Path],
+    contact_sheet: Option<&Path>,
+    output_root: Option<&Path>,
+) -> anyhow::Result<()> {
+    let Some(report) = report else { return Ok(()) };
+    if !pixelpatch::outputs::has_image_extension(report)
+        || report.exists()
+        || roots.iter().any(|root| path_is_under(report, root))
+        || contact_sheet.is_some_and(|sheet| pixelpatch::outputs::paths_equivalent(sheet, report))
+        || contact_sheet.is_some_and(|sheet| path_is_under(report, sheet))
+    {
+        return Ok(());
+    }
+    let mut plan = output_root
+        .and_then(|root| std::fs::canonicalize(root).ok())
+        .map(OutputPlan::under_root)
+        .unwrap_or_default();
+    plan.report_output(report, label, true)?;
+    Ok(())
+}
+
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     validate_quality(args.quality)?;
+    preflight_report_extension(
+        args.audit.audit_report.as_deref(),
+        "--audit-report",
+        &[&args.input_dir, &args.output_dir],
+        args.contact_sheet.as_deref(),
+        Some(&args.output_dir),
+    )?;
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
     if resolved.unsupported_only && args.target_kb.is_none() {
         bail!(
@@ -1563,6 +1613,13 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
             display_path(&args.output_dir)
         );
     }
+    preflight_report_extension(
+        args.audit.audit_report.as_deref(),
+        "--audit-report",
+        &[&args.input, &args.output_dir],
+        args.contact_sheet.as_deref(),
+        Some(&args.output_dir),
+    )?;
     let template = find_export_template(&args.template).with_context(|| {
         format!(
             "unknown export template `{}`; run `pixelpatch templates` to list available templates",
@@ -1709,6 +1766,14 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         .as_deref()
         .map(FailOnThreshold::parse)
         .transpose()?;
+
+    preflight_report_extension(
+        args.report.as_deref(),
+        "--report",
+        &[&args.input],
+        None,
+        None,
+    )?;
 
     let summary = audit_path_with_report(
         &args.input,

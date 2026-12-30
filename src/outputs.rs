@@ -27,7 +27,11 @@ fn file_id(path: &Path) -> Result<FileId> {
 // Match the batch collision policy for names that do not yet exist.
 pub(crate) fn key(path: &Path) -> PathBuf {
     if cfg!(any(target_os = "macos", target_os = "windows")) {
-        let folded = path.to_string_lossy().to_lowercase();
+        let folded = path
+            .to_string_lossy()
+            .to_lowercase()
+            .replace('ς', "σ")
+            .replace('ſ', "s");
         #[cfg(target_os = "macos")]
         let folded = icu_normalizer::DecomposingNormalizer::new_nfd()
             .normalize(&folded)
@@ -35,6 +39,15 @@ pub(crate) fn key(path: &Path) -> PathBuf {
         return PathBuf::from(folded);
     }
     path.to_owned()
+}
+
+pub fn paths_equivalent(first: &Path, second: &Path) -> bool {
+    key(first) == key(second)
+}
+
+pub fn has_image_extension(path: &Path) -> bool {
+    crate::batch::is_supported_image(path)
+        || crate::ops::unsupported_camera_extension(path).is_some()
 }
 
 fn conflict(path: &Path, other: &Path) -> PixelPatchError {
@@ -198,13 +211,15 @@ enum Destination<'a> {
     },
     Output,
     Recipe,
+    Report,
+    AuditReport,
     BatchAuxiliary,
 }
 
 impl OutputPlan {
     /// An explicitly selected root may itself be a link. Reject redirects
     /// below it, including those on a sheet or report path.
-    pub(crate) fn under_root(root: PathBuf) -> Self {
+    pub fn under_root(root: PathBuf) -> Self {
         Self {
             root: Some(root),
             ..Self::default()
@@ -377,6 +392,19 @@ impl OutputPlan {
         Ok(())
     }
 
+    pub fn report_output(&mut self, path: &Path, label: &str, overwrite: bool) -> Result<bool> {
+        self.reserve(path, label, overwrite, Destination::AuditReport)
+    }
+
+    pub(crate) fn attachment_report_output(
+        &mut self,
+        path: &Path,
+        label: &str,
+        overwrite: bool,
+    ) -> Result<bool> {
+        self.reserve(path, label, overwrite, Destination::Report)
+    }
+
     pub(crate) fn batch_auxiliaries(
         &mut self,
         sheet: Option<&Path>,
@@ -390,7 +418,11 @@ impl OutputPlan {
         ] {
             let Some(path) = path else { continue };
             if overwrite {
-                self.output(path, label, true)?;
+                if flag == "--audit-report" {
+                    self.attachment_report_output(path, label, true)?;
+                } else {
+                    self.output(path, label, true)?;
+                }
                 continue;
             }
             // A mixed diagnostic names the option in its outer context.
@@ -399,7 +431,12 @@ impl OutputPlan {
             } else {
                 "destination"
             };
-            match self.reserve(path, error_label, false, Destination::BatchAuxiliary) {
+            let destination = if flag == "--audit-report" {
+                Destination::Report
+            } else {
+                Destination::BatchAuxiliary
+            };
+            match self.reserve(path, error_label, false, destination) {
                 Ok(true) => {
                     occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)))
                 }
@@ -432,7 +469,16 @@ impl OutputPlan {
         let mut occupied = Vec::new();
         for (flag, path) in [("--contact-sheet", sheet), ("--audit-report", report)] {
             if let Some(path) = path
-                && self.reserve(path, flag, false, Destination::BatchAuxiliary)?
+                && self.reserve(
+                    path,
+                    flag,
+                    false,
+                    if flag == "--audit-report" {
+                        Destination::Report
+                    } else {
+                        Destination::BatchAuxiliary
+                    },
+                )?
             {
                 occupied.push(format!("{flag} `{}` already exists", diagnostic_path(path)));
             }
@@ -456,9 +502,11 @@ impl OutputPlan {
     ) -> Result<bool> {
         let (input, resume, job) = match kind {
             Destination::Image { input, resume, job } => (Some(input), resume, job),
-            Destination::Output | Destination::Recipe | Destination::BatchAuxiliary => {
-                (None, false, None)
-            }
+            Destination::Output
+            | Destination::Recipe
+            | Destination::Report
+            | Destination::AuditReport
+            | Destination::BatchAuxiliary => (None, false, None),
         };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
         if !path
@@ -601,16 +649,25 @@ impl OutputPlan {
             {
                 return Err(conflict(path, other));
             }
-            if matches!(kind, Destination::Recipe)
-                && (crate::batch::is_supported_image(path)
-                    || crate::ops::unsupported_camera_extension(path).is_some())
+            if matches!(
+                kind,
+                Destination::Recipe | Destination::Report | Destination::AuditReport
+            ) && has_image_extension(path)
             {
+                let noun = if matches!(kind, Destination::Recipe) {
+                    "recipe output path"
+                } else {
+                    label
+                };
                 return Err(PixelPatchError::BatchConflict(format!(
-                    "recipe output path {} has an image extension; choose an unused .json path",
-                    diagnostic_path(path)
+                    "{noun} {} has an image extension; choose an unused .json path",
+                    diagnostic_path(path),
                 )));
             }
-            if !overwrite && !resume && !matches!(kind, Destination::BatchAuxiliary) {
+            if !overwrite
+                && !resume
+                && !matches!(kind, Destination::BatchAuxiliary | Destination::Report)
+            {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} already exists: `{}`; choose a new output path. Only after confirming intentional replacement, pass --overwrite to replace the existing file",
                     diagnostic_path(path)
@@ -618,14 +675,20 @@ impl OutputPlan {
             }
             self.existing.insert(id, path.to_owned());
         }
-        if matches!(kind, Destination::Recipe)
-            && meta.is_none()
-            && (crate::batch::is_supported_image(path)
-                || crate::ops::unsupported_camera_extension(path).is_some())
+        if matches!(
+            kind,
+            Destination::Recipe | Destination::Report | Destination::AuditReport
+        ) && meta.is_none()
+            && has_image_extension(path)
         {
+            let noun = if matches!(kind, Destination::Recipe) {
+                "recipe output path"
+            } else {
+                label
+            };
             return Err(PixelPatchError::BatchConflict(format!(
-                "recipe output path {} has an image extension; choose an unused .json path",
-                diagnostic_path(path)
+                "{noun} {} has an image extension; choose an unused .json path",
+                diagnostic_path(path),
             )));
         }
         if overwrite || meta.is_none() {

@@ -4719,6 +4719,388 @@ async function checkAsyncBase64Lifecycle(browser, url) {
   } finally { await page.close(); }
 }
 
+async function batchBundleEntries(file) {
+  return JSON.parse(execFileSync("python3", ["-c", `
+import hashlib,json,sys,zipfile
+with zipfile.ZipFile(sys.argv[1]) as z:
+    assert z.testzip() is None
+    print(json.dumps([[item.filename, hashlib.sha256(z.read(item)).hexdigest()] for item in z.infolist()]))
+`, await file.path()]));
+}
+
+async function checkBatchFormatReturn(browser, url) {
+  // Losing the preview connection must not require a second batch just to
+  // download an already completed result. Only an untouched queue can return.
+  for (const scenario of ["reselect", "advance", "submit", "restore"]) {
+    const page = await browser.newPage({
+      locale: "zh-CN", viewport: {width: 320, height: 844}, hasTouch: true,
+    });
+    const el = id => page.locator("#" + id);
+    const format = el("exportFormat");
+    const bundle = el("downloadBatchBundleBtn");
+    const results = el("batchResults");
+    let batches = 0;
+    page.on("request", r => { if (r.url().endsWith("/api/batch")) batches++; });
+    try {
+      await page.goto(url + "?theme=dark");
+      const pixels = await page.evaluate(() => ["red", "green", "blue"].map((color, i) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = 96;
+        canvas.height = 64;
+        const ctx = canvas.getContext("2d");
+        ctx.fillStyle = color;
+        if (i === 2) ctx.globalAlpha = 0.5;
+        ctx.fillRect(0, 0, 96, 64);
+        return canvas.toDataURL(i === 1 ? "image/jpeg" : "image/png").split(",")[1];
+      }));
+      const files = pixels.map((data, i) => ({
+        name: ["01 晚霞.png", "02 summer.jpg", "03 透明.png"][i],
+        mimeType: i === 1 ? "image/jpeg" : "image/png", buffer: Buffer.from(data, "base64"),
+      }));
+      await el("fileInput").setInputFiles(files[0]);
+      await page.waitForSelector("#exportBtn:enabled");
+      await page.locator('[data-surface="batch"]').tap();
+      assert.equal(await format.inputValue(), "png");
+      const selection = scenario === "advance" ? Array(25).fill(files[0]) : files;
+      await el("batchFilesInput").setInputFiles(selection);
+      const processed = page.waitForResponse("**/api/process");
+      await page.evaluate(() => {
+        for (const [id, value] of [["ctrlBrightness", 0.32], ["ctrlGrayscale", true]]) {
+          const input = document.getElementById(id);
+          if (input.type === "checkbox") input.checked = value;
+          else input.value = value;
+          for (const type of ["input", "change"]) input.dispatchEvent(new Event(type, {bubbles: true}));
+        }
+      });
+      assert.ok((await processed).ok());
+      const response = page.waitForResponse("**/api/batch");
+      await el("runWebBatchBtn").tap();
+      const data = await (await response).json();
+      await results.waitFor();
+      assert.equal(data.succeeded, Math.min(selection.length, 24));
+      assert.ok(data.contact_sheet_base64);
+      const download = async () => {
+        const event = page.waitForEvent("download");
+        await bundle.tap();
+        const file = await event;
+        assert.equal(file.suggestedFilename(), "pixelpatch-batch-complete.zip");
+        return batchBundleEntries(file);
+      };
+      const original = await download();
+      assert.deepEqual(original.slice(-2).map(([name]) => name),
+        ["pixelpatch-batch-audit.json", "pixelpatch-batch-contact-sheet.png"]);
+      const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+      assert.deepEqual(original.map(([, hash]) => hash), [
+        ...data.items.map(item => sha(Buffer.from(item.image_base64, "base64"))),
+        sha(JSON.stringify(data.audit, null, 2)), sha(Buffer.from(data.contact_sheet_base64, "base64")),
+      ]);
+      assert.equal(batches, 1);
+      await page.context().setOffline(true);
+      const change = async value => {
+        const failed = page.waitForEvent("requestfailed", r => r.url().endsWith("/api/process"));
+        await format.selectOption(value);
+        await failed;
+        assert.equal(await format.inputValue(), value);
+      };
+      const unavailable = async () => {
+        assert.ok(await results.isHidden(), scenario);
+        assert.ok(await bundle.isHidden() && await bundle.isDisabled(), scenario);
+        assert.equal(await el("batchBundleInfo").textContent(), "", scenario);
+        for (const id of ["downloadBatchAuditBtn", "downloadBatchSheetBtn", "downloadBatchZipBtn"]) {
+          assert.ok(await el(id).isDisabled(), id + " must not expose the previous batch");
+        }
+        assert.equal(await el("batchItemList").locator("button").count(), 0, scenario);
+      };
+      if (scenario === "advance") await el("batchQueueInfo").locator(".queue-advance").tap();
+      await change("jpeg");
+      await unavailable();
+      assert.equal(batches, 1);
+      if (scenario === "reselect") {
+        // Preserve names and order, replace only the first image's bytes.
+        await el("batchFilesInput").setInputFiles([{...files[0], buffer: files[2].buffer}, ...files.slice(1)]);
+      } else if (scenario === "submit") {
+        const failed = page.waitForEvent("requestfailed", r => r.url().endsWith("/api/batch"));
+        await el("runWebBatchBtn").tap();
+        await failed;
+        await el("batchSummary").locator(".batch-warning").waitFor();
+        await unavailable();
+      }
+      await change("png");
+      assert.equal(batches, scenario === "submit" ? 2 : 1, scenario);
+      if (scenario === "restore") {
+        assert.ok(await results.isVisible(), "Returning to PNG offline must restore the completed batch");
+        assert.ok(await bundle.isVisible() && await bundle.isEnabled());
+        assert.deepEqual(await download(), original, "Complete ZIP member names, order and SHA-256 changed");
+        assert.equal(batches, 1, "Offline restore and download must not rerun the batch");
+      } else {
+        await unavailable();
+      }
+      console.log("Offline batch format return passed", scenario);
+    } finally {
+      await page.close();
+    }
+  }
+}
+
+async function checkQueueIdleRestore(browser, url) {
+  // An idle result returns only for the same page, entries, round and
+  // effective inputs. Requests, retries, server errors and new files retire it.
+  const touch = browser.browserType().name() === "webkit";
+  const page = await browser.newPage({locale: "en-US", hasTouch: true, viewport: {width: 365, height: 740}});
+  const el = id => page.locator("#" + id);
+  const activate = button => touch ? button.tap() : button.click();
+  let posts = 0;
+  page.on("request", r => { if (/\/api\/(batch|audit)$/.test(r.url()) && r.method() === "POST") posts++; });
+  try {
+    await page.goto(url + "?theme=dark");
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const good = {name: "good.png", mimeType: "image/png", buffer: sample};
+    const bad = {name: "bad.png", mimeType: "image/png", buffer: Buffer.from("broken")};
+    await el("fileInput").setInputFiles(good);
+    await page.waitForSelector("#exportBtn:enabled");
+    await activate(page.locator('[data-surface="batch"]'));
+    await page.evaluate(() => {
+      window.links = [];
+      const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () {
+        if (this.download) window.links.push(this.download);
+        return click.call(this);
+      };
+    });
+
+    // Standalone audit: max KB round trip restores the same report.
+    const auditRun = el("runStandaloneAuditBtn");
+    const auditResults = el("standaloneAuditResults");
+    const auditReport = el("downloadStandaloneAuditBtn");
+    const maxKb = el("auditMaxKbInput");
+    await el("auditFilesInput").setInputFiles([good, bad]);
+    let response = page.waitForResponse("**/api/audit");
+    await activate(auditRun);
+    const audit = await (await response).json();
+    await auditResults.waitFor();
+    const auditText = await el("standaloneAuditList").innerText();
+    const before = posts;
+    const retired = await auditReport.elementHandle();
+    await maxKb.fill("7");
+    assert.ok(await auditResults.isHidden());
+    assert.ok(await auditReport.isDisabled());
+    assert.match(await el("auditSummary").innerText(), /change the settings back to restore the previous report/);
+    await retired.evaluate(button => button.click());
+    assert.deepEqual(await page.evaluate(() => window.links), [], "retired audit button stays inert");
+    await maxKb.fill("");
+    await auditResults.waitFor();
+    assert.equal(await el("standaloneAuditList").innerText(), auditText);
+    assert.doesNotMatch(await el("auditSummary").innerText(), /settings changed/i);
+    const pending = page.waitForEvent("download");
+    await activate(auditReport);
+    const restored = JSON.parse(fs.readFileSync(await (await pending).path(), "utf8"));
+    assert.deepEqual(restored, audit, "restored report bytes match the original response");
+    await retired.evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => window.links.length), 1, "pre-restore button stays inert");
+    assert.equal(posts, before, "restoring must not send a request");
+    // A 413 retires the parked report even when inputs return afterwards.
+    await maxKb.fill("7");
+    await page.route("**/api/audit", route => route.fulfill({status: 413}), {times: 1});
+    await activate(auditRun);
+    await el("auditSummary").getByText(/too large/).waitFor();
+    await maxKb.fill("");
+    await page.waitForTimeout(300);
+    assert.ok(await auditResults.isHidden(), "413 must not revive the earlier report");
+    // A refused connection after a change cannot revive it either.
+    response = page.waitForResponse("**/api/audit");
+    await activate(auditRun);
+    await (await response).json();
+    await auditResults.waitFor();
+    await maxKb.fill("7");
+    await page.route("**/api/audit", route => route.abort("connectionrefused"), {times: 1});
+    await activate(auditRun);
+    await el("auditSummary").locator(".batch-warning").waitFor();
+    await maxKb.fill("");
+    await page.waitForTimeout(300);
+    assert.ok(await auditResults.isHidden(), "a failed rerun with other inputs must not revive it");
+    assert.doesNotMatch(await el("auditSummary").innerText(), /Previous results/);
+
+    // Batch: the filter and downloads survive a format round trip.
+    const run = el("runWebBatchBtn");
+    const results = el("batchResults");
+    const format = el("exportFormat");
+    const summary = el("batchSummary");
+    await el("batchFilesInput").setInputFiles([good, bad]);
+    response = page.waitForResponse("**/api/batch");
+    await activate(run);
+    const data = await (await response).json();
+    await results.waitFor();
+    await activate(page.locator('[data-batch-filter="not-generated"]'));
+    const list = await el("batchItemList").innerText();
+    const count = posts;
+    await el("downloadBatchAuditBtn").focus();
+    await format.selectOption("jpeg");
+    assert.ok(await results.isHidden());
+    assert.match(await summary.innerText(), /change the settings back to restore the previous results/);
+    assert.ok(await run.evaluate(button => document.activeElement === button), "focus moves to Run & Audit");
+    // JPEG quality only matters for JPEG; under PNG it must not block restore.
+    await surfaceQuality(page, "70");
+    await format.selectOption("png");
+    await results.waitFor();
+    assert.equal(posts, count);
+    assert.equal(await page.locator('[data-batch-filter="not-generated"]').getAttribute("aria-pressed"), "true");
+    assert.equal(await el("batchItemList").innerText(), list);
+    assert.ok(await el("downloadBatchAuditBtn").isEnabled());
+    const audits = page.waitForEvent("download");
+    await activate(el("downloadBatchAuditBtn"));
+    const report = JSON.parse(fs.readFileSync(await (await audits).path(), "utf8"));
+    assert.deepEqual(report, data.audit);
+    // Selecting a retry starts a new round, so the parked batch cannot return.
+    await format.selectOption("jpeg");
+    await activate(el("batchQueueInfo").locator(".queue-failures"));
+    await activate(el("batchQueueInfo").locator(".queue-retry").first());
+    await format.selectOption("png");
+    await page.waitForTimeout(300);
+    assert.ok(await results.isHidden(), "a retry selection must not revive the earlier batch");
+    assert.match(await summary.innerText(), /Retry only #2/);
+    assert.equal(posts, count);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0);
+    console.log("Queue idle restore, audit boundaries, filter and retry passed");
+  } finally {
+    await page.close();
+  }
+}
+
+async function checkQueueRestoreNeedsValidInputs(browser, url) {
+  // Invalid effective fields keep a shown result (the previous value stays in
+  // force) but never restore a parked one. Only the original valid values do.
+  const page = await browser.newPage({locale: "en-US", viewport: {width: 365, height: 740}});
+  const el = id => page.locator("#" + id);
+  let posts = 0;
+  page.on("request", r => { if (/\/api\/(batch|audit)$/.test(r.url()) && r.method() === "POST") posts++; });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const surfaces = {auditMaxKbInput: "batch", ctrlTargetKb: "single", ctrlJpegQuality: "single"};
+  const set = async (id, value) => {
+    await page.locator(`[data-surface="${surfaces[id]}"]`).click();
+    if (surfaces[id] === "single") await page.locator('[data-tab="adjust"]').click();
+    const input = el(id);
+    if (value === "badInput") {
+      await input.fill("");
+      await input.focus();
+      await page.keyboard.type("1e");
+      assert.ok(await input.evaluate(node => node.validity.badInput), id + " badInput");
+    } else {
+      await input.fill(value);
+    }
+    await input.dispatchEvent("change");
+    await page.waitForTimeout(150);
+  };
+  const state = () => page.evaluate(() => [
+    ["batchResults", "downloadBatchBundleBtn"], ["standaloneAuditResults", "downloadStandaloneAuditBtn"],
+  ].map(([results, button]) => !document.getElementById(results).classList.contains("hidden") &&
+    !document.getElementById(button).disabled));
+  const expect = async (batchShown, auditShown, label) => {
+    assert.deepEqual(await state(), [batchShown, auditShown], label);
+  };
+  const run = async (button, endpoint) => {
+    await page.locator('[data-surface="batch"]').click();
+    const response = page.waitForResponse("**" + endpoint);
+    await el(button).click();
+    assert.ok((await response).ok());
+    await page.waitForTimeout(150);
+  };
+  const invalid = ["0", "50001", "1.5", "badInput"];
+  try {
+    await page.goto(url + "?theme=light");
+    const sample = await (await page.request.get(url + "/api/sample")).body();
+    const good = {name: "good.png", mimeType: "image/png", buffer: sample};
+    await el("fileInput").setInputFiles(good);
+    await page.waitForSelector("#exportBtn:enabled");
+    await page.locator('[data-surface="batch"]').click();
+    await el("batchFilesInput").setInputFiles([good]);
+    await el("auditFilesInput").setInputFiles([good]);
+
+    // Both queues share the audit budget. Use a non-default value.
+    await set("auditMaxKbInput", "147");
+    await run("runWebBatchBtn", "/api/batch");
+    await run("runStandaloneAuditBtn", "/api/audit");
+    let count = posts;
+    await expect(true, true, "both results shown at 147");
+    await set("auditMaxKbInput", "0");
+    await expect(true, true, "147 → 0 keeps the shown results");
+    await set("auditMaxKbInput", "147");
+    await set("auditMaxKbInput", "153");
+    await expect(false, false, "153 hides both");
+    for (const value of [...invalid, ""]) {
+      await set("auditMaxKbInput", value);
+      await expect(false, false, "147 → 153 → " + value + " must stay hidden");
+    }
+    await set("auditMaxKbInput", "147");
+    await expect(true, true, "returning to 147 restores both");
+    assert.equal(posts, count);
+
+    // Batch target size: a non-default value, then invalid entries.
+    await set("ctrlTargetKb", "300");
+    await expect(false, true, "target change hides only the batch");
+    await run("runWebBatchBtn", "/api/batch");
+    count = posts;
+    await set("ctrlTargetKb", "0");
+    await expect(true, true, "300 → 0 keeps the shown batch");
+    await set("ctrlTargetKb", "300");
+    await set("ctrlTargetKb", "301");
+    await expect(false, true, "301 hides the batch");
+    for (const value of invalid) {
+      await set("ctrlTargetKb", value);
+      await expect(false, true, "target 301 → " + value + " must stay hidden");
+    }
+    await set("ctrlTargetKb", "300");
+    await expect(true, true, "returning to 300 restores the batch");
+    assert.equal(posts, count);
+
+    // JPEG quality is effective for JPEG output.
+    await el("exportFormat").selectOption("jpeg");
+    await set("ctrlJpegQuality", "77");
+    await run("runWebBatchBtn", "/api/batch");
+    count = posts;
+    await set("ctrlJpegQuality", "0");
+    await expect(true, true, "77 → 0 keeps the shown JPEG batch");
+    await set("ctrlJpegQuality", "77");
+    await set("ctrlJpegQuality", "78");
+    await expect(false, true, "78 hides the JPEG batch");
+    for (const value of ["0", "101", "1.5", "badInput"]) {
+      await set("ctrlJpegQuality", value);
+      await expect(false, true, "quality 78 → " + value + " must stay hidden");
+    }
+    await set("ctrlJpegQuality", "77");
+    await expect(true, true, "returning to 77 restores the JPEG batch");
+    assert.equal(posts, count);
+
+    // Under PNG, quality is not effective: it neither hides nor blocks restore.
+    await el("exportFormat").selectOption("png");
+    await run("runWebBatchBtn", "/api/batch");
+    count = posts;
+    await set("ctrlJpegQuality", "78");
+    await expect(true, true, "PNG ignores a quality change");
+    await set("ctrlTargetKb", "301");
+    await expect(false, true, "PNG target change hides the batch");
+    await set("ctrlJpegQuality", "0");
+    await set("ctrlTargetKb", "badInput");
+    await expect(false, true, "invalid target stays hidden under PNG");
+    await set("ctrlTargetKb", "300");
+    await expect(true, true, "PNG restores despite an unused invalid quality");
+    assert.equal(posts, count);
+    await set("ctrlJpegQuality", "90");
+    assert.deepEqual(errors, []);
+    console.log("Queue restore requires valid effective inputs for both queues passed");
+  } finally {
+    await page.close();
+  }
+}
+
+async function surfaceQuality(page, value) {
+  await page.locator('[data-surface="single"]').click();
+  await page.locator('[data-tab="adjust"]').click();
+  await page.locator("#ctrlJpegQuality").fill(value);
+  await page.locator("#ctrlJpegQuality").dispatchEvent("change");
+  await page.locator('[data-surface="batch"]').click();
+}
+
 async function checkBatchBundle(browser, url) {
   const page = await browser.newPage({locale: "en-US", viewport: {width: 320, height: 844}, hasTouch: true});
   const el = id => page.locator("#" + id);
@@ -4784,12 +5166,7 @@ async function checkBatchBundle(browser, url) {
       assert.ok((await el("toast").ariaSnapshot()).includes(name));
       assert.deepEqual(await page.evaluate(i => window.links.slice(i), links), [name]);
       assert.equal(requests.length, before);
-      const entries = JSON.parse(execFileSync("python3", ["-c", `
-import hashlib,json,sys,zipfile
-with zipfile.ZipFile(sys.argv[1]) as z:
-    assert z.testzip() is None
-    print(json.dumps([[n, hashlib.sha256(z.read(n)).hexdigest()] for n in z.namelist()]))
-`, await file.path()]));
+      const entries = await batchBundleEntries(file);
       const sha = bytes => createHash("sha256").update(bytes).digest("hex");
       const images = data.items.flatMap((item, i) => item.ok ? [[positions[i], sha(Buffer.from(item.image_base64, "base64"))]] : []);
       const report = ["pixelpatch-batch-audit" + suffix + ".json", sha(JSON.stringify(data.audit, null, 2))];
@@ -8207,6 +8584,9 @@ async function main() {
     await checkEditorTextLoad(browser, url, "en-US", "light", 365);
     if (engine === "firefox") await checkEditorTextSave(browser, url, binary, "en-US", "light", 365);
     if (engine === "webkit") await checkEditorTextSave(browser, url, binary, "zh-CN", "dark", 320);
+    await checkBatchFormatReturn(browser, url);
+    await checkQueueIdleRestore(browser, url);
+    await checkQueueRestoreNeedsValidInputs(browser, url);
     if (engine) return;
     await check(await browser.newPage({viewport: {width: 1440, height: 900}}), url);
     await checkTheme(browser, url);

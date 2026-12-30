@@ -12,7 +12,7 @@
 
 # AI 给配方，Rust 做像素。
 
-**毫秒级本地修图、电商白底方图、目标体积压缩与交付质检——绝不重绘商品文字、图片不上传外部服务、无需下载数 GB 模型，macOS arm64 本地构建仅 6.49 MiB 的单二进制（内置 CLI + 浏览器工作台）。**
+**毫秒级本地修图、电商白底方图、目标体积压缩与交付质检——绝不重绘商品文字、图片不上传外部服务、无需下载数 GB 模型，macOS arm64 本地构建仅 6.60 MiB 的单二进制（内置 CLI + 浏览器工作台）。**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
@@ -26,20 +26,18 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/mac-studio-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/mac-studio-light.png" />
-  <img alt="PixelPatch v0.6.0 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方历史与实时版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
+  <img alt="PixelPatch v0.7.0 本地浏览器工作台实拍截图，展示前后分屏对比、离线中文配方历史与实时版本化 JSON 管线" src="docs/mac-studio-light.png" width="100%" />
 </picture>
 
-*`pixelpatch serve`（`v0.6.0`，1440px 桌面端）真实本地无头截屏，随 GitHub 亮暗主题自动切换：前后拖拽分屏对比、离线中英文配方管线、非破坏撤销重做历史与实时 `version: 1` JSON。*
+*`pixelpatch serve`（`v0.7.0`，1440px 桌面端）真实本地无头截屏，随 GitHub 亮暗主题自动切换：前后拖拽分屏对比、离线中英文配方管线、非破坏撤销重做历史与实时 `version: 1` JSON。*
 
-> **macOS arm64 本地构建 6.49 MiB** · **图片不外传** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **完整工作台 ZIP** · **发布前门禁与离线收件核验（`verify-delivery`）**
+> **macOS arm64 本地构建 6.60 MiB** · **图片不外传** · **比特级一致 JSON 配方** · **目标体积压缩（`--target-kb`）** · **EXIF 自动旋正并剥离** · **完整工作台 ZIP** · **发布前门禁与离线收件核验（`verify-delivery`）**
 
-### v0.6.0 更新
+### v0.7.0 更新
 
-- **离线收件核验（`batch --include-delivery` 与 `verify-delivery`）**：发送方使用 `batch --include-delivery --audit-report <文件>` 在发布的审计报告中记录每项交付状态（`written`、`kept_unverified`、`verified`、`not_written`）、`/` 分隔的 `output_relative_path`、编码后 `sha256` 及 `delivery_counts`。接收方可离线只读运行 `pixelpatch verify-delivery --report <文件> --root <目录>`（可选 `--issues-only` 或 `--json`），逐字节核对清单内的收件文件。
-- **旧件说明与发布前保护**：普通续跑保留已有旧件且不与当前配方比对（`kept_unverified`），终端改为明确提示“审计通过不代表旧件匹配当前配方”，不再默认引导 `--overwrite`。使用 `batch --verify-existing` 逐字节重算核验，用 `--issues-only` 在终端聚焦异常项，用 `--fail-on-incomplete-publish` 在发现未完成发布残留时拒绝暂存，或在 `batch` / `export-pack` 启用 `--gate-before-publish` 与 `--fail-on warn|fail` 在发布前整批拦截。
-- **单次本地规则建议**：`pixelpatch suggest "..." --local-only` 可单次忽略 `PIXELPATCH_AI_*` 环境变量；工作台同步提供页面级“仅用本地规则”开关。
-- **工作台能力升级**：支持完整批次 ZIP 与完整套图 ZIP（离线打包固定上限 64 MiB，计入文件名与 ZIP 头部，与单张图片的 `--target-kb` / `--max-kb` 预算无关）、**未生成**筛选及重跑保留筛选、可选标签页草稿（`sessionStorage`）与离线 `.txt` 载入/保存、带配方标识的 `.json` 文件名、含原序号的独立审计 JSON、`extension_mismatch` 后缀不符提示，以及断线后的上次结果离线下载恢复。
-- **升级与诊断增强**：`pixelpatch version` 和 `pixelpatch doctor` 现输出 `build_commit`（仅计已跟踪改动，仅作源码参考）与支持的交付 `capabilities`，`doctor` 还会检查 `PATH` 覆盖冲突而不执行其他副本。已保存的 `version: 1` 配方可直接复用；新增 JSON 字段均为向后兼容的附加/可选字段，但若脚本解析过旧版终端续跑或严格核验摘要文案，请按新版措辞更新。
+- **收件时查漏也查多。** 给 `verify-delivery` 加上 `--reject-extra`，检查误放的原图、隐藏文件和清单外附件。请把可信报告单独保存在收件目录外。
+- **改回设置，找回下载。** 在同一工作台标签页中，任务空闲时把同一批文件的处理或审计设置改回原值，就能恢复上次结果，无需重跑。
+- **防止误覆盖照片。** 配方和报告会拒绝使用 TIFF、DNG 等常见图片和相机文件后缀，即使加上 `--overwrite` 也一样。请选择未占用的 `.json` 路径。
 
 ---
 
@@ -51,7 +49,7 @@
 | --- | --- | --- |
 | **商品文字与细节** | 重绘像素，包装文字变形、Logo 扭曲、边缘发虚 | **确定性像素运算**——绝不重绘、绝不篡改任何文字与细节 |
 | **隐私与安全** | 原图上传第三方云端 GPU，存在泄密风险 | **图片不上传外部服务**——工作台默认只监听本机回环 `127.0.0.1`，默认剥离 EXIF/GPS |
-| **体积与速度** | 动辄下载数 GB 模型权重、吃显卡、等数秒出图 | **6.49 MiB 单二进制**（macOS arm64），纯 CPU 毫秒级出图 |
+| **体积与速度** | 动辄下载数 GB 模型权重、吃显卡、等数秒出图 | **6.60 MiB 单二进制**（macOS arm64），纯 CPU 毫秒级出图 |
 | **批量可复现性** | 每次抽卡结果不同，难以接入脚本与 CI 流水线 | **比特级可复现 `version: 1` JSON 配方**——同输入同配方逐字节一致 |
 
 ---
@@ -63,7 +61,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/studio-demo-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="docs/studio-demo.webp" />
-  <img alt="PixelPatch v0.6.0 真实操作演示：⌘V 粘贴图片、输入去灰提亮做成电商白底方图、审阅不裁切白底方图配方建议、应用并分屏对比后导出" src="docs/studio-demo.webp" width="100%" />
+  <img alt="PixelPatch v0.7.0 真实操作演示：⌘V 粘贴图片、输入去灰提亮做成电商白底方图、审阅不裁切白底方图配方建议、应用并分屏对比后导出" src="docs/studio-demo.webp" width="100%" />
 </picture>
 
 ---
@@ -72,7 +70,7 @@
 
 ### 1. 安装
 
-安装脚本默认下载最新正式版，Cargo 命令从固定的 `v0.6.0` 标签编译。离线收件核验、发布前保护、本地规则建议、工作台完整 ZIP 与标签页草稿均已包含在 `v0.6.0` 中。
+安装脚本默认下载最新正式版，Cargo 命令从固定的 `v0.7.0` 标签编译。离线收件核验、发布前保护、本地规则建议、工作台完整 ZIP 与标签页草稿均已包含在 `v0.7.0` 中。
 
 **macOS & Linux**（自动匹配架构、校验 SHA-256 并安装到 `~/.local/bin`）：
 
@@ -89,10 +87,10 @@ irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 **从发布标签编译（Rust 1.88+，无需 C 工具链）**：
 
 ```sh
-cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked
+cargo install --git https://github.com/wnzai/pixelpatch --tag v0.7.0 --locked
 ```
 
-**升级**时先退出正在运行的 PixelPatch，再运行对应平台的安装命令；使用 Cargo 时在命令末尾加上 `--force`。如果之前使用过独立的源码检出目录，请切换到 `v0.6.0` 正式版，并用 `pixelpatch version` 和 `pixelpatch doctor` 确认版本号、构建 commit、支持的交付能力以及 `PATH` 解析顺序。已保存的 `version: 1` JSON 配方可直接复用；旧版生成的审计报告不含交付字段，需由发送方重新运行 `batch --include-delivery` 生成新报告后，才能用于 `verify-delivery` 核验。
+**升级**时先退出正在运行的 PixelPatch，再运行对应平台的安装命令；使用 Cargo 时在命令末尾加上 `--force`。如果之前使用过独立的源码检出目录，请切换到 `v0.7.0` 正式版，并用 `pixelpatch version` 和 `pixelpatch doctor` 确认版本号、构建 commit、支持的交付能力以及 `PATH` 解析顺序。已保存的 `version: 1` JSON 配方可直接复用；旧版生成的审计报告不含交付字段，需由发送方重新运行 `batch --include-delivery` 生成新报告后，才能用于 `verify-delivery` 核验。
 
 在 **macOS 和 Linux** 上，请在当前终端运行 `command -v pixelpatch`，与安装器显示的目标路径核对。即使目标目录在 `PATH` 中，排在前面的另一个副本也可能优先。默认安装可直接运行 `"$HOME/.local/bin/pixelpatch" --version` 和 `"$HOME/.local/bin/pixelpatch" doctor`。如果自定义了 `PIXELPATCH_INSTALL_DIR`，请使用安装器输出的目标路径。
 
@@ -211,7 +209,7 @@ pixelpatch batch -i input -o fresh --recursive --resize 61x47 --fit exact --form
 
 ### 离线收件核验（`--include-delivery` 与 `verify-delivery`）
 
-**发送方**：在写出 `--audit-report` 的 `batch` 命令中加上 `--include-delivery`。请使用从未被其他命令写入的新建空输出目录：接收方只核验报告列出的文件，目录里的其他文件会未经核验一起交出。报告请写到输出目录之外，与图片分开交付：
+**发送方**：在写出 `--audit-report` 的 `batch` 命令中加上 `--include-delivery`。请使用从未被其他命令写入的新建空输出目录：接收方默认只核验报告列出的文件，目录里的其他文件会未经核验一起交出。报告请写到输出目录之外，与图片分开交付：
 
 ```sh
 pixelpatch batch -i ./input -o ./delivery-out --recursive --preset clean-product --audit-profile ecommerce --audit-report ./delivery.json --include-delivery
@@ -224,16 +222,16 @@ pixelpatch batch -i ./input -o ./delivery-out --recursive --preset clean-product
 **接收方（离线只读核验）**：把收到的内容解压到 `./received`，使 `./received` 与发送方的 `./delivery-out` 结构一致、子目录不变，并把可信报告放在 `./delivery.json`：
 
 ```sh
-pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-only
+pixelpatch verify-delivery --report ./delivery.json --root ./received --reject-extra --issues-only
 ```
 
 去掉 `--issues-only` 可逐项列出全部文件，脚本请用 `--json`。字节核验与质量互相独立：用 `ecommerce` 规则处理 128×128 输入时，两张图都不满足尺寸要求，但字节完全一致，命令仍以 `0` 退出，并在汇总中报告质量失败数。接收前请另行查看报告中的质量问题。
 
 核验边界与退出码：
-- **范围**：只读核验，仅检查可信报告中列出的 `output_relative_path`（绝不使用输入 `id`）。`--root` 下的多余文件会被忽略。
+- **范围**：只读核验，仅检查可信报告中列出的 `output_relative_path`（绝不使用输入 `id`）。默认忽略多余文件。加上 `--reject-extra` 可递归检查整个目录，遇到额外文件或无法完整检查的条目会以 `1` 退出。报告和联系表请放在目录外。
 - **安全**：拒绝软链接、特殊文件与路径穿越。`not_written` 项及缺少有效路径/摘要证据的项（`no_basis`）无法通过。
 - **匹配含义**：退出码 `0` 仅表示清单内所有文件字节与可信报告一致——即使报告里存在质量警告或失败。匹配不证明质量达标、符合当前配方或来源可信，且匹配的 `kept_unverified` 旧件可能早于当前配方。
-- **退出码**：`0` = 清单内所有文件字节一致；`1` = 至少有一项无法确认（`mismatch`、`missing`、`unreadable`、`unsafe_path`、`no_basis` 或 `not_written`）；`2` = 报告或收件根目录无效，包括缺少交付字段、输出路径或 SHA-256 的旧版审计报告（请让发送方使用 `batch --include-delivery --audit-report NEW_REPORT.json` 重新生成可信报告）。
+- **退出码**：`0` = 清单内所有文件字节一致且所选目录检查通过；`1` = 目录检查失败或至少有一项无法确认（`mismatch`、`missing`、`unreadable`、`unsafe_path`、`no_basis` 或 `not_written`）；`2` = 报告或收件根目录无效，包括缺少交付字段、输出路径或 SHA-256 的旧版审计报告（请让发送方使用 `batch --include-delivery --audit-report NEW_REPORT.json` 重新生成可信报告）。
 - **`--issues-only`**（与 `--json` 互斥）：按建议动作分组显示未确认项（请发送方补发缺失/不一致文件、检查本地读取与路径安全、索取可用核验证据、或请发送方补出未写入图片），并汇总报告质量与 `kept_unverified` 计数，不改变核验逻辑、计数或退出码。
 
 ### 标签页草稿
@@ -258,7 +256,7 @@ pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-o
 
 每张结果卡只显示一个状态（「未生成」或审计结果），界面质量计数仅统计已生成图片（下载的审计 JSON 仍保留失败项）。通过「未生成」筛选可聚焦待修复文件，点「显示全部」返回；筛选不影响 ZIP 与下载。重新选图、加入下一批或单项重试会将筛选重置为「全部」，重跑同一批或断线恢复上次结果时保留当前筛选。
 
-清空结果前请在浏览器下载记录中确认保存，再点击「加入下一批并清空当前结果」。若重跑时连接失败或成功响应中断，「本地批处理」和「独立文件审计」支持离线下载同一批文件、相同有效设置下的上次已完成结果（页面内存最多保留一份上次结果，修改文件/设置或遇到 HTTP 413 等错误会清除）。128 MiB 上限适用于整个 multipart 请求（含文件名、表单字段与分隔符）。
+清空结果前请在浏览器下载记录中确认保存，再点击「加入下一批并清空当前结果」。若重跑时连接失败或成功响应中断，「本地批处理」和「独立文件审计」支持离线下载同一批文件、相同有效设置下的上次已完成结果。每个队列在页面内存中最多保留一份已完成结果。空闲时改变实际生效的设置会隐藏该结果并停用其下载。输入 0、小数等无效值时，上次提交的值继续生效，已显示的结果保持显示，但不会恢复已隐藏的结果。在同一页面把各项都改回原来的有效值即可恢复。修改文件、除上述连接失败外的任何运行结束、运行中改变设置、改选单项重试、切到下一批或遇到 HTTP 413 等错误会清除该结果，之后改回设置也不会恢复。128 MiB 上限适用于整个 multipart 请求（含文件名、表单字段与分隔符）。
 
 ![工作台显示已选 25 张、本批待处理 24 张和第 25 张候补图片](docs/studio-batch-queue-zh.png)
 
@@ -266,9 +264,9 @@ pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-o
 
 ## 真实前后对比墙（纯 Rust 实跑输出）
 
-以下每一张 **AFTER** 均为 `./target/release/pixelpatch apply --preset <id>`（`v0.6.0`）在无版权确定性样图上的**真实原始输出**（完整生成脚本见 [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs)），零 P 图、零后期修饰：
+以下每一张 **AFTER** 均为 `./target/release/pixelpatch apply --preset <id>`（`v0.7.0`）在无版权确定性样图上的**真实原始输出**（完整生成脚本见 [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs)），零 P 图、零后期修饰：
 
-![PixelPatch v0.6.0 四大内置预设（clean-product、marketplace-square、document-scan、social-avatar）真实前后对比拼图](docs/presets-before-after.png)
+![PixelPatch v0.7.0 四大内置预设（clean-product、marketplace-square、document-scan、social-avatar）真实前后对比拼图](docs/presets-before-after.png)
 
 | 内置预设 | 核心处理管线 | 尺寸变化 | 体积变化 | Rust 耗时 | CLI 命令 |
 | --- | --- | --- | --- | --- | --- |
@@ -286,11 +284,11 @@ pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-o
 内嵌工作台完整适配 `390px` 移动端视口，与 CLI 共用同一套 Rust 引擎——覆盖分屏对比、小红书 `3:4` 封面提亮去灰 + `<=500KB` 目标体积压缩（实测压至 `407.4 KB` / `-66.2%`）、多尺寸导出包、纯 Rust 联系表与 `PASS`/`WARN`/`FAIL` 质量审计门禁：
 
 <p align="center">
-  <img src="docs/iphone-compare.png" alt="PixelPatch v0.6.0 390px 移动端工作台复古相机电商白底方图前后分屏对比截图" width="265" />
+  <img src="docs/iphone-compare.png" alt="PixelPatch v0.7.0 390px 移动端工作台复古相机电商白底方图前后分屏对比截图" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.6.0 390px 移动端小红书 3:4 封面修图前后对比与 407.4 KB（-66.2%）实测压缩结果截图" width="265" />
+  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.7.0 390px 移动端小红书 3:4 封面修图前后对比与 407.4 KB（-66.2%）实测压缩结果截图" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-export.png" alt="PixelPatch v0.6.0 390px 移动端暗色模式多尺寸导出包、联系表与质量审计卡片截图" width="265" />
+  <img src="docs/iphone-export.png" alt="PixelPatch v0.7.0 390px 移动端暗色模式多尺寸导出包、联系表与质量审计卡片截图" width="265" />
 </p>
 
 <details>
@@ -298,13 +296,13 @@ pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-o
 
 <br />
 
-![PixelPatch v0.6.0 桌面端多尺寸导出包、纯 Rust 联系表与 PASS/FAIL 质量审计卡片截图](docs/studio-batch-screenshot.png)
+![PixelPatch v0.7.0 桌面端多尺寸导出包、纯 Rust 联系表与 PASS/FAIL 质量审计卡片截图](docs/studio-batch-screenshot.png)
 
 </details>
 
 ---
 
-## 核心能力矩阵（`v0.6.0`）
+## 核心能力矩阵（`v0.7.0`）
 
 | 场景 | 命令行 CLI (`pixelpatch`) | 本地浏览器工作台 (`pixelpatch serve`) | 确定性与安全保证 |
 | --- | --- | --- | --- |
@@ -319,7 +317,7 @@ pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-o
 | **便捷输入与批处理** | `batch -i ... -o ... [--recursive] [--verify-existing] [--fail-on-incomplete-publish] [--target-kb <KB>]` | 拖图、选文件、全局 **`⌘V` / `Ctrl+V` 剪贴板粘贴**、本地多文件批处理（≤24 张/次）、完整/分包离线 ZIP | 原子写入、严格字节核验与断线结果恢复 |
 | **中英文离线意图解析** | `suggest "..." [--local-only] --json` / `suggest --prompt "..." --json` | 顶部 `⌘K` 意图栏、显式 `SUGGESTED · UNAPPLIED`、本地规则开关与诚实 `unsupported_hints` 提示 | 默认 100% 离线规则；可选的 OpenAI/Ollama 接口只接收提示词文本与可选尺寸 |
 
-### CLI 与 API 速查（`v0.6.0`）
+### CLI 与 API 速查（`v0.7.0`）
 
 ```sh
 # 单图或批量目录按目标体积压缩（--target-kb）并启用发布前门禁
@@ -364,7 +362,7 @@ pixelpatch verify-delivery --report ./handoff-report.json --root ./received --is
 - **修图参数**（`apply`、`batch`、`export-pack`）：`--exposure`（EV，-4..4）、`--brightness`（-1..1）、`--contrast`（-1..1）、`--saturation`（-1..2）、`--temperature`（-1 偏冷..1 偏暖）、`--sharpen`（0..3）及 `--sharpen-radius`（0.5..5，默认 1.1）、`--grayscale`、`--auto-level [裁剪百分比]`（默认 1.0）、`--resize WxH` 或单个最长边并配合 `--fit contain|cover|exact`、`--crop X,Y,W,H`、`--center-crop W:H`、`--pad-square 尺寸` 及 `--pad-percent`（0..35，默认 8）、`--keep-metadata`。
 - **输出**：`--format png|jpeg|webp`、`--quality`（JPEG 1..100，默认 90）、`--target-kb`（`apply`、`batch`）、`--overwrite`、`--save-recipe`（`apply`）、`--json`。
 - **审计门禁与保护**（`batch`、`export-pack`）：`--audit-profile`、`--max-kb`、`--min-width`、`--min-height`、`--max-upscale`（如 `1.0` 表示禁止放大）、`--require-alpha`（透明原图被压成不透明时判失败）、`--audit-report`、`--fail-on warn|fail`、`--gate-before-publish`（达到门槛时在提交前拦截全部产物）。`batch` 还支持 `--verify-existing`、`--fail-on-incomplete-publish`、`--include-delivery`（需配合 `--audit-report`）与 `--issues-only`（与 `--json` 互斥）。独立 `audit` 使用 `--profile`、`--report`、`--recursive`、`--allow-metadata`（仍含元数据的图片不判失败），以及同样的体积与尺寸参数。
-- **`verify-delivery`**：`--report <文件>`（可信的 `batch --include-delivery --audit-report`）、`--root <目录>`、`--issues-only`（与 `--json` 互斥）、`--json`。
+- **`verify-delivery`**：`--report <文件>`（可信的 `batch --include-delivery --audit-report`）、`--root <目录>`、`--reject-extra`、`--issues-only`（与 `--json` 互斥）、`--json`。
 - **`contact-sheet`**：`--columns`（1..8，默认 4）、`--tile-size`（64..1024 px，默认 260）。联系表固定为 PNG，输出路径必须以 `.png` 结尾。CLI `contact-sheet` 与 `batch --contact-sheet` 单张最多排版 256 张（`batch` 断点续跑时也会包含已跳过的已有输出），超出上限会打印提示。
 - **`suggest`**：`--local-only`（单次忽略 `PIXELPATCH_AI_*`，与 `--ai-url`、`--ai-model`、`--ai-key` 互斥）、`--ai-url`、`--ai-model`、`--ai-key`（或环境变量 `PIXELPATCH_AI_URL`、`PIXELPATCH_AI_MODEL`、`PIXELPATCH_AI_KEY`）用于可选接口，该接口只接收提示词文本与可选尺寸；`-o/--output` 保存配方。
 - **`version` 与 `doctor`**：`--json` 输出机器可读的 `version`、`build_commit`、`build_tracked_dirty` 与 `capabilities`；`doctor` 同时检测 `PATH` 覆盖冲突而不执行其他副本。
@@ -376,20 +374,20 @@ pixelpatch verify-delivery --report ./handoff-report.json --root ./received --is
 
 ## 实测性能与测法
 
-以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.101.0`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.6.0`）：
+以下数据使用 [`scripts/benchmark.py`](scripts/benchmark.py) 在 **Apple Silicon (`Darwin arm64`)**、**`rustc 1.101.0`** 环境下，直接实测 `cargo build --release --locked`（`lto = "thin"`、`strip = true`）编译出的 `./target/release/pixelpatch`（`v0.7.0`）：
 
-- **本地二进制体积**为 **6.49 MiB**（6,807,312 字节），按上述构建产物的文件大小计量。
+- **本地二进制体积**为 **6.60 MiB**（6,924,624 字节），按上述构建产物的文件大小计量。
 - **测量方法**：每个用例先执行 1 次预热，再连续实测 **5 次取中位数**；测试输入均由 `pixelpatch sample` 确定性生成。总耗时包含进程启动、PNG 解码、像素处理、SSIM+PSNR 指标计算、审计检查与编码写盘；峰值常驻内存（Peak RSS）通过 `/usr/bin/time -l` 读取 `maximum resident set size`。内部耗时取报告的 `total_duration_ms` 中位数，独立审计无此字段。
 
 | 测试负载 | 输入 → 输出 | 体积变化 | 中位总耗时 | 内部耗时中位数 | 峰值内存 (RSS) |
 | --- | --- | --- | --- | --- | --- |
-| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **43.99 ms** | **22.60 ms** | **11.6 MiB** |
-| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **138.03 ms** | **118.01 ms** | **37.6 MiB** |
-| `marketplace-square` | `1920×1080` → `1080×1080` 白底方图 PNG | `401.1 KB → 202.0 KB`（`-49.6%`） | **138.24 ms** | **117.43 ms** | **57.3 MiB** |
-| `document-scan` | `1920×1080` → `1920×1080` 黑白扫描 PNG | `401.1 KB → 414.2 KB` | **147.84 ms** | **116.33 ms** | **37.5 MiB** |
-| `social-avatar` | `1920×1080` → `512×512` 头像 PNG | `401.1 KB → 106.9 KB`（`-73.3%`） | **52.36 ms** | **30.22 ms** | **37.2 MiB** |
-| `export-pack` + `audit` + 联系表 | `1920×1080` → 3 规格 + 联系表 + 审计 JSON | `ecommerce-pack` + `ecommerce` 门禁 | **456.45 ms** | **399.09 ms** | **106.9 MiB** |
-| `audit`（独立只读审计） | 3 图目录 → 质量报告 JSON | 只读扫描（不重编码） | **9.26 ms** | — | **9.0 MiB** |
+| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **62.53 ms** | **31.97 ms** | **13.1 MiB** |
+| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **183.04 ms** | **156.26 ms** | **37.8 MiB** |
+| `marketplace-square` | `1920×1080` → `1080×1080` 白底方图 PNG | `401.1 KB → 202.0 KB`（`-49.6%`） | **177.14 ms** | **141.49 ms** | **57.3 MiB** |
+| `document-scan` | `1920×1080` → `1920×1080` 黑白扫描 PNG | `401.1 KB → 414.2 KB` | **164.42 ms** | **121.55 ms** | **37.5 MiB** |
+| `social-avatar` | `1920×1080` → `512×512` 头像 PNG | `401.1 KB → 106.9 KB`（`-73.3%`） | **67.09 ms** | **32.32 ms** | **37.2 MiB** |
+| `export-pack` + `audit` + 联系表 | `1920×1080` → 3 规格 + 联系表 + 审计 JSON | `ecommerce-pack` + `ecommerce` 门禁 | **529.05 ms** | **424.43 ms** | **106.9 MiB** |
+| `audit`（独立只读审计） | 3 图目录 → 质量报告 JSON | 只读扫描（不重编码） | **9.92 ms** | — | **9.0 MiB** |
 
 本地复现命令：
 
@@ -414,7 +412,7 @@ python3 scripts/benchmark.py
 - **WebP 与动图**：纯 Rust `image-webp` 无损导出保持零 C 依赖；动图重新编码仅处理首帧并提示。Web 端 `/api/batch` 与 `/api/audit` 单次上限 24 张（海量目录请使用 CLI）。
 - **不吹牛的诚实能力边界（`unsupported_hints`）**：不包含 AI 人像抠图、证件照换底色、文生图/重绘、图层蒙版或 PSD 编辑。输入 `证件照换蓝底` 会直接返回 `unsupported_hints` 并禁用应用按钮，绝不胡改像素：
 
-![PixelPatch v0.6.0 工作台输入证件照换蓝底时展示 unsupported_hints 诚实提示，明确说明不含 AI 人像分割模型且不改动原图](docs/studio-unsupported-hint.png)
+![PixelPatch v0.7.0 工作台输入证件照换蓝底时展示 unsupported_hints 诚实提示，明确说明不含 AI 人像分割模型且不改动原图](docs/studio-unsupported-hint.png)
 
 ---
 
@@ -430,7 +428,7 @@ python3 scripts/benchmark.py
 <details>
 <summary><strong>它支持 AI 抠图、证件照换蓝底或 Photoshop 图层吗？</strong></summary>
 
-不支持。PixelPatch 的定位是极快、确定性、纯 CPU 的本地修图与交付管线——专注色阶曝光清理、去灰提亮、白底留白电商方图（`pad_square`）、文档扫描增强、`--target-kb` 体积压缩、EXIF 旋正剥离、多尺寸导出包与 CI 质量门禁。输入 `证件照换蓝底` 会触发诚实的 `unsupported_hints` 提示，正因不捆绑数 GB 模型权重，macOS arm64 本地构建的 CLI + Web Studio 才能压在 6.49 MiB 并以毫秒级响应。
+不支持。PixelPatch 的定位是极快、确定性、纯 CPU 的本地修图与交付管线——专注色阶曝光清理、去灰提亮、白底留白电商方图（`pad_square`）、文档扫描增强、`--target-kb` 体积压缩、EXIF 旋正剥离、多尺寸导出包与 CI 质量门禁。输入 `证件照换蓝底` 会触发诚实的 `unsupported_hints` 提示，正因不捆绑数 GB 模型权重，macOS arm64 本地构建的 CLI + Web Studio 才能压在 6.60 MiB 并以毫秒级响应。
 
 </details>
 
@@ -451,7 +449,7 @@ python3 scripts/benchmark.py
 <details>
 <summary><strong>预编译二进制为什么提示未签名？</strong></summary>
 
-目前 GitHub Release 的预编译包为社区未签名构建，但均提供 `checksums.txt` SHA-256 校验。如果你偏好完全自编译，可直接运行 `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked`。
+目前 GitHub Release 的预编译包为社区未签名构建，但均提供 `checksums.txt` SHA-256 校验。如果你偏好完全自编译，可直接运行 `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.7.0 --locked`。
 
 </details>
 

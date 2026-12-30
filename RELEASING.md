@@ -54,8 +54,8 @@ Note: Release binaries are currently unsigned community artifacts verified via S
 4. Check out the verified release commit and push its annotated tag. Release requires a stable `vMAJOR.MINOR.PATCH` tag matching the package version in `Cargo.toml`.
 
 ```sh
-git tag -a v0.6.0 -m "PixelPatch v0.6.0"
-git push origin v0.6.0
+git tag -a v0.7.0 -m "PixelPatch v0.7.0"
+git push origin v0.7.0
 ```
 
 5. Check all four builds and confirm the workflow published a public stable release (draft and prerelease both false) and GitHub lists it as latest. Check the Pages dispatch job. After publication, Release explicitly dispatches `pages.yml` on `main` with the release tag using the workflow token. Check the separate Pages run for deployment success.
@@ -63,7 +63,7 @@ git push origin v0.6.0
 7. Once the public latest redirect resolves to the new stable tag and all nine assets are available, manually dispatch the installer smoke workflow on main with both inputs. Resolve the annotated tag to its commit in the verified release checkout.
 
 ```sh
-tag=v0.6.0
+tag=v0.7.0
 commit=$(git rev-parse --verify "${tag}^{commit}") &&
   gh workflow run installer-smoke.yml --ref main -f expected_tag="$tag" -f expected_commit="$commit"
 ```
@@ -79,7 +79,7 @@ The last check and the Pages switch are separate operations. Keep the tag, relea
 Wait for the automatic Pages dispatch and its result before considering a manual retry. If publication succeeded but Pages failed, check the release and retry just Pages on main. A mismatched tag or stale checkout blocks deployment.
 
 ```sh
-gh workflow run pages.yml --ref main -f release_tag=v0.6.0
+gh workflow run pages.yml --ref main -f release_tag=v0.7.0
 ```
 
-You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.6.0`.
+You can also re-dispatch the release workflow for an existing tag via `gh workflow run release.yml --ref main -f tag=v0.7.0`.

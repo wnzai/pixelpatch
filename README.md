@@ -12,7 +12,7 @@
 
 # AI suggests. Rust applies.
 
-**Fix product photos, document scans, and social covers in milliseconds without generative AI hallucinating your labels—pixels are processed on your machine, with no image upload to an external service, in one 6.49 MiB local Rust binary (macOS arm64 build) with CLI + embedded browser Studio.**
+**Fix product photos, document scans, and social covers in milliseconds without generative AI hallucinating your labels—pixels are processed on your machine, with no image upload to an external service, in one 6.60 MiB local Rust binary (macOS arm64 build) with CLI + embedded browser Studio.**
 
 [![CI](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml/badge.svg)](https://github.com/wnzai/pixelpatch/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/wnzai/pixelpatch?color=0A0A0A)](https://github.com/wnzai/pixelpatch/releases)
@@ -26,20 +26,18 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/mac-studio-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="docs/mac-studio-light.png" />
-  <img alt="PixelPatch v0.6.0 local web studio running on 127.0.0.1 with before/after split comparison, applied EN/中文 recipe history, and live versioned JSON pipeline" src="docs/mac-studio-light.png" width="100%" />
+  <img alt="PixelPatch v0.7.0 local web studio running on 127.0.0.1 with before/after split comparison, applied EN/中文 recipe history, and live versioned JSON pipeline" src="docs/mac-studio-light.png" width="100%" />
 </picture>
 
-*Real headless capture of `pixelpatch serve` (`v0.6.0`, 1440px desktop, auto-switches with GitHub light/dark theme): interactive before/after split compare, offline EN/中文 recipe pipeline, non-destructive Undo/Redo history, and live `version: 1` JSON.*
+*Real headless capture of `pixelpatch serve` (`v0.7.0`, 1440px desktop, auto-switches with GitHub light/dark theme): interactive before/after split compare, offline EN/中文 recipe pipeline, non-destructive Undo/Redo history, and live `version: 1` JSON.*
 
-> **6.49 MiB macOS arm64 local build** · **No external image uploads** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **Complete Studio ZIPs** · **Pre-publication guards & offline delivery verification (`verify-delivery`)**
+> **6.60 MiB macOS arm64 local build** · **No external image uploads** · **Bit-identical JSON recipes** · **Target-KB compression (`--target-kb`)** · **EXIF auto-orientation + strip** · **Complete Studio ZIPs** · **Pre-publication guards & offline delivery verification (`verify-delivery`)**
 
-### What's new in v0.6.0
+### What's new in v0.7.0
 
-- **Offline delivery verification (`batch --include-delivery` & `verify-delivery`)**: `batch --include-delivery --audit-report <file>` records per-item delivery outcomes (`written`, `kept_unverified`, `verified`, `not_written`), lossless `/`-separated `output_relative_path`, actual encoded `sha256`, and `delivery_counts`. Recipients run `pixelpatch verify-delivery --report <file> --root <dir>` (with optional `--issues-only` or `--json`) offline in read-only mode to check listed files byte for byte.
-- **Clearer kept-output handling & strict verification**: Ordinary resume keeps existing outputs unchanged without comparing them to the current recipe (`kept_unverified`) and notes that a passing audit does not prove kept files match, instead of suggesting `--overwrite`. Use `batch --verify-existing` to recompute and compare bytes before publishing, `--issues-only` to focus terminal output on findings, `--fail-on-incomplete-publish` to refuse staging on partial-publication markers, and `--gate-before-publish` with `--fail-on warn|fail` on `batch` or `export-pack` to withhold outputs before commit.
-- **Local-only suggestions**: `pixelpatch suggest "..." --local-only` ignores `PIXELPATCH_AI_*` environment settings for one call, and Studio adds a per-page local-rules-only switch.
-- **Studio upgrades**: Complete batch ZIP and complete export-pack ZIP (offline archives with a fixed 64 MiB cap that counts file names and ZIP headers, separate from per-image `--target-kb` / `--max-kb` budgets), **Not generated** batch filter with rerun-preserving filter lifecycle, opt-in tab drafts (`sessionStorage`) with offline `.txt` load/save, content-ID recipe filenames, positioned standalone audit JSON, `extension_mismatch` warnings, and offline download recovery after a lost connection.
-- **Upgrade & CLI diagnostics**: `pixelpatch version` and `pixelpatch doctor` now report `build_commit` (tracked changes only, source reference only) and supported delivery `capabilities`, and `doctor` flags `PATH` shadowing without executing competing binaries. Saved `version: 1` recipes remain compatible; new JSON fields are additive/opt-in, while terminal scripts parsing older resume or strict-verification summaries should update to the new wording.
+- **Check the whole delivery folder.** Add `--reject-extra` to `verify-delivery` to catch stray originals, hidden files and unlisted attachments. Keep the trusted report outside the folder.
+- **Recover downloads without rerunning.** In the same idle Studio tab, switch back to the previous batch or audit settings for the same files to recover the last results.
+- **Protect photo originals.** Recipe and report writers reject common image and camera extensions, including TIFF and DNG, even with `--overwrite`. Use a fresh `.json` path.
 
 ---
 
@@ -51,7 +49,7 @@ Most everyday image prep—brightening a dim product shot, padding to a `1080×1
 | --- | --- | --- |
 | **Product text & logo fidelity** | Re-paints labels, warps typography, hallucinates edges | **Deterministic pixel math** — never invents or garbles a single pixel |
 | **Privacy & uploads** | Uploads raw assets to cloud GPUs & third-party servers | **No external image uploads** — Studio listens on loopback `127.0.0.1` by default; strips EXIF/GPS by default |
-| **Footprint & speed** | Multi-GB model weights, GPU/VRAM, seconds per image | **6.49 MiB single binary** (macOS arm64), CPU-only, runs in milliseconds |
+| **Footprint & speed** | Multi-GB model weights, GPU/VRAM, seconds per image | **6.60 MiB single binary** (macOS arm64), CPU-only, runs in milliseconds |
 | **Batch reproducibility** | Random drift on every run; fragile in scripts & CI | **Bit-identical `version: 1` JSON recipes** — same input + recipe = same SHA-256 |
 
 ---
@@ -63,7 +61,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/studio-demo-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="docs/studio-demo.webp" />
-  <img alt="Real PixelPatch v0.6.0 studio workflow: paste via Cmd+V, enter Chinese intent to dehaze and create a white-padded marketplace square without cropping, review suggestion, apply deterministically in Rust, compare split, and export" src="docs/studio-demo.webp" width="100%" />
+  <img alt="Real PixelPatch v0.7.0 studio workflow: paste via Cmd+V, enter Chinese intent to dehaze and create a white-padded marketplace square without cropping, review suggestion, apply deterministically in Rust, compare split, and export" src="docs/studio-demo.webp" width="100%" />
 </picture>
 
 ---
@@ -72,7 +70,7 @@ Paste an image with `⌘V` (or drag & drop) into `pixelpatch serve`, type your i
 
 ### 1. Install
 
-The installers default to the latest release, and Cargo builds the tagged `v0.6.0` release. All delivery verification, pre-publication guards, local-only suggestions, complete Studio ZIPs, and tab drafts are included in `v0.6.0`.
+The installers default to the latest release, and Cargo builds the tagged `v0.7.0` release. All delivery verification, pre-publication guards, local-only suggestions, complete Studio ZIPs, and tab drafts are included in `v0.7.0`.
 
 **macOS & Linux** (prebuilt binary + SHA-256 verification to `~/.local/bin`):
 
@@ -89,10 +87,10 @@ irm https://raw.githubusercontent.com/wnzai/pixelpatch/main/install.ps1 | iex
 **From the release tag (Rust 1.88+, zero C toolchain)**:
 
 ```sh
-cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked
+cargo install --git https://github.com/wnzai/pixelpatch --tag v0.7.0 --locked
 ```
 
-**Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. If you previously used an isolated source checkout, switch to the `v0.6.0` release and run `pixelpatch version` and `pixelpatch doctor` to confirm the version, build commit, supported delivery capabilities, and `PATH` resolution. You can reuse saved `version: 1` JSON recipes directly; older audit reports without delivery fields cannot be verified by `verify-delivery` until the sender generates a fresh `batch --include-delivery` report.
+**Upgrading** requires closing running PixelPatch processes and rerunning the installer for your platform. For Cargo, append `--force` to the command above. If you previously used an isolated source checkout, switch to the `v0.7.0` release and run `pixelpatch version` and `pixelpatch doctor` to confirm the version, build commit, supported delivery capabilities, and `PATH` resolution. You can reuse saved `version: 1` JSON recipes directly; older audit reports without delivery fields cannot be verified by `verify-delivery` until the sender generates a fresh `batch --include-delivery` report.
 
 On **macOS and Linux**, compare `command -v pixelpatch` in your terminal with the installer's destination. Another copy can take precedence even if the destination directory is on `PATH`. To check the default installation directly, run `"$HOME/.local/bin/pixelpatch" --version` and `"$HOME/.local/bin/pixelpatch" doctor`. For a custom `PIXELPATCH_INSTALL_DIR`, use the path printed by the installer.
 
@@ -211,7 +209,7 @@ pixelpatch batch -i input -o fresh --recursive --resize 61x47 --fit exact --form
 
 ### Offline delivery verification (`--include-delivery` & `verify-delivery`)
 
-**Sender side**: add `--include-delivery` to a `batch` run that writes `--audit-report`. Use a new, empty output directory that no other run has written to, because the recipient checks only files listed in this report and anything else in the folder would ship unverified. Write the report outside the output directory so it travels separately from the images:
+**Sender side**: add `--include-delivery` to a `batch` run that writes `--audit-report`. Use a new, empty output directory that no other run has written to, because by default the recipient checks only files listed in this report and anything else in the folder would ship unverified. Write the report outside the output directory so it travels separately from the images:
 
 ```sh
 pixelpatch batch -i ./input -o ./delivery-out --recursive --preset clean-product --audit-profile ecommerce --audit-report ./delivery.json --include-delivery
@@ -224,16 +222,16 @@ Each entry gains `delivery` (`written`, `kept_unverified`, `verified` or `not_wr
 **Recipient side (read-only, offline)**: unpack the delivery into `./received` so that `./received` holds what was `./delivery-out`, with the same subdirectories, and place the trusted report at `./delivery.json`:
 
 ```sh
-pixelpatch verify-delivery --report ./delivery.json --root ./received --issues-only
+pixelpatch verify-delivery --report ./delivery.json --root ./received --reject-extra --issues-only
 ```
 
 Leave out `--issues-only` to list every file, or use `--json` for scripts. Byte checks and quality are separate: in an `ecommerce` run on 128×128 inputs, both images fail the size rules and still match byte for byte, so the command exits `0` and reports the failed quality counts. Read the report's quality findings before accepting the delivery.
 
 Verification rules and exit codes:
-- **Scope**: checks only the files listed in the trusted report using `output_relative_path` (never the input `id`), in read-only mode. Extra files in `--root` are ignored.
+- **Scope**: checks only the files listed in the trusted report using `output_relative_path` (never the input `id`), in read-only mode. Extra files are ignored by default. Add `--reject-extra` to scan the entire root. Unlisted files or incomplete scans cause exit `1`. Keep reports and contact sheets outside the root.
 - **Safety**: symlinks, special files, and path traversal are rejected. `not_written` items and entries lacking usable path/hash evidence (`no_basis`) cannot pass.
 - **Meaning of a match**: exit `0` means every listed file's bytes matched the trusted report—even if the report contains quality warnings or failures. A match does not prove quality, recipe, or origin, and matching `kept_unverified` files may predate the sender's current recipe.
-- **Exit codes**: `0` = all listed bytes matched; `1` = at least one listed item could not be confirmed (`mismatch`, `missing`, `unreadable`, `unsafe_path`, `no_basis`, or `not_written`); `2` = invalid report or root directory, including older audit reports lacking delivery fields, output paths, or SHA-256 (ask the sender for a fresh report generated with `batch --include-delivery --audit-report NEW_REPORT.json`).
+- **Exit codes**: `0` = all listed bytes matched and requested directory checks passed; `1` = a requested directory check failed or at least one listed item could not be confirmed (`mismatch`, `missing`, `unreadable`, `unsafe_path`, `no_basis`, or `not_written`); `2` = invalid report or root directory, including older audit reports lacking delivery fields, output paths, or SHA-256 (ask the sender for a fresh report generated with `batch --include-delivery --audit-report NEW_REPORT.json`).
 - **`--issues-only`** (conflicts with `--json`): groups unconfirmed entries by recommended action (resend missing/different files, check local access/path safety, request usable evidence, or produce unwritten images) and summarizes reported quality and `kept_unverified` counts without changing verification logic, counts, or exit codes.
 
 ### Tab drafts
@@ -258,7 +256,7 @@ In **Standalone File Audit**, **Download Audit JSON** saves the standard report,
 
 Each batch result card shows one status (**Not generated** or the audit result), and on-screen quality counts cover generated images only (downloaded audit JSON still lists processing failures). Use the **Not generated** filter to focus on files to fix, and **Show all** to return; filters never affect ZIPs or downloads. A new selection, the next batch, or a single-file retry resets the filter to **All**, while rerunning the same batch (or restoring previous results after a lost connection) preserves your active filter.
 
-Check your browser's downloads before clicking **Queue next batch and clear results**. If the server connection fails or a successful response is interrupted during a rerun, **Local Multi-File Batch** and **Standalone File Audit** let you download the previous completed result offline for the same files and effective settings (at most one previous result is kept in page memory; changing files, settings, or hitting an HTTP error such as 413 clears it). The 128 MiB limit covers the entire multipart request, including filenames, fields, and boundaries.
+Check your browser's downloads before clicking **Queue next batch and clear results**. If the server connection fails or a successful response is interrupted during a rerun, **Local Multi-File Batch** and **Standalone File Audit** let you download the previous completed result offline for the same files and effective settings. Each queue keeps at most one completed result in page memory. Changing an effective setting while idle hides that result and disables its downloads. An invalid entry, such as 0 or a decimal, keeps a shown result because the last submitted value stays in effect, but never brings back a hidden one. Changing every field back to its original valid value on the same page restores the result. Changing the files, a run that ends other than in the connection failure above, changing a setting while a run is in progress, selecting a retry, queuing the next batch, or an HTTP error such as 413 clears it, and changing the settings back afterwards does not restore it. The 128 MiB limit covers the entire multipart request, including filenames, fields, and boundaries.
 
 ![Studio showing the 25th file waiting after 24 queued files](docs/studio-batch-queue-en.png)
 
@@ -266,9 +264,9 @@ Check your browser's downloads before clicking **Queue next batch and clear resu
 
 ## Before / After: Real Rust Outputs
 
-Every **After** image below is the **unmodified output of `./target/release/pixelpatch apply --preset <id>`** (`v0.6.0`) on deterministic, zero-copyright studio fixtures (reproducible via [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs))—zero manual retouching:
+Every **After** image below is the **unmodified output of `./target/release/pixelpatch apply --preset <id>`** (`v0.7.0`) on deterministic, zero-copyright studio fixtures (reproducible via [`scripts/capture_showcase.mjs`](scripts/capture_showcase.mjs))—zero manual retouching:
 
-![Real deterministic before and after outputs from PixelPatch v0.6.0 for clean-product, marketplace-square, document-scan, and social-avatar presets](docs/presets-before-after.png)
+![Real deterministic before and after outputs from PixelPatch v0.7.0 for clean-product, marketplace-square, document-scan, and social-avatar presets](docs/presets-before-after.png)
 
 | Preset | What It Does | Dimensions | Size Delta | Rust Time | CLI Command |
 | --- | --- | --- | --- | --- | --- |
@@ -286,11 +284,11 @@ Ready-to-run JSON recipes live in [`examples/clean-product.json`](examples/clean
 The embedded web studio adapts cleanly to `390px` mobile viewports and shares the exact same Rust engine as the CLI—covering split compare, `3:4` Xiaohongshu cover framing with `--target-kb` compression (`407.4 KB`, `-66.2%` under the `500 KB` budget), multi-size export packs, pure-Rust contact sheets, and `PASS`/`WARN`/`FAIL` quality audit gates:
 
 <p align="center">
-  <img src="docs/iphone-compare.png" alt="PixelPatch v0.6.0 390px mobile studio showing before/after split comparison of a rangefinder camera padded into a white square" width="265" />
+  <img src="docs/iphone-compare.png" alt="PixelPatch v0.7.0 390px mobile studio showing before/after split comparison of a rangefinder camera padded into a white square" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.6.0 390px mobile studio showing 3:4 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB budget" width="265" />
+  <img src="docs/iphone-xhs-targetkb.png" alt="PixelPatch v0.7.0 390px mobile studio showing 3:4 Xiaohongshu cover before/after split compressed to 407.4 KB (-66.2%) under the 500 KB budget" width="265" />
   &nbsp;&nbsp;
-  <img src="docs/iphone-export.png" alt="PixelPatch v0.6.0 390px mobile studio dark mode showing export pack contact sheet and PASS/FAIL quality audit cards" width="265" />
+  <img src="docs/iphone-export.png" alt="PixelPatch v0.7.0 390px mobile studio dark mode showing export pack contact sheet and PASS/FAIL quality audit cards" width="265" />
 </p>
 
 <details>
@@ -298,13 +296,13 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 
 <br />
 
-![PixelPatch v0.6.0 desktop Export Pack and Quality Audit view showing 3 e-commerce deliverables, pure-Rust contact sheet, and PASS/FAIL byte-budget checks](docs/studio-batch-screenshot.png)
+![PixelPatch v0.7.0 desktop Export Pack and Quality Audit view showing 3 e-commerce deliverables, pure-Rust contact sheet, and PASS/FAIL byte-budget checks](docs/studio-batch-screenshot.png)
 
 </details>
 
 ---
 
-## Capability Matrix (`v0.6.0`)
+## Capability Matrix (`v0.7.0`)
 
 | Workflow | CLI (`pixelpatch`) | Local Web Studio (`pixelpatch serve`) | Determinism & Safety |
 | --- | --- | --- | --- |
@@ -319,7 +317,7 @@ The embedded web studio adapts cleanly to `390px` mobile viewports and shares th
 | **Fast input & batching** | `batch -i ... -o ... [--recursive] [--verify-existing] [--fail-on-incomplete-publish] [--target-kb <KB>]` | Drag-drop, file picker, global **`⌘V` / `Ctrl+V` clipboard paste**, multi-file batch (≤24/run), complete/split offline ZIPs | Atomic writes, strict byte verification & disconnect recovery |
 | **Offline EN/中文 intent parser** | `suggest "..." [--local-only] --json` / `suggest --prompt "..." --json` | Top `⌘K` intent bar with `SUGGESTED · UNAPPLIED` review, local-rules switch & honest `unsupported_hints` banner | 100% offline rules by default; an optional OpenAI/Ollama endpoint receives only the prompt text and optional dimensions |
 
-### CLI & API Quick Reference (`v0.6.0`)
+### CLI & API Quick Reference (`v0.7.0`)
 
 ```sh
 # Target-KB compression on single file or recursive batch folder
@@ -364,7 +362,7 @@ pixelpatch verify-delivery --report ./handoff-report.json --root ./received --is
 - **Edit flags** (`apply`, `batch`, `export-pack`): `--exposure` (EV, -4..4), `--brightness` (-1..1), `--contrast` (-1..1), `--saturation` (-1..2), `--temperature` (-1 cool..1 warm), `--sharpen` (0..3) with `--sharpen-radius` (0.5..5, default 1.1), `--grayscale`, `--auto-level [clip %]` (default 1.0), `--resize WxH` or a single max side with `--fit contain|cover|exact`, `--crop X,Y,W,H`, `--center-crop W:H`, `--pad-square SIZE` with `--pad-percent` (0..35, default 8), `--keep-metadata`.
 - **Output**: `--format png|jpeg|webp`, `--quality` (JPEG 1..100, default 90), `--target-kb` (`apply`, `batch`), `--overwrite`, `--save-recipe` (`apply`), `--json`.
 - **Audit gates & guards** (`batch`, `export-pack`): `--audit-profile`, `--max-kb`, `--min-width`, `--min-height`, `--max-upscale` (e.g. `1.0` forbids upscaling), `--require-alpha` (fail when a transparent source is flattened), `--audit-report`, `--fail-on warn|fail`, `--gate-before-publish` (withhold all outputs before commit when the threshold is reached). `batch` also supports `--verify-existing`, `--fail-on-incomplete-publish`, `--include-delivery` (requires `--audit-report`), and `--issues-only` (conflicts with `--json`). Standalone `audit` uses `--profile`, `--report`, `--recursive`, `--allow-metadata` (do not fail images that still carry metadata), and the same size and dimension flags.
-- **`verify-delivery`**: `--report <FILE>` (trusted `batch --include-delivery --audit-report`), `--root <DIR>`, `--issues-only` (conflicts with `--json`), `--json`.
+- **`verify-delivery`**: `--report <FILE>` (trusted `batch --include-delivery --audit-report`), `--root <DIR>`, `--reject-extra`, `--issues-only` (conflicts with `--json`), `--json`.
 - **`contact-sheet`**: `--columns` (1..8, default 4), `--tile-size` (64..1024 px, default 260). Sheets are always PNG, so the output path must end in `.png`. CLI `contact-sheet` and `batch --contact-sheet` render up to 256 tiles per sheet (including skipped outputs on batch resume) and print a note if more files exist.
 - **`suggest`**: `--local-only` (ignores `PIXELPATCH_AI_*`; conflicts with `--ai-url`, `--ai-model`, `--ai-key`), `--ai-url`, `--ai-model`, `--ai-key` (or `PIXELPATCH_AI_URL`, `PIXELPATCH_AI_MODEL`, `PIXELPATCH_AI_KEY`) for an optional endpoint that receives only the prompt text and optional dimensions; `-o/--output` saves the recipe.
 - **`version` & `doctor`**: `--json` prints machine-readable `version`, `build_commit`, `build_tracked_dirty`, and `capabilities`; `doctor` also reports `PATH` resolution and shadowing warnings without executing competing binaries.
@@ -376,20 +374,20 @@ pixelpatch verify-delivery --report ./handoff-report.json --root ./received --is
 
 ## Measured Performance
 
-Measured directly with [`scripts/benchmark.py`](scripts/benchmark.py) against `./target/release/pixelpatch` (`v0.6.0`, compiled with `cargo build --release --locked`, `lto = "thin"`, `strip = true`) on **Apple Silicon (`Darwin arm64`)**, **`rustc 1.101.0`**:
+Measured directly with [`scripts/benchmark.py`](scripts/benchmark.py) against `./target/release/pixelpatch` (`v0.7.0`, compiled with `cargo build --release --locked`, `lto = "thin"`, `strip = true`) on **Apple Silicon (`Darwin arm64`)**, **`rustc 1.101.0`**:
 
-- **Local binary size** is **6.49 MiB** (6,807,312 bytes), measured on the executable built above.
+- **Local binary size** is **6.60 MiB** (6,924,624 bytes), measured on the executable built above.
 - **Methodology**: 1 warmup run + **median of 5 runs** per workload against deterministic PNGs from `pixelpatch sample`. Wall time includes full process startup, PNG decode, pixel pipeline, SSIM+PSNR metrics, audit checks, and encode; Peak RSS is measured via `/usr/bin/time -l` (`maximum resident set size`). Internal time is the median of `total_duration_ms` in the reports. Standalone audit has no such field.
 
 | Workload | Input → Output | Output Size | Median Wall Time | Median Internal Time | Peak RSS Memory |
 | --- | --- | --- | --- | --- | --- |
-| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **43.99 ms** | **22.60 ms** | **11.6 MiB** |
-| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **138.03 ms** | **118.01 ms** | **37.6 MiB** |
-| `marketplace-square` | `1920×1080` → `1080×1080` white PNG | `401.1 KB → 202.0 KB` (`-49.6%`) | **138.24 ms** | **117.43 ms** | **57.3 MiB** |
-| `document-scan` | `1920×1080` → `1920×1080` mono PNG | `401.1 KB → 414.2 KB` | **147.84 ms** | **116.33 ms** | **37.5 MiB** |
-| `social-avatar` | `1920×1080` → `512×512` PNG | `401.1 KB → 106.9 KB` (`-73.3%`) | **52.36 ms** | **30.22 ms** | **37.2 MiB** |
-| `export-pack` + `audit` + sheet | `1920×1080` → 3 sizes + contact sheet + JSON | `ecommerce-pack` + `ecommerce` gate | **456.45 ms** | **399.09 ms** | **106.9 MiB** |
-| `audit` (standalone) | 3-file folder → JSON quality report | Read-only (no re-encode) | **9.26 ms** | — | **9.0 MiB** |
+| `clean-product` | `760×500` → `760×500` PNG | `128.0 KB → 144.6 KB` | **62.53 ms** | **31.97 ms** | **13.1 MiB** |
+| `clean-product` | `1920×1080` → `1920×1080` PNG | `401.1 KB → 433.0 KB` | **183.04 ms** | **156.26 ms** | **37.8 MiB** |
+| `marketplace-square` | `1920×1080` → `1080×1080` white PNG | `401.1 KB → 202.0 KB` (`-49.6%`) | **177.14 ms** | **141.49 ms** | **57.3 MiB** |
+| `document-scan` | `1920×1080` → `1920×1080` mono PNG | `401.1 KB → 414.2 KB` | **164.42 ms** | **121.55 ms** | **37.5 MiB** |
+| `social-avatar` | `1920×1080` → `512×512` PNG | `401.1 KB → 106.9 KB` (`-73.3%`) | **67.09 ms** | **32.32 ms** | **37.2 MiB** |
+| `export-pack` + `audit` + sheet | `1920×1080` → 3 sizes + contact sheet + JSON | `ecommerce-pack` + `ecommerce` gate | **529.05 ms** | **424.43 ms** | **106.9 MiB** |
+| `audit` (standalone) | 3-file folder → JSON quality report | Read-only (no re-encode) | **9.92 ms** | — | **9.0 MiB** |
 
 Reproduce on your machine:
 
@@ -414,7 +412,7 @@ python3 scripts/benchmark.py
 - **Lossless WebP & animation**: Pure-Rust `image-webp` lossless export keeps builds C-toolchain-free. Re-encoding animated inputs processes the first frame with a warning. Web `/api/batch` and `/api/audit` cap at 24 files/run (use CLI for large folders).
 - **Honest non-generative scope (`unsupported_hints`)**: No AI portrait matting, ID-photo background replacement, diffusion synthesis, layer stacks, or PSD editing. Asking for `证件照换蓝底` explicitly returns `unsupported_hints` and disables Apply rather than faking an edit:
 
-![PixelPatch v0.6.0 Studio showing honest unsupported_hints notice when prompted for blue ID photo background replacement, leaving pixels untouched](docs/studio-unsupported-hint.png)
+![PixelPatch v0.7.0 Studio showing honest unsupported_hints notice when prompted for blue ID photo background replacement, leaving pixels untouched](docs/studio-unsupported-hint.png)
 
 ---
 
@@ -430,7 +428,7 @@ No. The CLI processes images without network requests. Studio sends images only 
 <details>
 <summary><strong>Does it support AI background removal, ID-photo color swap, or Photoshop layers?</strong></summary>
 
-No. PixelPatch is intentionally a fast, deterministic, CPU-only Rust pipeline for tonal repair, resizing, white-padded marketplace framing (`pad_square`), document scan cleanup, `--target-kb` compression, EXIF auto-orientation & stripping, multi-size export packs, and CI quality gates. Keeping multi-GB model weights out is why the entire CLI + Web Studio fits in 6.49 MiB in a local macOS arm64 build and runs in milliseconds—and asking for `证件照换蓝底` returns an explicit `unsupported_hints` notice instead of faking results.
+No. PixelPatch is intentionally a fast, deterministic, CPU-only Rust pipeline for tonal repair, resizing, white-padded marketplace framing (`pad_square`), document scan cleanup, `--target-kb` compression, EXIF auto-orientation & stripping, multi-size export packs, and CI quality gates. Keeping multi-GB model weights out is why the entire CLI + Web Studio fits in 6.60 MiB in a local macOS arm64 build and runs in milliseconds—and asking for `证件照换蓝底` returns an explicit `unsupported_hints` notice instead of faking results.
 
 </details>
 
@@ -451,7 +449,7 @@ Run `pixelpatch audit --input ./dist-images --profile ecommerce --fail-on fail -
 <details>
 <summary><strong>Are prebuilt binaries code-signed?</strong></summary>
 
-Not yet—GitHub Release binaries are currently unsigned community builds verified with SHA-256 checksums (`checksums.txt`). If you prefer building from audited source, run `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked`.
+Not yet—GitHub Release binaries are currently unsigned community builds verified with SHA-256 checksums (`checksums.txt`). If you prefer building from audited source, run `cargo install --git https://github.com/wnzai/pixelpatch --tag v0.7.0 --locked`.
 
 </details>
 

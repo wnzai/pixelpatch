@@ -3105,6 +3105,7 @@
       stale: false,
       result: null,
       fallback: null,
+      parked: null,
       error: null,
       downloadBindings: new Map(),
     };
@@ -3241,16 +3242,16 @@
     else queue.details.querySelector("summary").focus();
   }
 
-  function queueSettings(queue) {
+  function queueSettings(queue, previous = queue.inputs) {
     const form = new FormData();
     if (queue === batch) {
-      const { quality, targetKb } = getValidatedCompressionParams(queue.inputs);
+      const { quality, targetKb } = getValidatedCompressionParams(previous);
       form.append("recipe", JSON.stringify(state.recipe));
       form.append("format", els.exportFormat.value);
       form.append("quality", String(quality));
       if (targetKb !== null) form.append("target_kb", String(targetKb));
     }
-    appendAuditParams(form, queue.inputs);
+    appendAuditParams(form, previous);
     return form;
   }
 
@@ -3279,15 +3280,55 @@
   }
 
   function checkQueueInputs(queue) {
-    if (!queue.inputs || sameQueueSettings(queueSettings(queue), queue.inputs)) return;
+    if (!queue.inputs) {
+      restoreParkedResult(queue);
+      return;
+    }
+    if (sameQueueSettings(queueSettings(queue), queue.inputs)) return;
     const focused = document.activeElement;
     const results = queue === batch ? els.batchResults : els.standaloneAuditResults;
     const restoreFocus = results.contains(focused) || queue.advance.contains(focused);
-    cancelQueue(queue);
+    // An idle, completed result waits for its exact settings to come back.
+    // A running request is cancelled and its previous result discarded.
+    cancelQueue(queue, !queue.controller && !!queue.result);
     queue.stale = true;
     setQueueBusy(queue);
     renderQueue(queue);
     if (restoreFocus) queue.run.focus();
+  }
+
+  function effectiveInputsValid(queue) {
+    const valid = (input, max) => {
+      const raw = input.value.trim();
+      if (input.validity.badInput) return false;
+      if (raw === "") return true;
+      const value = Number(raw);
+      return Number.isInteger(value) && value >= 1 && value <= max;
+    };
+    if (!valid(els.auditMaxKbInput, 50000)) return false;
+    if (queue !== batch) return true;
+    // Only JPEG encoding consumes quality, matching sameQueueSettings.
+    return valid(els.ctrlTargetKb, 50000) &&
+      (els.exportFormat.value !== "jpeg" || valid(els.ctrlJpegQuality, 100));
+  }
+
+  function restoreParkedResult(queue) {
+    const parked = queue.parked;
+    // Same page, same queued entries (by identity), same round, no new request.
+    // Invalid fields fall back to the last submitted value while a result is
+    // shown. Restoring needs the current effective fields to be valid.
+    if (!parked || queue.controller || queue.files !== parked.files || queue.round !== parked.round ||
+      !effectiveInputsValid(queue) || !sameQueueSettings(queueSettings(queue, parked.inputs), parked.inputs)) return;
+    queue.parked = null;
+    queue.stale = false;
+    queue.inputs = parked.inputs;
+    // Fresh identities keep the retired download and decode callbacks invalid.
+    // The large base64 strings are shared, never re-encoded or deep-copied.
+    const data = {...parked.result};
+    if (queue === batch) data.items = data.items.map(item => ({...item}));
+    displayQueueResult(queue, data, queue.files.map(entry => entry.position), parked);
+    setQueueBusy(queue);
+    renderQueue(queue);
   }
 
   function clearQueueDownloadBindings(queue) {
@@ -3362,14 +3403,16 @@
     els.downloadBatchSheetBtn.disabled = !sheet;
   }
 
-  function clearQueueResults(queue, saveForRerun = false) {
+  function clearQueueResults(queue, saveForRerun = false, park = false) {
     // Only one previous payload per queue, by reference. Detach all controls
     // and previews immediately, including any in-flight ZIP or decode jobs.
-    queue.fallback = saveForRerun && queue.result ? {
+    const saved = queue.result ? {
       result: queue.result, round: queue.round, requested: queue.requested,
       bundlePlan: queue.bundlePlan, zipPlan: queue.zipPlan,
       bundleError: queue.bundleError, zipError: queue.zipError,
     } : null;
+    queue.fallback = saveForRerun ? saved : null;
+    queue.parked = park && saved ? {...saved, inputs: queue.inputs, files: queue.files} : null;
     if (state.toast?.owner === queue) clearToast();
     if (queue.error && state.error === queue.error) clearError();
     clearQueueDownloadBindings(queue);
@@ -3431,12 +3474,12 @@
     renderDownloadHelp();
   }
 
-  function cancelQueue(queue) {
+  function cancelQueue(queue, park = false) {
     if (queue === batch && cropConfirmation?.trigger === queue.run) cropExportDialog.close();
     queue.seq++;
     queue.controller?.abort();
     queue.controller = null;
-    clearQueueResults(queue);
+    clearQueueResults(queue, false, park);
   }
 
   function setQueueBusy(queue, running = false) {
@@ -3648,6 +3691,9 @@
       }
     } else if (queue.controller) {
       note(t(queue === batch ? "Running..." : "Auditing..."));
+    } else if (queue.stale && queue.parked) {
+      note(t(queue === batch ? "Batch settings changed. Run & Audit again to create new downloads, or change the settings back to restore the previous results."
+        : "Audit settings changed. Run the audit again to download a new report, or change the settings back to restore the previous report."), true);
     } else if (queue.stale) {
       note(t(queue === batch ? "Batch settings changed. Run & Audit again to create new downloads."
         : "Audit settings changed. Run the audit again to download a new report."), true);

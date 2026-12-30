@@ -20,7 +20,7 @@
         "Repair product photos, clean up scans and crop to any aspect ratio. Review offline recipes in English or Chinese, compress each image to a KB budget, export complete ZIPs, and verify received batches offline. Pixels are processed on your machine.",
       "hero.upgrade":
         "Upgrading? Rerun the installer, then check <code>pixelpatch doctor</code>. <a id=\"heroUpgradeLink\" href=\"https://github.com/wnzai/pixelpatch/blob/main/README.md#1-install\">Upgrade notes</a>",
-      "hero.download": "Download v0.6.0",
+      "hero.download": "Download v0.7.0",
       "hero.tryCompare": "Inspect Outputs",
       "hero.docs": "Docs",
       "spec.binaryK": "macOS arm64 local build",
@@ -72,7 +72,7 @@
       "bench.kicker": "MEASURED PERFORMANCE",
       "bench.title": "1080p processing on Apple Silicon",
       "bench.sub":
-        "Local v0.6.0 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.101.0, 6,807,312 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.",
+        "Local v0.7.0 build with <code>cargo build --release --locked</code> on macOS arm64 (rustc 1.101.0, 6,924,624 bytes). <code>python3 scripts/benchmark.py</code> runs one warmup and takes the median of five runs. The first time includes process startup. Rust time uses <code>total_duration_ms</code>, unavailable for standalone audit. Peak RSS comes from <code>/usr/bin/time -l</code>.",
       "bench.thWorkload": "Workload",
       "bench.thIO": "Input → Output",
       "bench.thSize": "Size Delta",
@@ -95,7 +95,7 @@
       "privacy.p4":
         "<strong>Studio access</strong> — <code>serve --port 0</code> prints the assigned port. Loopback listeners reject external Host headers to prevent DNS rebinding, and API writes from other origins, including other localhost ports, are refused. Binding to a non-loopback address prints a network exposure warning.",
       "privacy.p5":
-        "<strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Write the report outside the output folder and send it over a separate trusted channel. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received</code> with <code>--issues-only</code> or <code>--json</code> (not both), offline and read-only. Entries without a usable path or digest (<code>no_basis</code>) cannot pass. Studio ZIPs carry no delivery report. Only listed files are checked; extra files are ignored, symlinks and path traversal are rejected, and a byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).",
+        "<strong>Offline delivery verification</strong> — <code>batch --include-delivery --audit-report report.json</code> records per-item delivery (<code>written</code>, <code>kept_unverified</code>, <code>verified</code>, <code>not_written</code>), <code>output_relative_path</code>, and encoded <code>sha256</code>. Write the report outside the output folder and send it over a separate trusted channel. Recipients run <code>pixelpatch verify-delivery --report report.json --root ./received</code> with <code>--issues-only</code> or <code>--json</code> (not both), offline and read-only. Entries without a usable path or digest (<code>no_basis</code>) cannot pass. Studio ZIPs carry no delivery report. By default only listed files are checked. Add <code>--reject-extra</code> to flag unlisted files, including attachments. Symlinks and path traversal are rejected. A byte match does not prove quality, recipe, or origin (<code>kept_unverified</code> may predate the recipe).",
       "scope.kicker": "HONEST SCOPE & LIMITATIONS",
       "scope.title": "Clear boundaries, no hype",
       "scope.s1":
@@ -142,7 +142,7 @@
         "修复商品图、增强文档扫描件、按比例裁切。离线审阅中英文配方，按 KB 预算压缩单张图片，导出完整 ZIP，并可离线核验收到的交付文件。像素在本机处理。",
       "hero.upgrade":
         "升级：重新运行安装命令后用 <code>pixelpatch doctor</code> 核对。<a id=\"heroUpgradeLink\" href=\"https://github.com/wnzai/pixelpatch/blob/main/README.zh-CN.md#1-安装\">升级说明</a>",
-      "hero.download": "下载 v0.6.0",
+      "hero.download": "下载 v0.7.0",
       "hero.tryCompare": "查看前后对比",
       "hero.docs": "中文文档",
       "spec.binaryK": "macOS arm64 本地构建",
@@ -194,7 +194,7 @@
       "bench.kicker": "实测性能与内存",
       "bench.title": "Apple Silicon 上的 1080p 图像处理",
       "bench.sub":
-        "在 macOS arm64 上用 <code>cargo build --release --locked</code> 本地编译 v0.6.0（rustc 1.101.0，6,807,312 字节）。<code>python3 scripts/benchmark.py</code> 预热一次，实测五次取中位数。总耗时包含进程启动，Rust 耗时取自 <code>total_duration_ms</code>，独立审计无此字段。峰值内存取自 <code>/usr/bin/time -l</code>。",
+        "在 macOS arm64 上用 <code>cargo build --release --locked</code> 本地编译 v0.7.0（rustc 1.101.0，6,924,624 字节）。<code>python3 scripts/benchmark.py</code> 预热一次，实测五次取中位数。总耗时包含进程启动，Rust 耗时取自 <code>total_duration_ms</code>，独立审计无此字段。峰值内存取自 <code>/usr/bin/time -l</code>。",
       "bench.thWorkload": "测试负载",
       "bench.thIO": "输入 → 输出",
       "bench.thSize": "体积变化",
@@ -217,7 +217,7 @@
       "privacy.p4":
         "<strong>工作台访问</strong> — <code>serve --port 0</code> 打印实际端口。回环监听拒绝外部 Host，防止 DNS 重绑定；来自其他来源（包括本机其他端口）的 API 写请求会被拒绝。显式绑定非回环地址会提示网络可达。",
       "privacy.p5":
-        "<strong>离线收件核验</strong> — 发送方使用 <code>batch --include-delivery --audit-report report.json</code> 记录每项交付状态（<code>written</code>、<code>kept_unverified</code>、<code>verified</code>、<code>not_written</code>）、<code>output_relative_path</code> 与编码后 <code>sha256</code>。报告写到输出目录之外，通过另一条可信渠道发送。接收方离线只读运行 <code>pixelpatch verify-delivery --report report.json --root ./received</code>，可加 <code>--issues-only</code> 或 <code>--json</code>（二者互斥）。缺少可用路径或摘要的条目（<code>no_basis</code>）不能通过。工作台 ZIP 不含交付报告。仅核对报告列出的文件，忽略多余文件，拒绝软链与路径穿越；字节一致不代表质量达标、符合当前配方或来源可信（<code>kept_unverified</code> 可能是更早版本的旧件）。",
+        "<strong>离线收件核验</strong> — 发送方使用 <code>batch --include-delivery --audit-report report.json</code> 记录每项交付状态（<code>written</code>、<code>kept_unverified</code>、<code>verified</code>、<code>not_written</code>）、<code>output_relative_path</code> 与编码后 <code>sha256</code>。报告写到输出目录之外，通过另一条可信渠道发送。接收方离线只读运行 <code>pixelpatch verify-delivery --report report.json --root ./received</code>，可加 <code>--issues-only</code> 或 <code>--json</code>（二者互斥）。缺少可用路径或摘要的条目（<code>no_basis</code>）不能通过。工作台 ZIP 不含交付报告。默认仅核对报告列出的文件，加上 <code>--reject-extra</code> 会检查清单外文件，包括附件。核验会拒绝软链与路径穿越；字节一致不代表质量达标、符合当前配方或来源可信（<code>kept_unverified</code> 可能是更早版本的旧件）。",
       "scope.kicker": "清晰的能力边界",
       "scope.title": "不吹牛，诚实说明范围",
       "scope.s1":
@@ -262,7 +262,7 @@
       },
     },
     cargo: {
-      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.6.0 --locked",
+      cmd: "cargo install --git https://github.com/wnzai/pixelpatch --tag v0.7.0 --locked",
       note: {
         en: "Builds the tagged release from source (requires Rust 1.88+). No C toolchain needed.",
         zh: "从指定发布标签编译（需 Rust 1.88+），无需 C 工具链。",
@@ -277,10 +277,10 @@
       width: 1120,
       height: 690,
       altZh: "粘贴图片，输入中文意图，审阅白底方图配方并应用、对比和导出",
-      alt: "Real PixelPatch v0.6.0 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
+      alt: "Real PixelPatch v0.7.0 studio workflow recording: paste image via Cmd+V, type Chinese intent, review no-crop suggestion, apply in Rust, and export",
       caption: {
-        en: 'Real recording of <code>pixelpatch serve</code> (v0.6.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
-        zh: '<code>pixelpatch serve</code>（v0.6.0）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
+        en: 'Real recording of <code>pixelpatch serve</code> (v0.7.0): paste via <code>⌘V</code> → type <code>去灰提亮，做成电商白底方图</code> (no-crop <code>pad_square</code>) → review <code>SUGGESTED · UNAPPLIED</code> → apply in Rust → scrub split → export.',
+        zh: '<code>pixelpatch serve</code>（v0.7.0）真实操作录屏：<code>⌘V</code> 剪贴板粘贴 → 输入 <code>去灰提亮，做成电商白底方图</code>（纯 <code>pad_square</code> 不裁切）→ 审阅建议 → 纯 Rust 应用 → 分屏对比 → 导出。',
       },
     },
     workbench: {
@@ -288,7 +288,7 @@
       width: 1440,
       height: 900,
       altZh: "亮色工作台中的分屏对比、配方建议和撤销历史",
-      alt: "PixelPatch v0.6.0 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
+      alt: "PixelPatch v0.7.0 light local browser studio showing before/after split comparison, offline suggestion review, and undo/redo history",
       caption: {
         en: 'Real 1440px light capture of <code>pixelpatch serve</code>: before/after split compare, offline EN/中文 suggestion review, Undo/Redo history, and live JSON recipe.',
         zh: '<code>pixelpatch serve</code> 1440px 亮色实拍：前后分屏对比、离线中英文配方审阅、非破坏撤销重做历史与实时 JSON 配方。',
@@ -299,7 +299,7 @@
       width: 1536,
       height: 1020,
       altZh: "暗色工作台的分屏对比和配方历史",
-      alt: "PixelPatch v0.6.0 obsidian dark local browser studio inside a macOS window frame",
+      alt: "PixelPatch v0.7.0 obsidian dark local browser studio inside a macOS window frame",
       caption: {
         en: 'Obsidian dark mode (<code>#0B0B0E</code>) capture of <code>pixelpatch serve</code> with crisp silver-white typography and identical Rust telemetry.',
         zh: '黑曜石暗色模式（<code>#0B0B0E</code>）实拍，银白高对比排版与实时 Rust 像素遥测。',
@@ -310,7 +310,7 @@
       width: 1440,
       height: 900,
       altZh: "多尺寸导出、质量审计和联系表",
-      alt: "PixelPatch v0.6.0 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
+      alt: "PixelPatch v0.7.0 Export Pack and Quality Audit view showing 3 e-commerce deliverables, PASS/WARN quality gates, and pure-Rust contact sheet",
       caption: {
         en: '<strong>Export Pack &amp; Audit</strong>: one recipe rendered into 3 <code>ecommerce-pack</code> sizes with live <code>PASS</code>/<code>WARN</code> quality gates, complete ZIP export, Audit JSON, and a pure-Rust contact sheet.',
         zh: '<strong>导出包与质量审计</strong>：单图一键生成 3 规格 <code>ecommerce-pack</code>、实时 <code>PASS</code>/<code>WARN</code> 门禁卡片、完整套图 ZIP、Audit JSON 与纯 Rust 联系表。',

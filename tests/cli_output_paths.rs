@@ -4944,3 +4944,156 @@ fn ordinary_apply_export_and_sheet_paths_print_unchanged() {
     assert!(stdout.contains("wrote 3 variant(s) -> 包 一 ("), "{stdout}");
     assert!(stdout.contains("  Contact sheet: 包 表.png\n"), "{stdout}");
 }
+
+// Input extension and recipe failures in apply, export-pack and batch keep
+// the path on one line and tell a real newline from a literal `\n`.
+#[cfg(unix)]
+#[test]
+fn input_extension_and_recipe_errors_name_the_path_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = image_bytes("a.jpg");
+    fs::write(root.join("a.jpg"), &photo).unwrap();
+    fs::create_dir(root.join("album")).unwrap();
+    fs::write(root.join("album/test.jpg"), &photo).unwrap();
+    for (suffix, shown) in [
+        ("\n[PASS] 假", r"\n[PASS] 假"),
+        (r"\n[PASS] 假", r"\\n[PASS] 假"),
+    ] {
+        let unknown = format!("图{suffix}.zzz");
+        let camera = format!("相机{suffix}.heic");
+        let invalid = format!("坏{suffix}.json");
+        let missing = format!("缺{suffix}.json");
+        fs::write(root.join(&unknown), &photo).unwrap();
+        fs::write(root.join(&camera), &photo).unwrap();
+        fs::write(root.join(&invalid), "invalid").unwrap();
+        for cmd in ["apply", "export-pack", "batch"] {
+            let out = if cmd == "apply" { "new.png" } else { "new" };
+            let input = if cmd == "batch" { "album" } else { "a.jpg" };
+            let mut cases: Vec<(Vec<&str>, String)> = vec![
+                (
+                    vec![cmd, "-i", input, "-o", out, "-r", &invalid],
+                    format!("invalid recipe 坏{shown}.json: invalid recipe: "),
+                ),
+                (
+                    vec![cmd, "-i", input, "-o", out, "-r", &missing],
+                    format!("缺{shown}.json"),
+                ),
+            ];
+            if cmd != "batch" {
+                cases.push((
+                    vec![cmd, "-i", &unknown, "-o", out],
+                    format!("unsupported input image extension: 图{shown}.zzz"),
+                ));
+                cases.push((
+                    vec![cmd, "-i", &camera, "-o", out],
+                    format!("cannot read 相机{shown}.heic: "),
+                ));
+            }
+            for (args, expected) in cases {
+                let stderr = one_line_failure(root, &args, &expected);
+                assert!(!stderr.contains(r"\\\\"), "{stderr}");
+                assert!(!root.join(out).exists(), "{args:?}");
+            }
+        }
+    }
+    // Real and literal spellings give different messages.
+    let a = exec_in(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "n.png",
+            "-r",
+            "坏\n[PASS] 假.json",
+        ],
+    );
+    let b = exec_in(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "n.png",
+            "-r",
+            r"坏\n[PASS] 假.json",
+        ],
+    );
+    assert_ne!(a.stderr, b.stderr);
+
+    // Recovery: a valid recipe under a newline name works and leaves the
+    // original untouched; an existing output is kept on a failed retry.
+    fs::write(
+        root.join("ok\n[PASS] 配方.json"),
+        r#"{"version": 1, "operations": []}"#,
+    )
+    .unwrap();
+    succeed(root, "apply -i a.jpg -o kept.png");
+    let kept = fs::read(root.join("kept.png")).unwrap();
+    one_line_failure(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "kept.png",
+            "-r",
+            "坏\n[PASS] 假.json",
+            "--overwrite",
+        ],
+        r"invalid recipe 坏\n[PASS] 假.json",
+    );
+    assert_eq!(fs::read(root.join("kept.png")).unwrap(), kept);
+    let result = exec_in(
+        root,
+        &[
+            "apply",
+            "-i",
+            "a.jpg",
+            "-o",
+            "fresh.png",
+            "-r",
+            "ok\n[PASS] 配方.json",
+        ],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(fs::read(root.join("fresh.png")).unwrap(), kept);
+    assert_eq!(fs::read(root.join("a.jpg")).unwrap(), photo);
+}
+
+// Ordinary names keep the existing wording on every platform.
+#[test]
+fn ordinary_input_extension_and_recipe_errors_are_unchanged() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::write(root.join("a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("图 一.zzz"), b"x").unwrap();
+    fs::write(root.join("坏 一.json"), "invalid").unwrap();
+    for (args, expected) in [
+        (
+            vec!["apply", "-i", "图 一.zzz", "-o", "n.png"],
+            "unsupported input image extension: 图 一.zzz".to_owned(),
+        ),
+        (
+            vec!["apply", "-i", "a.jpg", "-o", "n.png", "-r", "坏 一.json"],
+            "invalid recipe 坏 一.json: invalid recipe: ".to_owned(),
+        ),
+        (
+            vec!["export-pack", "-i", "a.jpg", "-o", "n", "-r", "坏 一.json"],
+            "invalid recipe 坏 一.json: invalid recipe: ".to_owned(),
+        ),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+            .current_dir(root)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(1));
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert!(stderr.contains(&expected), "{expected}\n{stderr}");
+    }
+}

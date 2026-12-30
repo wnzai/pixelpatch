@@ -809,12 +809,12 @@ fn check_input_extension(path: &Path) -> anyhow::Result<()> {
     if let Some(kind) = pixelpatch::ops::unsupported_camera_extension(path) {
         bail!(
             "cannot read {}: {}",
-            path.display(),
+            display_path(path),
             pixelpatch::ops::unsupported_container_message(kind)
         );
     }
     if path.extension().is_some() && !pixelpatch::batch::is_supported_image(path) {
-        bail!("unsupported input image extension: {}", path.display());
+        bail!("unsupported input image extension: {}", display_path(path));
     }
     Ok(())
 }
@@ -1193,7 +1193,7 @@ async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
                      Skipping existing files does not verify them. Wait for other writers to exit. \
                      If a writer failed or the transaction remains, preserve all files and directories \
                      and recover from trusted copies in a new output directory.",
-                    dir.display()
+                    display_path(dir)
                 );
             }
             if args.fail_on_incomplete_publish {
@@ -2181,8 +2181,9 @@ async fn resolve_recipe_with_hints(flags: &RecipeFlags) -> anyhow::Result<Resolv
     let mut prompt_unsupported_only = false;
     let mut recipe = if let Some(path) = &flags.recipe {
         let raw = std::fs::read_to_string(path)
-            .with_context(|| format!("failed to read recipe {}", path.display()))?;
-        Recipe::from_json_str(&raw).with_context(|| format!("invalid recipe {}", path.display()))?
+            .with_context(|| format!("failed to read recipe {}", display_path(path)))?;
+        Recipe::from_json_str(&raw)
+            .with_context(|| format!("invalid recipe {}", display_path(path)))?
     } else if let Some(preset_id) = &flags.preset {
         let preset = find_preset(preset_id).with_context(|| {
             format!(

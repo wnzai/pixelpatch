@@ -543,7 +543,7 @@ pub fn run_batch_observing_errors(
                     let (img, fmt) = decode_rgba(&bytes).map_err(|err| {
                         PixelPatchError::Audit(format!(
                             "cannot decode existing output `{}`: {err}",
-                            output_path.display()
+                            diagnostic_path(&output_path)
                         ))
                     })?;
                     Ok((bytes, img, fmt))
@@ -669,8 +669,8 @@ pub fn run_batch_observing_errors(
                 let msg = if existing {
                     format!(
                         "Cannot verify existing output `{}` against `{}`: {err}",
-                        output_path.display(),
-                        input_path.display()
+                        diagnostic_path(&output_path),
+                        diagnostic_path(&input_path)
                     )
                 } else {
                     err.to_string()

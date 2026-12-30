@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       expected_tag:
-        description: "Public stable tag (e.g. v0.7.0), paired with expected_commit"
+        description: "Public stable tag (e.g. v0.7.1), paired with expected_commit"
         required: false
         type: string
       expected_commit:

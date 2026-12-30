@@ -3143,24 +3143,23 @@ fn scanned_recipe_collision(root: &Path, args: &str, output: &str, recipe: &str,
     let error = error.replace('\\', "/");
     assert!(
         error.contains(&format!(
-            "multiple files would overwrite `{output}` (image): the input scan includes the \
-             recipe `{recipe}`"
+            "multiple files would overwrite `{output}` (image). Nothing was written. \
+             The input scan includes the recipe `{recipe}`"
         )),
         "{args:?} {error}"
     );
     assert!(
-        error.contains(&format!("so it and input `{image}` both map")),
+        error.contains(&format!("so it and input `{image}` both map to `{output}`")),
         "{args:?} {error}"
     );
     for advice in [
-        "outside the scanned input directory with a .json name",
-        "update -r to that path",
+        "outside the scanned input directory with a .json name and update -r to that path",
         "new empty output directory",
         "Changing only -o or only splitting directories keeps the recipe in the scan",
     ] {
         assert!(error.contains(advice), "{args:?} {error}");
     }
-    for wrong in ["inputs `", "run with --recursive", "rename one copy"] {
+    for wrong in ["inputs `", "--recursive", "rename", "share an output"] {
         assert!(!error.contains(wrong), "{args:?} {error}");
     }
     assert_eq!(snapshot(root), before, "{args:?}");
@@ -3244,11 +3243,12 @@ fn a_scanned_recipe_given_through_a_case_alias_shows_both_spellings() {
         let error = error.replace('\\', "/");
         assert!(
             error
-                .contains("the input scan includes the recipe `in/a.png` (given as -r `in/A.PNG`)"),
+                .contains("The input scan includes the recipe `in/a.png` (given as -r `in/A.PNG`)"),
             "{error}"
         );
         assert!(error.contains("input `in/a.jpg` both map"), "{error}");
         assert!(!error.contains("inputs `"), "{error}");
+        assert!(!error.contains("share an output"), "{error}");
         assert_eq!(snapshot(root), before);
     }
 }
@@ -3270,4 +3270,209 @@ fn ordinary_pairs_and_output_recipes_keep_their_diagnostics() {
     }
     let result = run(root, "batch -i src -o out --format png -r recipe.json");
     assert!(!String::from_utf8_lossy(&result.stderr).contains("input scan includes"));
+}
+
+fn image_bytes(name: &str) -> Vec<u8> {
+    use pixelpatch::fixture::generate_sample_photo;
+    use pixelpatch::ops::{EncodeOptions, OutputFormat, encode_image};
+    let format = match name.rsplit('.').next().unwrap() {
+        "jpg" => OutputFormat::Jpeg,
+        "webp" => OutputFormat::Webp,
+        "png" => OutputFormat::Png,
+        "bmp" => {
+            let mut bmp = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(generate_sample_photo(70, 50))
+                .to_rgb8()
+                .write_to(&mut bmp, image::ImageFormat::Bmp)
+                .unwrap();
+            return bmp.into_inner();
+        }
+        other => panic!("{other}"),
+    };
+    encode_image(
+        &generate_sample_photo(60 + name.len() as u32, 40),
+        EncodeOptions {
+            format,
+            jpeg_quality: 90,
+            target_max_bytes: None,
+        },
+    )
+    .unwrap()
+    .0
+}
+
+// The scan order of a recipe among colliding images, plus a recipe that
+// shares no output, each in place and into a separate directory. Every
+// error must name the recipe and each real image collision together, so
+// a single retry that follows both parts succeeds.
+#[test]
+fn a_scanned_recipe_and_real_image_collisions_are_reported_together() {
+    let cases: [(&str, [&str; 3], &str, &[&str]); 4] = [
+        (
+            "first",
+            ["a.jpg", "a.png", "a.webp"],
+            "a.jpg",
+            &["a.png", "a.webp"],
+        ),
+        (
+            "middle",
+            ["a.bmp", "a.png", "a.webp"],
+            "a.png",
+            &["a.bmp", "a.webp"],
+        ),
+        (
+            "last",
+            ["a.bmp", "a.jpg", "a.png"],
+            "a.png",
+            &["a.bmp", "a.jpg"],
+        ),
+        (
+            "other",
+            ["a.bmp", "a.jpg", "z.png"],
+            "z.png",
+            &["a.bmp", "a.jpg"],
+        ),
+    ];
+    for (name, files, recipe, pair) in cases {
+        for in_place in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            fs::create_dir(root.join("in")).unwrap();
+            for file in files {
+                let bytes = if file == recipe {
+                    recipe_bytes()
+                } else {
+                    image_bytes(file)
+                };
+                fs::write(root.join("in").join(file), bytes).unwrap();
+            }
+            let out = if in_place { "in" } else { "out" };
+            let args = format!("batch -i in -o {out} --overwrite --format png -r in/{recipe}");
+            let before = snapshot(root);
+            let result = run(root, &args);
+            assert_eq!(result.status.code(), Some(1), "{name} {args:?}");
+            assert!(result.stdout.is_empty());
+            let error = String::from_utf8(result.stderr).unwrap();
+            #[cfg(windows)]
+            let error = error.replace('\\', "/");
+            let ctx = format!("{name} {args:?} {error}");
+            assert!(
+                error.contains(&format!("The input scan includes the recipe `in/{recipe}`")),
+                "{ctx}"
+            );
+            assert!(
+                error.contains(&format!(
+                    "Separate images also share an output: `in/{}` and `in/{}` map to `{out}/a.png`",
+                    pair[0], pair[1]
+                )),
+                "{ctx}"
+            );
+            for advice in [
+                "outside the scanned input directory with a .json name and update -r",
+                "separate subdirectories and run with --recursive, or rename all but one",
+                "new empty output directory",
+            ] {
+                assert!(error.contains(advice), "{ctx}");
+            }
+            assert_eq!(snapshot(root), before, "{ctx}");
+            assert!(!root.join("out").exists());
+
+            // Follow both parts in an independent copy.
+            for file in files {
+                let dest = if file == recipe {
+                    root.join("copy/recipe.json")
+                } else {
+                    let stem = file.replace('.', "-");
+                    root.join("copy/in").join(stem).join(file)
+                };
+                fs::create_dir_all(dest.parent().unwrap()).unwrap();
+                fs::copy(root.join("in").join(file), dest).unwrap();
+            }
+            succeed(
+                root,
+                "batch -i copy/in -o fresh --recursive --format png -r copy/recipe.json \
+                 --audit-report report.json --include-delivery",
+            );
+            succeed(
+                root,
+                "verify-delivery --report report.json --root fresh --reject-extra",
+            );
+            let written: Vec<_> = WalkDir::new(root.join("fresh"))
+                .into_iter()
+                .map(Result::unwrap)
+                .filter(|e| e.file_type().is_file())
+                .map(|e| {
+                    e.path()
+                        .strip_prefix(root.join("fresh"))
+                        .unwrap()
+                        .to_owned()
+                })
+                .collect();
+            assert_eq!(written.len(), files.len() - 1, "{name} {written:?}");
+            for file in files.iter().filter(|f| **f != recipe) {
+                let stem = file.replace('.', "-");
+                let one = format!("single-{stem}");
+                fs::create_dir_all(root.join(&one)).unwrap();
+                fs::copy(root.join("in").join(file), root.join(&one).join(file)).unwrap();
+                succeed(
+                    root,
+                    &format!("batch -i {one} -o ref-{stem} --format png -r copy/recipe.json"),
+                );
+                let output = Path::new(file).with_extension("png");
+                assert_eq!(
+                    fs::read(root.join("fresh").join(&stem).join(&output)).unwrap(),
+                    fs::read(root.join(format!("ref-{stem}")).join(&output)).unwrap(),
+                    "{name} {file}"
+                );
+            }
+            assert_eq!(snapshot(&root.join("in")), {
+                let mut originals = BTreeMap::new();
+                for (path, entry) in before {
+                    if let Ok(rel) = path.strip_prefix("in") {
+                        originals.insert(rel.to_owned(), entry);
+                    }
+                }
+                originals
+            });
+        }
+    }
+}
+
+#[test]
+fn one_image_with_a_scanned_recipe_reports_no_image_pair() {
+    for (files, recipe) in [(["a.jpg", "a.png"], "a.png"), (["a.jpg", "z.png"], "z.png")] {
+        for out in ["in", "out"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let root = tmp.path();
+            fs::create_dir(root.join("in")).unwrap();
+            for file in files {
+                let bytes = if file == recipe {
+                    recipe_bytes()
+                } else {
+                    image_bytes(file)
+                };
+                fs::write(root.join("in").join(file), bytes).unwrap();
+            }
+            let args = format!("batch -i in -o {out} --overwrite --format png -r in/{recipe}");
+            let before = snapshot(root);
+            let result = run(root, &args);
+            let error = String::from_utf8(result.stderr).unwrap();
+            if recipe == "z.png" {
+                // No shared output: the existing flow, which fails decoding
+                // the recipe as an image, is unchanged.
+                assert!(!error.contains("share an output"), "{args:?} {error}");
+                assert!(!error.contains("inputs `"), "{args:?} {error}");
+                continue;
+            }
+            assert_eq!(result.status.code(), Some(1), "{args:?}");
+            assert!(
+                error.contains("The input scan includes the recipe `in/a.png`"),
+                "{error}"
+            );
+            for wrong in ["share an output", "inputs `", "--recursive", "rename"] {
+                assert!(!error.contains(wrong), "{args:?} {error}");
+            }
+            assert_eq!(snapshot(root), before);
+        }
+    }
 }

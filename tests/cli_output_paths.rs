@@ -5209,3 +5209,66 @@ fn machine_readable_errors_keep_raw_paths_while_terminal_lines_escape_them() {
         assert!(root.join("fresh").join(name).is_file());
     }
 }
+
+// A newline after the last dot of an apply output is the "format". Its
+// error names the value once, escaped, on one line, with and without
+// --format and --json, and never touches an existing file.
+#[cfg(unix)]
+#[test]
+fn unsupported_output_suffix_is_named_once_on_one_line() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let photo = image_bytes("a.jpg");
+    fs::write(root.join("a.jpg"), &photo).unwrap();
+    for (name, shown, ext) in [
+        (
+            "普通.图\n[PASS] 行",
+            r"普通.图\n[PASS] 行",
+            r"图\n[pass] 行",
+        ),
+        (
+            r"普通.图\n[PASS] 行",
+            r"普通.图\\n[PASS] 行",
+            r"图\\n[pass] 行",
+        ),
+        ("普通.tiff", "普通.tiff", "tiff"),
+    ] {
+        let expected = format!(
+            "error: invalid output {shown}: unsupported image format `{ext}` \
+             (supported encode formats: png, jpeg, webp)"
+        );
+        for extra in [&[][..], &["--format", "jpeg"][..], &["--json"][..]] {
+            let mut args = vec!["apply", "-i", "a.jpg", "-o", name];
+            args.extend(extra);
+            let stderr = one_line_failure(root, &args, &expected);
+            assert_eq!(
+                stderr.matches("unsupported image format").count(),
+                1,
+                "{stderr}"
+            );
+            assert!(!root.join(name).exists(), "{args:?}");
+        }
+        // With --overwrite, an existing file at the target stays as it is.
+        fs::write(root.join(name), b"old").unwrap();
+        one_line_failure(
+            root,
+            &["apply", "-i", "a.jpg", "-o", name, "--overwrite"],
+            &expected,
+        );
+        assert_eq!(fs::read(root.join(name)).unwrap(), b"old");
+        fs::remove_file(root.join(name)).unwrap();
+    }
+    // Real and literal spellings stay distinct.
+    assert_ne!(
+        exec_in(root, &["apply", "-i", "a.jpg", "-o", "普通.图\n[PASS] 行"]).stderr,
+        exec_in(root, &["apply", "-i", "a.jpg", "-o", r"普通.图\n[PASS] 行"]).stderr
+    );
+    // Recovery: a supported extension writes the image; the source is kept.
+    let result = exec_in(
+        root,
+        &["apply", "-i", "a.jpg", "-o", "普通.图\n[PASS] 行.png"],
+    );
+    assert_eq!(result.status.code(), Some(0));
+    assert!(root.join("普通.图\n[PASS] 行.png").is_file());
+    assert_eq!(fs::read(root.join("a.jpg")).unwrap(), photo);
+}

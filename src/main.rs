@@ -954,8 +954,12 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
     )
     .map_err(|err| match err {
         pixelpatch::error::PixelPatchError::PathIo { .. } => anyhow::Error::new(err),
-        pixelpatch::error::PixelPatchError::UnsupportedFormat(_) => anyhow::Error::new(err)
-            .context(format!("invalid output {}", display_path(&args.output))),
+        // The value is the raw extension. Escape it once here, on the
+        // terminal path, so a newline after the last dot cannot split the line.
+        pixelpatch::error::PixelPatchError::UnsupportedFormat(ext) => anyhow::Error::new(
+            pixelpatch::error::PixelPatchError::UnsupportedFormat(display_text(&ext)),
+        )
+        .context(format!("invalid output {}", display_path(&args.output))),
         other => {
             if !args.json
                 && let Some(hint) = crop_hint(&other, step)

@@ -2190,6 +2190,12 @@ fn cmd_sample(output: PathBuf, width: u32, height: u32, overwrite: bool) -> anyh
         bytes.len(),
         display_path(&output)
     );
+    if output.extension().is_none() {
+        eprintln!(
+            "note: {} is directly usable, but folder scans (audit, batch, contact-sheet) skip it; copy it to an unused .png path to include it",
+            display_path(&output)
+        );
+    }
     Ok(())
 }
 

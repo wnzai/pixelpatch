@@ -3458,10 +3458,19 @@ fn one_image_with_a_scanned_recipe_reports_no_image_pair() {
             let result = run(root, &args);
             let error = String::from_utf8(result.stderr).unwrap();
             if recipe == "z.png" {
-                // No shared output: the existing flow, which fails decoding
-                // the recipe as an image, is unchanged.
-                assert!(!error.contains("share an output"), "{args:?} {error}");
-                assert!(!error.contains("inputs `"), "{args:?} {error}");
+                // No shared output: the scanned recipe alone is rejected
+                // before any write, and no image pair is invented.
+                assert_eq!(result.status.code(), Some(1), "{args:?}");
+                assert!(result.stdout.is_empty(), "{args:?}");
+                let scanned = Path::new("in").join("z.png").display().to_string();
+                assert!(
+                    error.contains(&format!("the input scan includes the recipe `{scanned}`")),
+                    "{args:?} {error}"
+                );
+                for wrong in ["share an output", "inputs `", "--recursive", "rename"] {
+                    assert!(!error.contains(wrong), "{args:?} {error}");
+                }
+                assert_eq!(snapshot(root), before, "{args:?}");
                 continue;
             }
             assert_eq!(result.status.code(), Some(1), "{args:?}");
@@ -3488,6 +3497,334 @@ fn one_image_with_a_scanned_recipe_reports_no_image_pair() {
                 assert!(!error.contains(wrong), "{args:?} {error}");
             }
             assert_eq!(snapshot(root), before);
+        }
+    }
+}
+
+fn no_staging(root: &Path) {
+    let residue: Vec<_> = WalkDir::new(root)
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".pixelpatch-"))
+        .map(|e| e.into_path())
+        .collect();
+    assert!(residue.is_empty(), "{residue:?}");
+}
+
+fn scanned_recipe_rejected(root: &Path, args: &[&str], scanned: &str, given: Option<&str>) {
+    let before = snapshot(root);
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1), "{args:?}");
+    assert!(result.stdout.is_empty(), "{args:?}");
+    let error = String::from_utf8(result.stderr).unwrap();
+    let mut expected = format!("the input scan includes the recipe `{scanned}`");
+    if let Some(given) = given {
+        expected.push_str(&format!(" (given as -r `{given}`)"));
+    }
+    expected.push_str(
+        ", so the batch would also process it as an image. Nothing was written. \
+         In an independent copy, move the recipe outside the scanned input directory \
+         with a .json name, update -r to that path, and retry with a new empty output \
+         directory. Changing only -o keeps the recipe in the scan",
+    );
+    assert!(error.contains(&expected), "{args:?}\n{expected}\n{error}");
+    for wrong in [
+        "share an output",
+        "inputs `",
+        "--recursive",
+        "rename",
+        "not a recognized",
+    ] {
+        assert!(!error.contains(wrong), "{args:?} {error}");
+    }
+    assert_eq!(snapshot(root), before, "{args:?}");
+    no_staging(root);
+}
+
+fn native(parts: &[&str]) -> String {
+    parts.iter().collect::<PathBuf>().display().to_string()
+}
+
+// A valid JSON recipe named like an image inside the scanned directory, with
+// no image sharing its output. Every mode must stop before any output,
+// report or staging directory exists, and must keep existing outputs.
+#[test]
+fn a_scanned_recipe_without_a_collision_is_rejected_in_every_mode() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("in/settings.png"), recipe_bytes()).unwrap();
+    let scanned = native(&["in", "settings.png"]);
+    let modes: [(&str, &[&str]); 7] = [
+        ("default", &[]),
+        ("overwrite", &["--overwrite"]),
+        ("kept", &[]),
+        ("verify", &["--verify-existing"]),
+        ("gated", &["--gate-before-publish", "--fail-on", "fail"]),
+        ("json", &["--json"]),
+        ("issues", &["--issues-only"]),
+    ];
+    for (name, flags) in modes {
+        if matches!(name, "overwrite" | "kept") {
+            fs::create_dir(root.join(name)).unwrap();
+            fs::write(root.join(name).join("a.png"), b"old a").unwrap();
+            fs::write(root.join(name).join("settings.png"), b"old settings").unwrap();
+            fs::write(root.join(format!("{name}.json")), b"old report").unwrap();
+        }
+        let report = format!("{name}.json");
+        let mut args = vec![
+            "batch",
+            "-i",
+            "in",
+            "-r",
+            "in/settings.png",
+            "-o",
+            name,
+            "--format",
+            "png",
+            "--audit-report",
+            &report,
+            "--include-delivery",
+        ];
+        if name == "overwrite" {
+            args.extend(["--contact-sheet", "overwrite-sheet.png"]);
+            fs::write(root.join("overwrite-sheet.png"), b"old sheet").unwrap();
+        }
+        args.extend(flags);
+        scanned_recipe_rejected(
+            root,
+            &args,
+            &scanned,
+            Some("in/settings.png").filter(|g| *g != scanned),
+        );
+        if !matches!(name, "overwrite" | "kept") {
+            assert!(!root.join(name).exists(), "{name}");
+            assert!(!root.join(&report).exists(), "{name}");
+        }
+    }
+    // In place, including with --overwrite.
+    for flags in [&[][..], &["--overwrite"][..]] {
+        let mut args = vec![
+            "batch",
+            "-i",
+            "in",
+            "-o",
+            "in",
+            "-r",
+            "in/settings.png",
+            "--format",
+            "png",
+        ];
+        args.extend(flags);
+        if flags.is_empty() {
+            // The existing in-place guard still comes first.
+            let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+                .current_dir(root)
+                .args(&args)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&result.stderr).contains("matches input directory"));
+            continue;
+        }
+        scanned_recipe_rejected(
+            root,
+            &args,
+            &scanned,
+            Some("in/settings.png").filter(|g| *g != scanned),
+        );
+    }
+
+    // Follow the advice in an independent copy.
+    let originals = snapshot(&root.join("in"));
+    fs::create_dir(root.join("album")).unwrap();
+    fs::copy(root.join("in/a.jpg"), root.join("album/a.jpg")).unwrap();
+    fs::copy(root.join("in/settings.png"), root.join("settings.json")).unwrap();
+    succeed(
+        root,
+        "batch -i album -r settings.json -o fixed --format png --audit-report final.json --include-delivery",
+    );
+    succeed(
+        root,
+        "verify-delivery --root fixed --report final.json --reject-extra",
+    );
+    let written: Vec<_> = WalkDir::new(root.join("fixed"))
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|e| e.file_type().is_file())
+        .map(|e| e.file_name().to_owned())
+        .collect();
+    assert_eq!(written, ["a.png"]);
+    succeed(
+        root,
+        "batch -i album -o ref --format png --preset clean-product",
+    );
+    assert_eq!(
+        fs::read(root.join("fixed/a.png")).unwrap(),
+        fs::read(root.join("ref/a.png")).unwrap()
+    );
+    assert_eq!(snapshot(&root.join("in")), originals);
+    no_staging(root);
+}
+
+#[test]
+fn recipes_outside_the_scan_keep_working() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir_all(root.join("in/sub")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    // A .json recipe inside the input directory is not an image, so it is
+    // never scanned.
+    fs::write(root.join("in/settings.json"), recipe_bytes()).unwrap();
+    succeed(
+        root,
+        "batch -i in -r in/settings.json -o json-in --format png",
+    );
+    // A recipe named like an image in a subdirectory that a non-recursive
+    // scan never visits.
+    fs::write(root.join("in/sub/settings.png"), recipe_bytes()).unwrap();
+    succeed(
+        root,
+        "batch -i in -r in/sub/settings.png -o flat --format png",
+    );
+    assert!(!root.join("flat/sub").exists());
+    // The same recipe is scanned with --recursive.
+    scanned_recipe_rejected(
+        root,
+        &[
+            "batch",
+            "-i",
+            "in",
+            "-r",
+            "in/sub/settings.png",
+            "-o",
+            "deep",
+            "--recursive",
+            "--format",
+            "png",
+        ],
+        &native(&["in", "sub", "settings.png"]),
+        Some("in/sub/settings.png").filter(|g| *g != native(&["in", "sub", "settings.png"])),
+    );
+    // An ordinary broken image is still reported per file, not as a recipe.
+    fs::remove_file(root.join("in/sub/settings.png")).unwrap();
+    fs::write(root.join("in/b.png"), b"not an image").unwrap();
+    let result = run(
+        root,
+        "batch -i in -r in/settings.json -o broken --format png",
+    );
+    assert_eq!(result.status.code(), Some(1));
+    let error = String::from_utf8_lossy(&result.stderr);
+    assert!(!error.contains("input scan includes the recipe"), "{error}");
+    assert!(root.join("broken/a.png").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn scanned_recipe_identity_follows_links_not_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("in/settings.png"), recipe_bytes()).unwrap();
+    // A hard link outside the scan is still the scanned file.
+    fs::hard_link(root.join("in/settings.png"), root.join("hard.json")).unwrap();
+    scanned_recipe_rejected(
+        root,
+        &[
+            "batch",
+            "-i",
+            "in",
+            "-r",
+            "hard.json",
+            "-o",
+            "out",
+            "--format",
+            "png",
+        ],
+        "in/settings.png",
+        Some("hard.json"),
+    );
+    // So is a symbolic link to it.
+    std::os::unix::fs::symlink("in/settings.png", root.join("soft.json")).unwrap();
+    scanned_recipe_rejected(
+        root,
+        &[
+            "batch",
+            "-i",
+            "in",
+            "-r",
+            "soft.json",
+            "-o",
+            "out",
+            "--format",
+            "png",
+        ],
+        "in/settings.png",
+        Some("soft.json"),
+    );
+    // An independent copy with the same bytes is a different file.
+    fs::copy(root.join("in/settings.png"), root.join("copy.json")).unwrap();
+    fs::remove_file(root.join("in/settings.png")).unwrap();
+    fs::remove_file(root.join("hard.json")).unwrap();
+    fs::remove_file(root.join("soft.json")).unwrap();
+    succeed(root, "batch -i in -r copy.json -o out --format png");
+}
+
+// On a case-sensitive volume `Album` and `album` are different directories.
+// A recipe in `album` is outside a scan of `Album`, even though the names fold
+// together, so it must not be rejected. Set PIXELPATCH_CASE_SENSITIVE_DIR to
+// run this on such a volume; it returns early where the volume folds case.
+#[test]
+fn a_case_variant_on_a_case_sensitive_volume_is_not_the_recipe() {
+    let base = std::env::var_os("PIXELPATCH_CASE_SENSITIVE_DIR").map(PathBuf::from);
+    let tmp = match &base {
+        Some(dir) => tempfile::tempdir_in(dir).unwrap(),
+        None => tempfile::tempdir().unwrap(),
+    };
+    let root = tmp.path();
+    fs::create_dir(root.join("Album")).unwrap();
+    if fs::create_dir(root.join("album")).is_err() {
+        assert!(base.is_none(), "PIXELPATCH_CASE_SENSITIVE_DIR folds case");
+        return;
+    }
+    fs::write(root.join("Album/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::write(root.join("Album/settings.png"), image_bytes("settings.png")).unwrap();
+    fs::write(root.join("album/settings.png"), recipe_bytes()).unwrap();
+    let originals = snapshot(root);
+    let out = succeed(
+        root,
+        "batch -i Album -r album/settings.png -o out --format png",
+    );
+    assert!(out.contains("2 written"), "{out}");
+    assert!(root.join("out/settings.png").is_file());
+    assert!(root.join("out/a.png").is_file());
+    // The real scanned file is still rejected when it is the recipe.
+    fs::write(root.join("Album/settings.png"), recipe_bytes()).unwrap();
+    scanned_recipe_rejected(
+        root,
+        &[
+            "batch",
+            "-i",
+            "Album",
+            "-r",
+            "Album/settings.png",
+            "-o",
+            "out2",
+            "--format",
+            "png",
+        ],
+        &native(&["Album", "settings.png"]),
+        None,
+    );
+    for (path, entry) in originals {
+        if path.starts_with("album") {
+            assert_eq!(snapshot(root).get(&path), Some(&entry), "{path:?}");
         }
     }
 }

@@ -228,9 +228,12 @@ impl OutputPlan {
         let resolved = fs::canonicalize(path)
             .map_err(|e| PixelPatchError::path_io("resolve input", path, e))?;
         let key = key(&resolved);
-        // Batch registers every scanned image before the recipe, so an
-        // existing entry means the scan listed the recipe as an image.
-        if let Some(scanned) = self.inputs.get(&key) {
+        // Batch registers every scanned image before the recipe, so a known
+        // file identity means the scan listed this very file, possibly under
+        // a hard link or through a linked -r path. Compare identities, not
+        // folded names: a case variant on a case-sensitive volume is a
+        // different file and is not the recipe.
+        if let Some(scanned) = self.existing.get(&file_id(path)?) {
             self.scanned_recipe = Some((scanned.clone(), path.to_owned()));
         }
         self.input(path)?;
@@ -255,6 +258,16 @@ impl OutputPlan {
             )?;
         }
         Ok(())
+    }
+
+    /// Reject a batch whose image scan also lists the recipe it reads. Runs
+    /// after image reservations, so a combined collision keeps its wording,
+    /// and before any output, staging directory or report exists.
+    pub(crate) fn check_scanned_recipe(&self) -> Result<()> {
+        match &self.scanned_recipe {
+            Some((scanned, recipe)) => Err(scanned_recipe_only(scanned, recipe)),
+            None => Ok(()),
+        }
     }
 
     // Word an image collision from the whole scan. When the scan also listed
@@ -679,6 +692,23 @@ fn scanned_recipe_collision(
     message.push_str(
         " Then retry with a new empty output directory. \
          Changing only -o or only splitting directories keeps the recipe in the scan",
+    );
+    PixelPatchError::BatchConflict(message)
+}
+
+fn scanned_recipe_only(scanned: &Path, recipe: &Path) -> PixelPatchError {
+    let mut message = format!(
+        "the input scan includes the recipe `{}`",
+        diagnostic_path(scanned)
+    );
+    if diagnostic_path(scanned) != diagnostic_path(recipe) {
+        write!(message, " (given as -r `{}`)", diagnostic_path(recipe)).unwrap();
+    }
+    message.push_str(
+        ", so the batch would also process it as an image. Nothing was written. \
+         In an independent copy, move the recipe outside the scanned input directory \
+         with a .json name, update -r to that path, and retry with a new empty output \
+         directory. Changing only -o keeps the recipe in the scan",
     );
     PixelPatchError::BatchConflict(message)
 }

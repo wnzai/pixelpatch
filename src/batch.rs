@@ -462,6 +462,7 @@ pub fn run_batch_observing_errors(
         },
         options.overwrite,
     )?;
+    plan.check_scanned_recipe()?;
     if verify {
         plan.verified_auxiliaries(options.contact_sheet.as_deref(), report_path)?;
     } else {

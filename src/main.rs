@@ -1153,8 +1153,70 @@ fn kept_outputs_note(summary: &BatchSummary, report: bool, sheet: bool) -> Optio
     ))
 }
 
+fn preflight_report_path(
+    report: Option<&Path>,
+    label: &str,
+    inputs: &[PathBuf],
+    recipe: Option<&Path>,
+    output_dir: Option<&Path>,
+    contact_sheet: Option<&Path>,
+    overwrite: bool,
+) -> anyhow::Result<()> {
+    let Some(report) = report else { return Ok(()) };
+    if output_dir.is_some_and(|dir| report.starts_with(dir)) {
+        return Ok(());
+    }
+    if contact_sheet.is_some_and(|sheet| sheet == report) {
+        return Ok(());
+    }
+    if contact_sheet.is_some_and(Path::exists) {
+        return Ok(());
+    }
+    for ancestor in report.ancestors().skip(1) {
+        let Ok(meta) = std::fs::symlink_metadata(ancestor) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || meta.permissions().readonly() {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o222 == 0 {
+                return Ok(());
+            }
+        }
+    }
+    let mut plan = OutputPlan::default();
+    for input in inputs {
+        plan.input(input)?;
+    }
+    if let Some(recipe) = recipe {
+        plan.input(recipe)?;
+    }
+    if let Some(sheet) = contact_sheet {
+        plan.output(sheet, "contact sheet", overwrite)?;
+    }
+    let _ = plan.report_output(report, label, overwrite)?;
+    Ok(())
+}
+
 async fn cmd_batch(args: BatchArgs) -> anyhow::Result<()> {
     validate_quality(args.quality)?;
+    if args.input_dir.is_dir() {
+        let files = scan_images(&args.input_dir, args.recursive)?;
+        if !files.is_empty() {
+            preflight_report_path(
+                args.audit.audit_report.as_deref(),
+                "--audit-report",
+                &files,
+                args.flags.recipe.as_deref(),
+                Some(&args.output_dir),
+                args.contact_sheet.as_deref(),
+                args.overwrite,
+            )?;
+        }
+    }
     let resolved = resolve_recipe_with_hints(&args.flags).await?;
     if resolved.unsupported_only && args.target_kb.is_none() {
         bail!(
@@ -1563,6 +1625,15 @@ async fn cmd_export_pack(args: ExportPackArgs) -> anyhow::Result<()> {
             display_path(&args.output_dir)
         );
     }
+    preflight_report_path(
+        args.audit.audit_report.as_deref(),
+        "--audit-report",
+        std::slice::from_ref(&args.input),
+        args.flags.recipe.as_deref(),
+        Some(&args.output_dir),
+        args.contact_sheet.as_deref(),
+        args.overwrite,
+    )?;
     let template = find_export_template(&args.template).with_context(|| {
         format!(
             "unknown export template `{}`; run `pixelpatch templates` to list available templates",
@@ -1709,6 +1780,25 @@ fn cmd_audit(args: AuditArgs) -> anyhow::Result<()> {
         .as_deref()
         .map(FailOnThreshold::parse)
         .transpose()?;
+
+    if args.input.exists() {
+        let files = if args.input.is_dir() {
+            scan_images(&args.input, args.recursive)?
+        } else {
+            vec![args.input.clone()]
+        };
+        if !files.is_empty() {
+            preflight_report_path(
+                args.report.as_deref(),
+                "--report",
+                &files,
+                None,
+                None,
+                None,
+                args.overwrite,
+            )?;
+        }
+    }
 
     let summary = audit_path_with_report(
         &args.input,

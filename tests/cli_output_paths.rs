@@ -1240,6 +1240,73 @@ fn explicit_overwrite_and_resume_keep_their_intended_scope() {
 }
 
 #[test]
+fn report_outputs_reject_image_paths_before_audit_batch_or_pack_work() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let jpeg = root.join("old-report.jpg");
+    let png = root.join("old-report.PNG");
+    fs::write(&jpeg, image_bytes("old-report.jpg")).unwrap();
+    fs::write(&png, image_bytes("old-report.png")).unwrap();
+    let jpeg_bytes = fs::read(&jpeg).unwrap();
+    let png_bytes = fs::read(&png).unwrap();
+
+    reject(
+        root,
+        "audit -i src --report old-report.jpg --overwrite",
+        &["old-report.jpg", "unused .json"],
+    );
+    assert_eq!(fs::read(&jpeg).unwrap(), jpeg_bytes);
+    reject(
+        root,
+        "batch -i src -o fresh-out --audit-report old-report.PNG --overwrite",
+        &["old-report.PNG", "unused .json"],
+    );
+    assert_eq!(fs::read(&png).unwrap(), png_bytes);
+    reject(
+        root,
+        "export-pack -i src/a.png -o fresh-pack --audit-report missing/report.JPEG --overwrite",
+        &["missing/report.JPEG", "unused .json"],
+    );
+    assert!(!root.join("fresh-out").exists());
+    assert!(!root.join("fresh-pack").exists());
+    assert!(!root.join("missing").exists());
+
+    let first = succeed(
+        root,
+        "batch -i src -o delivered --audit-report delivered.json --contact-sheet delivered.png --overwrite --json",
+    );
+    let first_json: serde_json::Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(first_json["succeeded"], 2);
+    assert!(root.join("delivered.json").is_file());
+    assert!(root.join("delivered.png").is_file());
+    let verified = succeed(
+        root,
+        "batch -i src -o delivered --verify-existing --audit-report verified.json --contact-sheet verified.png --json",
+    );
+    let verified_json: serde_json::Value = serde_json::from_str(&verified).unwrap();
+    assert_eq!(verified_json["verified_existing"], 2);
+    assert!(root.join("verified.json").is_file());
+    assert!(root.join("verified.png").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn report_image_extension_error_escapes_special_path_on_one_line() {
+    let tmp = fixture();
+    let root = tmp.path();
+    let special = "report\n[FAIL] old.jpg";
+    let result = Command::new(env!("CARGO_BIN_EXE_pixelpatch"))
+        .current_dir(root)
+        .args(["audit", "-i", "src", "--report", special, "--overwrite"])
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(stderr.contains(r"report\n[FAIL] old.jpg"), "{stderr:?}");
+}
+
+#[test]
 fn recipe_outputs_reject_image_paths_before_any_work_and_accept_recipe_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();

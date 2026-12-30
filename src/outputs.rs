@@ -53,6 +53,26 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     }
 }
 
+fn parent_blocks_write(path: &Path) -> bool {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let Ok(meta) = fs::symlink_metadata(parent) else {
+        return false;
+    };
+    if meta.permissions().readonly() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return meta.permissions().mode() & 0o222 == 0;
+    }
+    #[cfg(not(unix))]
+    false
+}
+
 /// Resolve symlinks before applying '..'. Keep track of every directory
 /// creation a spelling such as 'new/../out' would require.
 pub(crate) fn resolve_dir(path: &Path) -> Result<PathBuf> {
@@ -198,6 +218,7 @@ enum Destination<'a> {
     },
     Output,
     Recipe,
+    Report,
     BatchAuxiliary,
 }
 
@@ -377,6 +398,10 @@ impl OutputPlan {
         Ok(())
     }
 
+    pub fn report_output(&mut self, path: &Path, label: &str, overwrite: bool) -> Result<bool> {
+        self.reserve(path, label, overwrite, Destination::Report)
+    }
+
     pub(crate) fn batch_auxiliaries(
         &mut self,
         sheet: Option<&Path>,
@@ -456,9 +481,10 @@ impl OutputPlan {
     ) -> Result<bool> {
         let (input, resume, job) = match kind {
             Destination::Image { input, resume, job } => (Some(input), resume, job),
-            Destination::Output | Destination::Recipe | Destination::BatchAuxiliary => {
-                (None, false, None)
-            }
+            Destination::Output
+            | Destination::Recipe
+            | Destination::Report
+            | Destination::BatchAuxiliary => (None, false, None),
         };
         let name = path.file_name().ok_or_else(|| invalid_name(path))?;
         if !path
@@ -601,7 +627,8 @@ impl OutputPlan {
             {
                 return Err(conflict(path, other));
             }
-            if matches!(kind, Destination::Recipe)
+            if matches!(kind, Destination::Recipe | Destination::Report)
+                && !parent_blocks_write(path)
                 && (crate::batch::is_supported_image(path)
                     || crate::ops::unsupported_camera_extension(path).is_some())
             {
@@ -610,7 +637,10 @@ impl OutputPlan {
                     diagnostic_path(path)
                 )));
             }
-            if !overwrite && !resume && !matches!(kind, Destination::BatchAuxiliary) {
+            if !overwrite
+                && !resume
+                && !matches!(kind, Destination::BatchAuxiliary | Destination::Report)
+            {
                 return Err(PixelPatchError::BatchConflict(format!(
                     "{label} already exists: `{}`; choose a new output path. Only after confirming intentional replacement, pass --overwrite to replace the existing file",
                     diagnostic_path(path)
@@ -618,8 +648,9 @@ impl OutputPlan {
             }
             self.existing.insert(id, path.to_owned());
         }
-        if matches!(kind, Destination::Recipe)
+        if matches!(kind, Destination::Recipe | Destination::Report)
             && meta.is_none()
+            && !parent_blocks_write(path)
             && (crate::batch::is_supported_image(path)
                 || crate::ops::unsupported_camera_extension(path).is_some())
         {

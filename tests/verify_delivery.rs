@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::pipe;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use pixelpatch::fixture::generate_sample_png_bytes;
 use serde_json::{Value, json};
@@ -1538,6 +1539,66 @@ fn strict_many_unlisted_files_are_complete_sorted_and_repeatable() {
             .count(),
         1026
     );
+}
+
+#[test]
+fn verification_json_handles_closed_stdout_and_stderr() {
+    let dir = single_photo_album("", "photo");
+    let root = dir.path();
+    fs::write(root.join("invalid.json"), b"{").unwrap();
+
+    for (report, normal_status, failure_status) in [
+        ("audit.json", 0, 1),
+        ("audit.json", 1, 1),
+        ("invalid.json", 2, 2),
+    ] {
+        if normal_status == 1 {
+            fs::write(root.join("received/extra.txt"), []).unwrap();
+        }
+        let args = [
+            "verify-delivery",
+            "--report",
+            report,
+            "--root",
+            "received",
+            "--reject-extra",
+            "--json",
+        ];
+        let expected = cli(root, &args, normal_status);
+        if normal_status == 2 {
+            let diagnostic: Value = serde_json::from_slice(&expected.stdout).unwrap();
+            assert_eq!(diagnostic["all_matched"], false);
+            assert!(diagnostic["error"].is_string());
+            assert_eq!(expected.stdout, format!("{diagnostic}\n").as_bytes());
+            assert!(expected.stderr.is_empty());
+        }
+
+        for close_stderr in [false, true] {
+            let (reader, writer) = pipe().unwrap();
+            drop(reader);
+            let mut command = Command::new(env!("CARGO_BIN_EXE_pixelpatch"));
+            command
+                .current_dir(root)
+                .args(args)
+                .stdout(Stdio::from(writer));
+            if close_stderr {
+                let (reader, writer) = pipe().unwrap();
+                drop(reader);
+                command.stderr(Stdio::from(writer));
+            }
+            let failed = command.output().unwrap();
+            assert_eq!(failed.status.code(), Some(failure_status), "{failed:?}");
+            if !close_stderr {
+                let stderr = String::from_utf8(failed.stderr).unwrap();
+                assert!(
+                    stderr.starts_with("error: writing verification JSON: "),
+                    "{stderr}"
+                );
+            }
+        }
+
+        assert_eq!(cli(root, &args, normal_status).stdout, expected.stdout);
+    }
 }
 
 fn entry_diagnostic(dir: &Path, report: &str, root: &str, expected: &str, cause: &str) {

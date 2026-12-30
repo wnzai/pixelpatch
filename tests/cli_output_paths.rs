@@ -4524,3 +4524,144 @@ fn ordinary_attachment_names_print_unchanged() {
         );
     }
 }
+
+// I/O failures on report and sheet paths keep the path on one line, keep
+// the OS cause, and tell a real newline from a literal `\n`. Covers a
+// read-only parent, a parent whose own name has a newline, and a file size
+// limit. Nothing is left behind.
+#[cfg(unix)]
+#[test]
+fn report_and_sheet_io_failures_name_the_path_on_one_line() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    fs::create_dir(root.join("in")).unwrap();
+    fs::write(root.join("in/a.jpg"), image_bytes("a.jpg")).unwrap();
+    fs::create_dir(root.join("locked")).unwrap();
+    fs::create_dir(root.join("dir\n[PASS] p")).unwrap();
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o500)).unwrap();
+    // Root ignores directory permissions; nothing to check then.
+    if fs::write(root.join("locked/probe"), b"").is_ok() {
+        fs::remove_file(root.join("locked/probe")).unwrap();
+        fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+        return;
+    }
+    let run_with = |args: &[&str], limit: Option<u32>| {
+        let mut command = match limit {
+            Some(blocks) => {
+                let mut c = Command::new("sh");
+                c.arg("-c")
+                    .arg(format!(
+                        "trap '' XFSZ; ulimit -f {blocks}; exec \"$0\" \"$@\""
+                    ))
+                    .arg(env!("CARGO_BIN_EXE_pixelpatch"));
+                c
+            }
+            None => Command::new(env!("CARGO_BIN_EXE_pixelpatch")),
+        };
+        command.current_dir(root).args(args).output().unwrap()
+    };
+    let check = |args: &[&str], limit: Option<u32>, expected: &str, cause: &str| {
+        let before = snapshot(root);
+        let result = run_with(args, limit);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        let last = stderr.lines().last().unwrap_or_default();
+        assert!(last.starts_with("error: "), "{stderr:?}");
+        assert!(last.contains(expected), "{expected}\n{stderr:?}");
+        assert!(last.contains(cause), "{cause}\n{stderr:?}");
+        assert!(!last.contains(r"\\\\"), "{stderr:?}");
+        assert!(
+            !stderr.lines().any(|l| l.starts_with("[PASS]")),
+            "{stderr:?}"
+        );
+        let after = snapshot(root);
+        assert_eq!(after, before, "{args:?}");
+        for dir in ["locked", "dir\n[PASS] p"] {
+            assert!(
+                fs::read_dir(root.join(dir)).unwrap().next().is_none(),
+                "{dir:?} {args:?}"
+            );
+        }
+        assert!(!root.join("out").exists());
+        last.to_owned()
+    };
+    let denied = "Permission denied";
+    let pairs = [
+        (
+            "locked/report\n[PASS] x.json",
+            r"locked/report\n[PASS] x.json",
+        ),
+        (
+            r"locked/report\n[PASS] x.json",
+            r"locked/report\\n[PASS] x.json",
+        ),
+    ];
+    for (name, shown) in pairs {
+        let audit = check(
+            &["audit", "-i", "in", "--report", name],
+            None,
+            &format!("failed to write JSON report to {shown}: "),
+            denied,
+        );
+        let report = check(
+            &["batch", "-i", "in", "-o", "out", "--audit-report", name],
+            None,
+            &format!("failed to stage `{shown}`: "),
+            denied,
+        );
+        let sheet_name = name.replace(".json", ".png");
+        let sheet_shown = shown.replace(".json", ".png");
+        check(
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "out",
+                "--contact-sheet",
+                &sheet_name,
+            ],
+            None,
+            &format!("failed to stage `{sheet_shown}`: "),
+            denied,
+        );
+        assert!(!audit.is_empty() && !report.is_empty());
+    }
+    // The real and literal spellings give different messages.
+    let a = run_with(&["audit", "-i", "in", "--report", pairs[0].0], None);
+    let b = run_with(&["audit", "-i", "in", "--report", pairs[1].0], None);
+    assert_ne!(a.stderr, b.stderr);
+
+    // A parent directory whose own name has a newline, with a file size limit.
+    let parent_shown = r"dir\n[PASS] p";
+    check(
+        &["audit", "-i", "in", "--report", "dir\n[PASS] p/r.json"],
+        Some(0),
+        &format!("failed to write JSON report to {parent_shown}/r.json: "),
+        "File too large",
+    );
+    check(
+        &[
+            "batch",
+            "-i",
+            "in",
+            "-o",
+            "new",
+            "--contact-sheet",
+            "dir\n[PASS] p/s.png",
+        ],
+        Some(4),
+        &format!("failed to write `{parent_shown}/s.png`: "),
+        "File too large",
+    );
+    assert!(!root.join("new").exists() || fs::read_dir(root.join("new")).unwrap().next().is_none());
+
+    // Recovery: a writable path succeeds and prints normally.
+    fs::set_permissions(root.join("locked"), fs::Permissions::from_mode(0o700)).unwrap();
+    let stdout = succeed(root, "audit -i in --report locked/ok.json");
+    assert!(
+        stdout.contains("  Audit report : locked/ok.json\n"),
+        "{stdout}"
+    );
+}

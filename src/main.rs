@@ -26,7 +26,7 @@ use pixelpatch::ops::{
     EncodeOptions, OutputFormat, decode_image, decode_rgba, is_animated_image, process_bytes,
     render_file_with_step,
 };
-use pixelpatch::outputs::{OutputPlan, SourceGuard, display_message, display_text};
+use pixelpatch::outputs::{OutputPlan, SourceGuard, display_message, display_path, display_text};
 use pixelpatch::recipe::{Operation, Recipe, ResizeFit, builtin_presets, find_preset};
 
 #[derive(Parser, Debug)]
@@ -1869,17 +1869,17 @@ fn write_json_file<T: serde::Serialize>(path: &std::path::Path, value: &T) -> an
     if path.is_dir() {
         bail!(
             "JSON report path is a directory, not a file: {}",
-            path.display()
+            display_path(path)
         );
     }
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
     }
     pixelpatch::fsutil::write_atomic(path, serde_json::to_string_pretty(value)?)
-        .with_context(|| format!("failed to write JSON report to {}", path.display()))?;
+        .with_context(|| format!("failed to write JSON report to {}", display_path(path)))?;
     Ok(())
 }
 

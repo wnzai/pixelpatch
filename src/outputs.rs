@@ -653,6 +653,11 @@ fn push_char(escaped: &mut String, ch: char) {
     }
 }
 
+/// Escape a path for a one-line diagnostic with the `diagnostic_path` rules.
+pub fn display_path(path: &Path) -> String {
+    diagnostic_path(path)
+}
+
 /// Escape a path that was already rendered with `Path::display`, with the
 /// `diagnostic_path` rules, so a terminal listing keeps one item per line and
 /// tabs, newlines and literal backslashes stay distinct. Only for display:

@@ -2060,11 +2060,14 @@ async fn cmd_suggest(args: SuggestArgs) -> anyhow::Result<()> {
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
-                .with_context(|| format!("failed to create directory {}", parent.display()))?;
+                .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
         }
         pixelpatch::fsutil::write_atomic(out_path, suggestion.recipe.to_json_pretty()?)
             .with_context(|| {
-                format!("failed to write suggested recipe to {}", out_path.display())
+                format!(
+                    "failed to write suggested recipe to {}",
+                    display_path(out_path)
+                )
             })?;
     }
 
@@ -2120,26 +2123,26 @@ fn cmd_presets(json: bool) -> anyhow::Result<()> {
 
 fn cmd_inspect(input: PathBuf, json: bool) -> anyhow::Result<()> {
     if !input.exists() {
-        bail!("input file does not exist: {}", input.display());
+        bail!("input file does not exist: {}", display_path(&input));
     }
     if input.is_dir() {
         bail!(
             "input path is a directory, not an image file: {} (use `pixelpatch audit` for folders)",
-            input.display()
+            display_path(&input)
         );
     }
     pixelpatch::outputs::check_image_path(&input)?;
-    let bytes =
-        std::fs::read(&input).with_context(|| format!("failed to read {}", input.display()))?;
+    let bytes = std::fs::read(&input)
+        .with_context(|| format!("failed to read {}", display_path(&input)))?;
     check_input_extension(&input)?;
     let (img, fmt) = decode_rgba(&bytes)
-        .with_context(|| format!("failed to decode image {}", input.display()))?;
+        .with_context(|| format!("failed to decode image {}", display_path(&input)))?;
     let animated = is_animated_image(&bytes, fmt);
     let stats = compute_image_stats(&img, bytes.len());
     if json {
         println!("{}", serde_json::to_string_pretty(&stats)?);
     } else {
-        println!("File       : {}", input.display());
+        println!("File       : {}", display_path(&input));
         println!(
             "Format     : {}",
             fmt.map(|f| format!("{f:?}"))
@@ -2167,16 +2170,16 @@ fn cmd_sample(output: PathBuf, width: u32, height: u32, overwrite: bool) -> anyh
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)
-            .with_context(|| format!("failed to create directory {}", parent.display()))?;
+            .with_context(|| format!("failed to create directory {}", display_path(parent)))?;
     }
     pixelpatch::fsutil::write_atomic(&output, &bytes)
-        .with_context(|| format!("failed to write sample PNG to {}", output.display()))?;
+        .with_context(|| format!("failed to write sample PNG to {}", display_path(&output)))?;
     println!(
         "Generated deterministic sample PNG ({}x{}, {} bytes) at {}",
         width,
         height,
         bytes.len(),
-        output.display()
+        display_path(&output)
     );
     Ok(())
 }

@@ -962,8 +962,17 @@ async fn cmd_apply(args: ApplyArgs) -> anyhow::Result<()> {
             {
                 eprintln!("{hint}");
             }
-            anyhow::Error::new(other)
-                .context(format!("failed to process {}", display_path(&args.input)))
+            // The library message may repeat the raw paths, for example in
+            // an extension mismatch. Escape them here, on the terminal path.
+            let (input, output) = (
+                args.input.display().to_string(),
+                args.output.display().to_string(),
+            );
+            anyhow::anyhow!(
+                "failed to process {}: {}",
+                display_path(&args.input),
+                display_message(&other.to_string(), &[&input, &output])
+            )
         }
     })?;
 

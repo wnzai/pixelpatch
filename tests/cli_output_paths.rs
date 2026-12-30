@@ -5097,3 +5097,115 @@ fn ordinary_input_extension_and_recipe_errors_are_unchanged() {
         assert!(stderr.contains(&expected), "{expected}\n{stderr}");
     }
 }
+
+// JSON items, audit findings and saved reports keep raw paths exactly as on
+// main. Only the terminal listing escapes them, so one item stays one line
+// and a real newline differs from a literal `\n`. Existing outputs and
+// sources are never changed by the failed runs.
+#[cfg(unix)]
+#[test]
+fn machine_readable_errors_keep_raw_paths_while_terminal_lines_escape_them() {
+    for (name, shown) in [
+        ("甲\n乙.jpg", r"甲\n乙.jpg"),
+        (r"甲\n乙.jpg", r"甲\\n乙.jpg"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("in")).unwrap();
+        fs::create_dir_all(root.join("out")).unwrap();
+        let photo = image_bytes("a.jpg");
+        fs::write(root.join("in").join(name), &photo).unwrap();
+        fs::write(root.join("out").join(name), b"broken").unwrap();
+        let input = format!("in/{name}");
+        let output = format!("out/{name}");
+
+        // Kept output that cannot be decoded.
+        let result = exec_in(
+            root,
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "out",
+                "--json",
+                "--audit-report",
+                "r.json",
+            ],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let expected = format!("audit error: cannot decode existing output `{output}`: ");
+        let finding = json["audit"]["items"][0]["findings"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert!(finding.starts_with(&expected), "{finding:?}");
+        let report: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("r.json")).unwrap()).unwrap();
+        let saved = report["items"][0]["findings"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert_eq!(saved, finding);
+        assert_eq!(fs::read(root.join("out").join(name)).unwrap(), b"broken");
+
+        // --verify-existing mismatch: items.error and the finding stay raw.
+        let result = exec_in(
+            root,
+            &[
+                "batch",
+                "-i",
+                "in",
+                "-o",
+                "out",
+                "--json",
+                "--verify-existing",
+                "--audit-report",
+                "v.json",
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1));
+        let json: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        let expected = format!("Cannot verify existing output `{output}` against `{input}`: ");
+        let error = json["items"][0]["error"].as_str().unwrap();
+        assert!(error.starts_with(&expected), "{error:?}");
+        let finding = json["audit"]["items"][0]["findings"][0]["message"]
+            .as_str()
+            .unwrap();
+        assert!(finding.starts_with(&expected), "{finding:?}");
+        assert!(!root.join("v.json").exists());
+
+        // The terminal shows each item on one line with the escaped name.
+        let result = exec_in(
+            root,
+            &["batch", "-i", "in", "-o", "out", "--verify-existing"],
+        );
+        assert_eq!(result.status.code(), Some(1));
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        let line = stderr.lines().find(|l| l.starts_with("  [FAIL] ")).unwrap();
+        assert!(
+            line.contains(&format!(
+                "  [FAIL] in/{shown} -> Cannot verify existing output `out/{shown}` against `in/{shown}`: "
+            )),
+            "{stderr}"
+        );
+        let result = exec_in(root, &["batch", "-i", "in", "-o", "out"]);
+        let stdout = String::from_utf8(result.stdout).unwrap();
+        assert!(
+            stdout.contains(&format!("cannot decode existing output `out/{shown}`: ")),
+            "{stdout}"
+        );
+        assert!(
+            !stdout
+                .lines()
+                .chain(stderr.lines())
+                .any(|l| l.starts_with("乙")),
+            "{stdout}{stderr}"
+        );
+        assert_eq!(fs::read(root.join("out").join(name)).unwrap(), b"broken");
+        assert_eq!(fs::read(root.join("in").join(name)).unwrap(), photo);
+
+        // Recovery: a new output directory writes the image.
+        let result = exec_in(root, &["batch", "-i", "in", "-o", "fresh"]);
+        assert_eq!(result.status.code(), Some(0));
+        assert!(root.join("fresh").join(name).is_file());
+    }
+}

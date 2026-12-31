@@ -1541,6 +1541,82 @@ fn strict_many_unlisted_files_are_complete_sorted_and_repeatable() {
     );
 }
 
+fn closed_pipe() -> Stdio {
+    let (reader, writer) = pipe().unwrap();
+    drop(reader);
+    Stdio::from(writer)
+}
+
+#[test]
+fn verification_human_handles_closed_stdout_and_stderr() {
+    let dir = single_photo_album("", "photo");
+    let root = dir.path();
+    fs::write(root.join("invalid.json"), b"{").unwrap();
+    let mut failures = Vec::new();
+
+    for (report, normal_status) in [("audit.json", 0), ("audit.json", 1), ("invalid.json", 2)] {
+        if normal_status == 1 {
+            fs::remove_file(listed(root, "photo.jpg")).unwrap();
+            fs::write(root.join("received/extra.txt"), []).unwrap();
+        }
+        let before = inventory(root);
+        for mode in [
+            &[][..],
+            &["--reject-extra"],
+            &["--issues-only"],
+            &["--reject-extra", "--issues-only"],
+        ] {
+            let mut args = vec!["verify-delivery", "--report", report, "--root", "received"];
+            args.extend_from_slice(mode);
+            let normal = cli(root, &args, normal_status);
+            assert_eq!(normal.stdout.is_empty(), normal_status == 2);
+            assert_eq!(normal.stderr.is_empty(), normal_status != 2);
+            for (close_stdout, close_stderr) in [(true, false), (false, true), (true, true)] {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_pixelpatch"));
+                command.current_dir(root).args(&args);
+                if close_stdout {
+                    command.stdout(closed_pipe());
+                }
+                if close_stderr {
+                    command.stderr(closed_pipe());
+                }
+                let output = command.output().unwrap();
+                let expected = if close_stdout {
+                    normal_status.max(1)
+                } else {
+                    normal_status
+                };
+                let expected_stdout = if close_stdout {
+                    &[][..]
+                } else {
+                    normal.stdout.as_slice()
+                };
+                let stderr_ok = if close_stderr {
+                    output.stderr.is_empty()
+                } else if close_stdout && normal_status != 2 {
+                    output
+                        .stderr
+                        .starts_with(b"error: writing verification output: ")
+                } else {
+                    output.stderr == normal.stderr
+                };
+                if output.status.code() != Some(expected)
+                    || output.stdout != expected_stdout
+                    || !stderr_ok
+                {
+                    failures.push(format!(
+                        "{mode:?}, normal {normal_status}, closed stdout={close_stdout} stderr={close_stderr}: expected {expected}, got {:?}, stderr={:?}",
+                        output.status.code(),
+                        String::from_utf8_lossy(&output.stderr),
+                    ));
+                }
+            }
+        }
+        assert_eq!(inventory(root), before);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn verification_json_handles_closed_stdout_and_stderr() {
     let dir = single_photo_album("", "photo");

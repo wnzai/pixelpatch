@@ -2,6 +2,7 @@
 //! or the basename of a listed file to decide whether an entry belongs here.
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::io::{self, Write};
 
 use serde::{Serialize, Serializer};
 
@@ -65,41 +66,55 @@ impl Check {
         });
     }
 
-    pub(super) fn print_summary(&self, passed: bool, unconfirmed: usize) {
+    pub(super) fn write_summary(
+        &self,
+        output: &mut impl Write,
+        passed: bool,
+        unconfirmed: usize,
+    ) -> io::Result<()> {
         let outcome = if passed { "passed" } else { "failed" };
-        println!(
+        writeln!(
+            output,
             "Verification {outcome}. Unconfirmed listed items: {unconfirmed}. Extra files: {}. Unchecked entries: {}.",
             self.extra_files, self.unchecked
-        );
+        )?;
         if self.extra_files > 0 {
-            println!("Review extra files before delivery and confirm which belong in this folder.");
-            println!(
+            writeln!(
+                output,
+                "Review extra files before delivery and confirm which belong in this folder."
+            )?;
+            writeln!(
+                output,
                 "Unlisted reports, contact sheets, and other attachments are counted as extra entries. Keep the originals and trusted report unchanged."
-            );
-            println!(
+            )?;
+            writeln!(
+                output,
                 "For a safe retry, use a new empty directory and copy only confirmed delivery images to the report's relative paths. Keep the report outside that directory, then rerun strict verification."
-            );
+            )?;
         }
         if self.unchecked > 0 {
-            println!(
+            writeln!(
+                output,
                 "Complete the directory check before delivery by resolving access or path safety issues."
-            );
+            )?;
         }
+        Ok(())
     }
 
-    pub(super) fn print_issues(&self) {
+    pub(super) fn write_issues(&self, output: &mut impl Write) -> io::Result<()> {
         if self.clean() {
-            return;
+            return Ok(());
         }
-        println!("Directory findings:");
+        writeln!(output, "Directory findings:")?;
         for issue in &self.issues {
             let status = match issue.status {
                 IssueKind::ExtraFile => "extra_file",
                 IssueKind::UnsafeEntry => "unsafe_entry",
                 IssueKind::Unreadable => "unreadable",
             };
-            println!("[{status}] {:?}", issue.relative_path);
+            writeln!(output, "[{status}] {:?}", issue.relative_path)?;
         }
+        Ok(())
     }
 }
 

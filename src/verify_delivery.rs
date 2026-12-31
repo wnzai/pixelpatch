@@ -468,7 +468,7 @@ fn shared_note(groups: &[Vec<usize>], path: impl Fn(usize) -> String) -> Vec<Str
     lines
 }
 
-fn print_shared(checked: &Verification) {
+fn write_shared(output: &mut impl Write, checked: &Verification) -> io::Result<()> {
     let path = |index: usize| {
         checked.items[index]
             .output_relative_path
@@ -476,25 +476,27 @@ fn print_shared(checked: &Verification) {
             .unwrap_or_default()
     };
     for line in shared_note(&checked.shared, path) {
-        println!("{line}");
+        writeln!(output, "{line}")?;
     }
+    Ok(())
 }
 
-fn print_item(item: &Checked) {
+fn write_item(output: &mut impl Write, item: &Checked) -> io::Result<()> {
     let path = item
         .output_relative_path
         .as_deref()
         .unwrap_or("<no output path>");
-    println!(
+    writeln!(
+        output,
         "[{}] {path:?} (input {:?}, delivery {}, quality {})",
         serde_json::json!(item.status).as_str().unwrap(),
         item.id,
         serde_json::json!(item.delivery).as_str().unwrap(),
         item.quality_status.as_str()
-    );
+    )
 }
 
-fn print_issues(checked: &Verification) {
+fn write_issues(output: &mut impl Write, checked: &Verification) -> io::Result<()> {
     let groups: &[(&str, &[Status])] = &[
         (
             "Ask the sender to resend missing or different files",
@@ -520,22 +522,25 @@ fn print_issues(checked: &Verification) {
             .filter(|item| statuses.contains(&item.status))
             .peekable();
         if rows.peek().is_some() {
-            println!("{action}:");
+            writeln!(output, "{action}:")?;
             for item in rows {
-                print_item(item);
+                write_item(output, item)?;
             }
         }
     }
-    print_shared(checked);
+    write_shared(output, checked)?;
     if checked.directory_check.is_none() {
         if checked.counts.matched == checked.total_items {
-            println!("All listed files match the trusted report byte for byte.");
+            writeln!(
+                output,
+                "All listed files match the trusted report byte for byte."
+            )?;
         } else {
             let remaining = checked.total_items - checked.counts.matched;
             if remaining == 1 {
-                println!("1 listed item remains unconfirmed.");
+                writeln!(output, "1 listed item remains unconfirmed.")?;
             } else {
-                println!("{remaining} listed items remain unconfirmed.");
+                writeln!(output, "{remaining} listed items remain unconfirmed.")?;
             }
         }
     }
@@ -549,24 +554,26 @@ fn print_issues(checked: &Verification) {
         .iter()
         .filter(|item| item.quality_status == AuditSeverity::Fail)
         .count();
-    println!(
+    writeln!(
+        output,
         "Reported quality: {warnings} warned, {failures} failed. These counts are independent of the byte check."
-    );
+    )?;
     let kept = checked.delivery_counts.kept_unverified;
     if kept > 0 {
-        println!(
+        writeln!(
+            output,
             "Sender: {kept} kept_unverified. The sender kept these files without checking them against the current recipe."
-        );
+        )?;
     } else {
-        println!("Sender: 0 kept_unverified.");
+        writeln!(output, "Sender: 0 kept_unverified.")?;
     }
     if checked.directory_check.is_some() {
-        println!("{STRICT_SCOPE}");
-        return;
+        return writeln!(output, "{STRICT_SCOPE}");
     }
-    println!(
+    writeln!(
+        output,
         "Only listed files are compared with the trusted report. Extra files are ignored. A match does not prove quality, recipe or origin."
-    );
+    )
 }
 
 fn write_json(output: impl Write, value: &impl Serialize, pretty: bool) -> io::Result<()> {
@@ -609,7 +616,7 @@ pub(super) fn command(
                     2,
                 );
             }
-            eprintln!("error: {}", message.escape_debug());
+            let _ = write_human_error(io::stderr().lock(), &message);
             return 2;
         }
     };
@@ -617,23 +624,45 @@ pub(super) fn command(
     if json {
         return print_json(&checked, true, status);
     }
+    if let Err(err) = write_human(io::stdout().lock(), &checked, issues_only) {
+        let _ = write_human_error(
+            io::stderr().lock(),
+            &format!("writing verification output: {err}"),
+        );
+        return status.max(1);
+    }
+    status
+}
+
+fn write_human_error(mut output: impl Write, message: &str) -> io::Result<()> {
+    writeln!(output, "error: {}", message.escape_debug())?;
+    output.flush()
+}
+
+fn write_human(
+    mut output: impl Write,
+    checked: &Verification,
+    issues_only: bool,
+) -> io::Result<()> {
     if let Some(directory) = &checked.directory_check {
-        directory.print_summary(
+        directory.write_summary(
+            &mut output,
             checked.all_matched,
             checked.total_items - checked.counts.matched,
-        );
+        )?;
     }
     if issues_only {
-        print_issues(&checked);
+        write_issues(&mut output, checked)?;
     } else {
-        println!("{}", checked.scope);
+        writeln!(output, "{}", checked.scope)?;
         for item in &checked.items {
-            print_item(item);
+            write_item(&mut output, item)?;
         }
-        print_shared(&checked);
+        write_shared(&mut output, checked)?;
     }
     let c = &checked.counts;
-    println!(
+    writeln!(
+        output,
         "{} listed, {} matched, {} different, {} missing, {} unreadable, {} unsafe, {} without evidence, {} not written. Report quality ({:?}): {}.",
         checked.total_items,
         c.matched,
@@ -645,15 +674,15 @@ pub(super) fn command(
         c.not_written,
         checked.policy_id,
         checked.overall_status.as_str()
-    );
+    )?;
     if let Some(directory) = &checked.directory_check {
-        directory.print_issues();
+        directory.write_issues(&mut output)?;
     }
-    status
+    output.flush()
 }
 
 #[cfg(test)]
-mod json_tests {
+mod output_tests {
     use super::*;
 
     #[derive(Default)]
@@ -743,6 +772,82 @@ mod json_tests {
         let err = write_json(&mut writer, &"verification", true).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(writer.bytes, b"\"verification\"\n");
+    }
+
+    #[test]
+    fn human_output_and_diagnostics_complete_short_writes_and_check_flush() {
+        let checked = Verification {
+            scope: STRICT_SCOPE,
+            all_matched: true,
+            total_items: 1,
+            counts: Counts {
+                matched: 1,
+                ..Counts::default()
+            },
+            policy_id: "default".into(),
+            overall_status: AuditSeverity::Pass,
+            delivery_counts: DeliveryCounts {
+                written: 1,
+                ..DeliveryCounts::default()
+            },
+            items: vec![Checked {
+                identity: None,
+                id: "photo".into(),
+                output_relative_path: Some("album/é.jpg".into()),
+                delivery: Delivery::Written,
+                quality_status: AuditSeverity::Pass,
+                expected_sha256: None,
+                actual_sha256: None,
+                status: Status::Match,
+            }],
+            directory_check: Some(directory::Check::default()),
+            shared: Vec::new(),
+        };
+        let expected = format!(
+            "Verification passed. Unconfirmed listed items: 0. Extra files: 0. Unchecked entries: 0.\n\
+             {STRICT_SCOPE}\n\
+             [match] \"album/é.jpg\" (input \"photo\", delivery written, quality pass)\n\
+             1 listed, 1 matched, 0 different, 0 missing, 0 unreadable, 0 unsafe, 0 without evidence, 0 not written. Report quality (\"default\"): pass.\n"
+        );
+        let message = "invalid é\nreport";
+        let expected_error = b"error: invalid \xc3\xa9\\nreport\n";
+        let mut output = ShortWriter::default();
+        write_human(&mut output, &checked, false).unwrap();
+        assert_eq!(output.0, expected.as_bytes());
+        let mut diagnostic = ShortWriter::default();
+        write_human_error(&mut diagnostic, message).unwrap();
+        assert_eq!(diagnostic.0, expected_error);
+
+        let mut writer = FailingWriter {
+            bytes: Vec::new(),
+            fail_write: true,
+        };
+        assert_eq!(
+            write_human(&mut writer, &checked, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert_eq!(
+            write_human_error(&mut writer, message).unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        assert!(writer.bytes.is_empty());
+
+        writer.fail_write = false;
+        assert_eq!(
+            write_human(&mut writer, &checked, false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(writer.bytes, expected.as_bytes());
+        writer.bytes.clear();
+        assert_eq!(
+            write_human_error(&mut writer, message).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(writer.bytes, expected_error);
     }
 }
 
